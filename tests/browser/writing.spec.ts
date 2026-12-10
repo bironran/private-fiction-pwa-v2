@@ -69,6 +69,14 @@ async function setup(page: Page, title: string, model = true) {
   await expect(page.getByLabel('Story draft')).toBeVisible();
 }
 
+async function addPassage(page: Page, text: string) {
+  await page.getByRole('button', { name: 'Add passage' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add passage' });
+  await dialog.locator('textarea').fill(text);
+  await dialog.getByRole('button', { name: 'Save passage' }).click();
+  await expect(dialog).toBeHidden();
+}
+
 function geometry(page: Page, selector = '') {
   return page.evaluate(scope => {
     const fixed = ['.app-header', '.mobile-panes', ...['.pane-heading', '.reading', '.composer', '.composer-tools', '.composer-input', '.composer-actions', '.submit']
@@ -781,7 +789,7 @@ test('tests a key, resumes a rebuild after reload, and displays current foundati
   await expect(extracted.getByRole('listitem')).toHaveCount(0);
 });
 
-test('opens and follows the three transcripts at the bottom while Ideas and Memory stay put', async ({ page }) => {
+test('follows the latest text in each transcript while Ideas and Memory stay put', async ({ page }) => {
   await fakeProvider(page);
   await setup(page, 'Scroll positions');
   const reading = page.getByTestId('story-pane').locator('.reading');
@@ -790,15 +798,12 @@ test('opens and follows the three transcripts at the bottom while Ideas and Memo
   const workspaces = page.getByRole('navigation', { name: 'Workspaces' });
   const paragraph = 'Orla stopped and made another note.\n\n'.repeat(36);
   const top = (pane: Locator) => pane.evaluate(node => { node.scrollTop = 0; });
-  async function atBottom(pane: Locator) {
-    await expect.poll(() => pane.evaluate(node => node.scrollTop > 0 && node.scrollHeight - node.clientHeight - node.scrollTop <= 1)).toBe(true);
-  }
-  async function addPassage(text: string) {
-    await page.getByRole('button', { name: 'Add passage' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Add passage' });
-    await dialog.locator('textarea').fill(text);
-    await dialog.getByRole('button', { name: 'Save passage' }).click();
-    await expect(dialog).toBeHidden();
+  async function atLatestText(pane: Locator) {
+    await expect.poll(() => pane.locator('.turn .prose, .message > p').last().evaluate(text => {
+      const reading = text.closest('.reading')!;
+      const gap = reading.getBoundingClientRect().bottom - text.getBoundingClientRect().bottom;
+      return reading.scrollTop > 0 && gap >= 0 && gap < 64;
+    })).toBe(true);
   }
   async function discuss(label: string, text: string) {
     const draft = page.getByLabel(label);
@@ -806,10 +811,10 @@ test('opens and follows the three transcripts at the bottom while Ideas and Memo
     await draft.press('Control+Enter');
     await expect(draft).toHaveValue('');
   }
-  await addPassage(paragraph);
+  await addPassage(page, paragraph);
   await top(reading);
-  await addPassage('The last note.');
-  await atBottom(reading);
+  await addPassage(page, 'The last note.');
+  await atLatestText(reading);
 
   await discuss('Writing Coauthor draft', paragraph);
   const writingReply = conversation.getByText('A quiet arrival would make room for her answer.');
@@ -817,7 +822,7 @@ test('opens and follows the three transcripts at the bottom while Ideas and Memo
   await top(conversation);
   await discuss('Writing Coauthor draft', 'What happens next?');
   await expect(writingReply).toHaveCount(2);
-  await atBottom(conversation);
+  await atLatestText(conversation);
 
   await workspaces.getByRole('button', { name: 'Brainstorm' }).click();
   await page.getByRole('button', { name: 'Add idea' }).click();
@@ -831,7 +836,9 @@ test('opens and follows the three transcripts at the bottom while Ideas and Memo
   await top(materials);
   await discuss('Brainstorm draft', 'What else can the key open?');
   await expect(materials.getByText('The brass key once belonged to a pilot.')).toHaveCount(2);
-  await atBottom(conversation);
+  await expect(page.getByRole('button', { name: 'Accept summary' })).toBeEnabled();
+  await atLatestText(conversation);
+  await expect(page.getByLabel('Review Brainstorm summary')).not.toBeInViewport();
   await expect.poll(() => materials.evaluate(node => node.scrollTop)).toBe(0);
 
   await page.getByRole('button', { name: 'Memory', exact: true }).click();
@@ -847,11 +854,129 @@ test('opens and follows the three transcripts at the bottom while Ideas and Memo
   await expect.poll(() => materials.evaluate(node => node.scrollTop)).toBe(0);
 
   await workspaces.getByRole('button', { name: 'Writing' }).click();
-  await atBottom(reading);
-  await atBottom(conversation);
+  await atLatestText(reading);
+  await atLatestText(conversation);
   await top(conversation);
   await workspaces.getByRole('button', { name: 'Brainstorm' }).click();
-  await atBottom(conversation);
+  await atLatestText(conversation);
+});
+
+test('follows Story stream chunks until the new prose fills the pane and holds through save', async ({ page }, testInfo) => {
+  await fakeProvider(page);
+  await page.addInitScript(() => {
+    const fetchOriginal = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      if (String(input) !== 'https://api.venice.ai/api/v1/chat/completions' ||
+          typeof init?.body !== 'string' || !JSON.parse(init.body).stream) return fetchOriginal(input, init);
+      const encoder = new TextEncoder();
+      return new Response(new ReadableStream({ start(controller) {
+        function push(event: Event) {
+          event.preventDefault();
+          const text = (event as CustomEvent<string | null>).detail;
+          if (text === null) {
+            window.removeEventListener('synthetic-narrative-frame', push);
+            controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+            controller.close();
+          } else {
+            const frame = JSON.stringify({ choices: [{ delta: { content: text } }] });
+            controller.enqueue(encoder.encode(`data: ${frame}\n\n`));
+          }
+        }
+        window.addEventListener('synthetic-narrative-frame', push);
+      } }), { headers: { 'Content-Type': 'text/event-stream' } });
+    };
+  });
+  await setup(page, 'Read as it arrives');
+  await addPassage(page, 'Orla marked the height of the river.\n\n'.repeat(40));
+  const story = page.getByTestId('story-pane');
+  const reading = story.locator('.reading');
+  const prose = reading.locator('.turn .prose').last();
+  const position = () => reading.evaluate(node => node.scrollTop);
+  const startGap = () => prose.evaluate(text => text.getBoundingClientRect().top - text.closest('.reading')!.getBoundingClientRect().top);
+  async function push(text: string | null) {
+    await expect.poll(() => page.evaluate(detail => window.dispatchEvent(
+      new CustomEvent('synthetic-narrative-frame', { detail, cancelable: true }),
+    ), text)).toBe(false);
+  }
+
+  await reading.evaluate(node => { node.scrollTop = 0; });
+  await story.getByRole('button', { name: 'Continue', exact: true }).click();
+  await push('The water fell overnight.');
+  await expect(prose).toHaveText('The water fell overnight.');
+  await expect(prose).toBeInViewport({ ratio: 1 });
+  const firstPosition = await position();
+  expect(firstPosition).toBeGreaterThan(0);
+
+  await push('\n\nOrla lowered a lantern.');
+  await expect(prose).toContainText('Orla lowered a lantern.');
+  await expect(prose).toBeInViewport({ ratio: 1 });
+  expect(await position()).toBeGreaterThan(firstPosition);
+
+  await push('\n\nThe light caught on a rung.\n\n'.repeat(40));
+  await expect(prose).toContainText('The light caught on a rung.');
+  const firstPage = await position();
+  expect(await startGap()).toBeGreaterThanOrEqual(0);
+  expect(await startGap()).toBeLessThan(32);
+
+  await push('\n\nThere were more rungs below.');
+  await expect(prose).toContainText('There were more rungs below.');
+  expect(await position()).toBe(firstPage);
+  await expect(story.getByRole('button', { name: 'Cancel' })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('stream-first-page.png') });
+
+  await reading.evaluate(node => { node.scrollTop += 150; });
+  const manual = await position();
+  await push('\n\nThe ladder ended at a platform.');
+  await expect(prose).toContainText('The ladder ended at a platform.');
+  expect(await position()).toBe(manual);
+  await push(null);
+  await expect(reading.locator('.turn.streaming')).toHaveCount(0);
+  await expect(prose).toContainText('The ladder ended at a platform.');
+  expect(await position()).toBe(manual);
+});
+
+test('reveals Coauthor text and inline errors without following standalone cards', async ({ page }, testInfo) => {
+  await fakeProvider(page);
+  let postAttempts = 0;
+  const opening = 'The lockkeeper’s voice could carry through the tunnel.';
+  await page.route('https://api.venice.ai/api/v1/chat/completions', route => {
+    const { messages, stream } = route.request().postDataJSON();
+    if (stream) return route.fallback();
+    const system = messages[0].content;
+    const { currentAuthor } = JSON.parse(messages[1].content);
+    let content;
+    if (system.includes('After writing')) {
+      if (++postAttempts > 1) return route.fulfill({ status: 503, body: 'Synthetic Post failure' });
+      content = { reply: '', ideas: [{ text: 'Let the lockkeeper hesitate before answering.' }] };
+    } else if (currentAuthor === 'How can we introduce the lockkeeper?') {
+      content = { reply: `${opening}\n\n${'Orla hears the echo before she sees anyone.\n\n'.repeat(40)}` };
+    } else return route.fallback();
+    return route.fulfill({ json: { choices: [{ message: { content: JSON.stringify(content) }, finish_reason: 'stop' }] } });
+  });
+  await setup(page, 'Follow the reply');
+  const story = page.getByTestId('story-pane');
+  const coauthor = page.getByTestId('coauthor-pane');
+  const reading = coauthor.locator('.reading');
+  await coauthor.getByLabel('Writing Coauthor draft').fill('How can we introduce the lockkeeper?');
+  await coauthor.getByRole('button', { name: 'Discuss', exact: true }).click();
+  const reply = reading.getByText(opening, { exact: false });
+  await expect(reply).toBeInViewport();
+  const gap = await reply.evaluate(text => text.getBoundingClientRect().top - text.closest('.reading')!.getBoundingClientRect().top);
+  expect(gap).toBeGreaterThanOrEqual(0);
+  expect(gap).toBeLessThan(32);
+
+  await reading.evaluate(node => { node.scrollTop = 0; });
+  await story.getByRole('button', { name: 'Continue', exact: true }).click();
+  const proposal = reading.getByText('Let the lockkeeper hesitate before answering.');
+  await expect(proposal).toBeAttached();
+  await expect(proposal).not.toBeInViewport();
+  expect(await reading.evaluate(node => node.scrollTop)).toBe(0);
+
+  await story.getByRole('button', { name: 'Continue', exact: true }).click();
+  const error = reading.locator('article.card').filter({ hasText: 'The passage is saved.' });
+  await expect(error).toBeInViewport({ ratio: 1 });
+  await expect(error.getByRole('button', { name: 'Retry Coauthor reaction' })).toBeEnabled();
+  await page.screenshot({ path: testInfo.outputPath('coauthor-error.png') });
 });
 
 test.describe('phone', () => {

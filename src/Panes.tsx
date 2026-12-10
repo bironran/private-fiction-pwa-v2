@@ -20,31 +20,55 @@ export type Panel = { kind: 'settings'; driveData?: boolean; savedBackup?: boole
 type PaneProps = { session: Session; source: Source; active: boolean; open: (panel: Panel) => void };
 export const inputClass = 'composer-input';
 
-function Reading({ session, pane, active, entries, addition, className = '', children }: {
-  session: Session; pane: string; active: boolean; entries?: number; addition?: string; className?: string; children: ReactNode;
+type Transcript = { entry?: string; streamText?: string; error?: string; endOnNewEntry?: boolean };
+
+function revealReadingTarget(pane: HTMLDivElement, selector: string, openAtEnd = false) {
+  const target = pane.querySelector<HTMLElement>(selector);
+  if (!target) return false;
+  const visible = pane.getBoundingClientRect();
+  const text = target.getBoundingClientRect();
+  const padding = getComputedStyle(pane);
+  const start = text.top - visible.top - parseFloat(padding.paddingTop);
+  const end = text.bottom - visible.bottom + parseFloat(padding.paddingBottom);
+  // Follow the end until showing more would push the start out of the pane.
+  pane.scrollTop += openAtEnd ? end : Math.min(Math.max(0, end), start);
+  return end >= start;
+}
+
+function Reading({ session, pane, active, transcript, className = '', children }: {
+  session: Session; pane: string; active: boolean; transcript?: Transcript; className?: string; children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const previous = useRef<{ entries?: number; addition?: string } | undefined>(undefined);
+  const previous = useRef<{ entry?: string; error?: string; streaming: boolean; filled: boolean } | undefined>(undefined);
+  const { entry, streamText, error, endOnNewEntry } = transcript ?? {};
+  const initialEntry = useRef(entry);
+  const followText = transcript !== undefined;
   useLayoutEffect(() => {
     const element = ref.current!;
     function position() {
       if (!element.clientHeight) return;
       const last = previous.current;
-      if (entries === undefined) {
+      const streaming = streamText !== undefined;
+      const next = { entry, error, streaming, filled: streaming && last?.streaming === true && last.entry === entry && last.filled };
+      if (!followText) {
         if (!last) element.scrollTop = session.readingPosition(pane);
-      } else if (!last || entries > (last.entries ?? 0) || (addition && addition !== last.addition)) {
-        element.scrollTop = element.scrollHeight;
+      } else if (error && error !== last?.error) {
+        revealReadingTarget(element, '[data-reading-error]');
+      } else if (streaming) {
+        if (streamText && !next.filled) next.filled = revealReadingTarget(element, '[data-reading-text]');
+      } else if (!last || (!last.streaming && entry !== last.entry)) {
+        revealReadingTarget(element, '[data-reading-text]', endOnNewEntry || (!last && entry === initialEntry.current));
       }
-      previous.current = { entries, addition };
+      previous.current = next;
     }
     position();
     const narrow = matchMedia('(max-width: 760px)');
     narrow.addEventListener('change', position);
     return () => narrow.removeEventListener('change', position);
-  }, [active, pane, entries, addition, session]);
+  }, [active, pane, followText, entry, streamText, error, endOnNewEntry, session]);
   return <div ref={ref} className={`reading ${className}`} tabIndex={0} onScroll={event => {
     const element = event.currentTarget;
-    if (entries === undefined && element.clientHeight) session.setReadingPosition(pane, element.scrollTop);
+    if (!followText && element.clientHeight) session.setReadingPosition(pane, element.scrollTop);
   }}>{children}</div>;
 }
 
@@ -106,6 +130,7 @@ export function StoryPane({ session, source, active, open }: PaneProps) {
   const removed = session.removedTurnRecovery;
   const canRestore = removed && same(source.turns.map(turn => turn.version), removed.prefix);
   const partial = revising ? drafts.revisionPartial : drafts.partial;
+  const readingTurn = stream?.id ?? latestTurn?.id;
   function revise(action: RevisionAction) {
     if (!latestTurn || !generated || locked) return;
     const draft = drafts.revision;
@@ -128,15 +153,15 @@ export function StoryPane({ session, source, active, open }: PaneProps) {
   }
   return <section className={`pane story ${active ? 'mobile-active' : ''}`} aria-label="Story" data-testid="story-pane">
     <header className="pane-heading"><h2 className="eyebrow">Story</h2><button type="button" onClick={() => open({ kind: 'passage' })}>Add passage</button></header>
-    <Reading session={session} pane="story" active={active} entries={source.turns.length}
-      addition={stream ? `${stream.id}/${stream.text.length}` : removed?.turn.version ?? (partial ? `partial/${partial.length}` : latestTurn?.version)} className="story-reading">
+    <Reading session={session} pane="story" active={active} className="story-reading"
+      transcript={{ entry: stream?.id ?? latestTurn?.version, streamText: stream?.text, endOnNewEntry: !generated }}>
       {!source.turns.length && !stream && <div className="empty-reading"><h2>The first page</h2><p>Write a passage, give Coauthor an instruction, or add your own prose.</p></div>}
       {[...source.turns, ...(stream && !stream.replace && !source.turns.some(turn => turn.id === stream.id)
         ? [{ id: stream.id, version: '', input: stream.input, prose: stream.text, mode: stream.mode, pov: stream.pov }] : [])].map((turn, index) =>
         <article key={turn.id} id={turn.version ? `turn-${turn.version}` : undefined} className={`turn ${!turn.version ? 'streaming' : ''}`}>
           <div className="turn-header"><span>Turn {index + 1}{turn.pov ? ` · As ${turn.pov}` : ''}</span>{turn.version && actions(turn)}</div>
           {turn.input && (turn.mode === 'write' ? <blockquote>{turn.input}</blockquote> : <details className="instructions"><summary>Instruction</summary><p>{turn.input}</p></details>)}
-          <div className="prose">{stream?.replace === turn.version && stream.text ? stream.text : turn.prose}</div>
+          <div className="prose" data-reading-text={turn.id === readingTurn ? '' : undefined}>{stream?.replace === turn.version && stream.text ? stream.text : turn.prose}</div>
         </article>)}
       {partial && !stream && <details className="card recovery"><summary>{revising ? 'Recovered partial revision' : 'Recovered partial reply'}</summary>
         <p>This partial reply was never saved to the story.</p><div className="prose">{partial}</div></details>}
@@ -253,6 +278,8 @@ function ProposalCard({ proposal, source, session, open, old }: { proposal: Prop
 export function ConversationPane({ session, source, active, open, workspace, jump }: PaneProps & { workspace: Workspace; jump: (version: string) => void }) {
   const { drafts, derived } = session.snapshot;
   const messages = source[workspace];
+  const readingMessage = messages.findLast(message => message.kind !== 'epoch' && message.kind !== 'summary' && message.text.trim() &&
+    (!message.post || source.turns.some(turn => turn.version === message.post)));
   const brainstorm = workspace === 'brainstorm';
   const summary = brainstorm && derived.summary && !messages.some(message => message.id === derived.summary?.id) ? derived.summary : undefined;
   const summaryCurrent = summary?.revision === currentSummaryRevision(source, derived);
@@ -275,7 +302,7 @@ export function ConversationPane({ session, source, active, open, workspace, jum
       const note = `Coauthor’s reaction to Turn ${index + 1} failed. The passage is saved.`;
       const marker = history
         ? <p key={chain} className="reaction-note">{note}</p>
-        : <article key={chain} className="card"><p>{note}</p><div className="actions">
+        : <article key={chain} className="card" data-reading-error><p>{note}</p><div className="actions">
           <button type="button" className="outline" disabled={session.readOnly || session.busy('post')} onClick={() => session.retryPost(turn)}>Retry Coauthor reaction</button>
           <button type="button" onClick={() => open({ kind: 'diagnostics', chain })}>Reaction diagnostics</button>
         </div></article>;
@@ -309,7 +336,7 @@ export function ConversationPane({ session, source, active, open, workspace, jum
         {message.operation && <button type="button" className="message-trace" aria-label="Discussion diagnostics" onClick={() => open({ kind: 'diagnostics', chain: message.operation })}>···</button>}
       </div>
       {(old || historical) && <small>Based on an earlier version</small>}
-      {old ? <details><summary>Earlier reaction</summary><p>{message.text}</p></details> : <p>{message.text}</p>}
+      {old ? <details><summary>Earlier reaction</summary><p>{message.text}</p></details> : <p data-reading-text={message === readingMessage ? '' : undefined}>{message.text}</p>}
       {direct && <small className="accent">Next reply{direct.consumed ? ' · used' : ''}</small>}
       {message.idea && <small>Linked idea</small>}
       {message.proposals?.map(proposal => <ProposalCard key={proposal.id} proposal={proposal} source={source} session={session} open={open} old={old} />)}
@@ -321,7 +348,8 @@ export function ConversationPane({ session, source, active, open, workspace, jum
     <header className="pane-heading"><h2>Coauthor</h2>{brainstorm
       ? <span className="eyebrow">{source.turns.length ? `Brainstorm · turn ${source.turns.length}` : 'Before opening'}</span>
       : <button type="button" onClick={() => open({ kind: 'personality' })}>Personality</button>}</header>
-    <Reading session={session} pane={workspace} active={active} entries={messages.length} addition={summary?.id ?? currentFailure} className="chat-reading">
+    <Reading session={session} pane={workspace} active={active} className="chat-reading"
+      transcript={{ entry: readingMessage?.id, error: currentFailure, endOnNewEntry: readingMessage?.kind === 'author' }}>
       {!messages.length && <div className="empty-reading"><h2>{brainstorm ? 'Develop the story' : 'Write together'}</h2><p>{brainstorm ? 'Explore possibilities with Coauthor. Ideas and Memory are alongside the conversation.' : 'Discuss a scene, explore a possibility, or leave room for the next passage.'}</p></div>}
       {reactions.get('')}
       {messages.map(message => <Fragment key={message.id}>{render(message)}{reactions.get(message.id)}</Fragment>)}
