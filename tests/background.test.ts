@@ -115,9 +115,19 @@ test('bounded oversized analysis exposes partial coverage and checks output anch
     expect(prompt.background!.complete).toBe(false);
     const sent = JSON.parse(prompt.messages[1].content).background.parts;
     const anchor = sent[0].passages[0].anchor;
-    if (stage === 'Identify supplied material') return decode({ focus: ['world'] });
+    if (stage === 'Identify supplied material') {
+      const end = sent[0].passages.at(-1).anchor;
+      const next = Number(end.split(':P')[1]) + 1;
+      const material = { source: `${anchor}–P${next}`, types: ['world-rules'] };
+      const plan = decode({ focus: ['world'], materials: [{ ...material, source: `${anchor}–${end}` }] });
+      expect(() => decode({ focus: ['world'], materials: [material] })).toThrow(expect.objectContaining({
+        issues: [expect.objectContaining({ field: 'materials[0].source' })],
+      }));
+      return plan;
+    }
     if (stage === 'Continuity & world') return decode({ observations: [{ text: 'One sound is the cost.', references: [anchor] }] });
     expect(() => decode({ sections: [{ title: 'Costs', text: 'Unsent claim.', references: ['Source2:P1'] }] })).toThrow('unusable');
+    expect(() => decode({ sections: [{ title: 'Costs', text: 'A range is a planning locator.', references: ['Source1:P1–Source1:P2'] }] })).toThrow('unusable');
     return decode({ sections: [{ title: 'Costs', text: 'One sound is the cost.', references: [anchor] }] });
   });
   expect(stages).toHaveLength(7);
@@ -193,9 +203,12 @@ test('portable copies keep exact text, remap current and stale links, and preser
 });
 
 
-test('synopsis-only analysis can retain a labeled voice suggestion without claiming observed speech', async () => {
+test('analysis can plan by section of a mixed paste and keep synopsis-based voice suggestions tentative', async () => {
   const source = newSource('Synopsis', 'project', initialGlobals().settings);
-  source.background = [newBackgroundPart('Plot summary', "Iria inspected the mirror and Oran asked her to reconsider.\n", 'paste')];
+  source.background = [
+    newBackgroundPart('Plot and world notes', 'Iria inspected the mirror and Oran asked her to reconsider.\n\nThey parted on bad terms.\n\nThe mirror costs one sound to use.', 'paste'),
+    newBackgroundPart('Opening possibilities', 'They might meet again at the council.', 'paste'),
+  ];
   const evidence = 'Suggestion for author review: Iria could speak more directly than Oran. No sample speech is supplied.';
   const stages: string[] = [];
   const candidate = await studyBackground(source, '', fallbackBackgroundInputBudget, async (prompt, decode) => {
@@ -204,10 +217,26 @@ test('synopsis-only analysis can retain a labeled voice suggestion without claim
     const system = prompt.messages[0].content;
     if (stage === 'Identify supplied material') {
       expect(system).toContain('Synopsis-only material cannot establish actual speech');
-      return decode({ focus: ['characters'], materials: [{ source: 'Source1', types: ['synopsis-history'] }] });
+      const materials = [
+        { source: 'Source1:P1–P2', types: ['synopsis-history'] },
+        { source: 'Source1:P3', types: ['world-rules'] },
+        { source: 'Source2', types: ['opening-proposal'] },
+      ];
+      const plan = decode({ focus: ['characters'], materials });
+      for (const source of ['Source1:P2–P1', 'Source1:P1–Source2:P1', 'Source3']) {
+        expect(() => decode({ focus: ['characters'], materials: [{ source, types: ['synopsis-history'] }] })).toThrow(expect.objectContaining({
+          issues: [expect.objectContaining({ field: 'materials[0].source' })],
+        }));
+      }
+      return plan;
     }
     if (stage === 'Characters & relationships') {
       expect(system).toContain('tentative suggestions from actual speech');
+      expect(JSON.parse(prompt.messages[1].content).readingPlan.materials).toEqual([
+        { source: 'Source1:P1–Source1:P2', types: ['synopsis-history'] },
+        { source: 'Source1:P3', types: ['world-rules'] },
+        { source: 'Source2', types: ['opening-proposal'] },
+      ]);
       return decode({ observations: [{ text: evidence, references: ['Source1:P1'] }] });
     }
     expect(system).toMatch(/author guidance, interpretation, uncertainty and suggested directions/iu);

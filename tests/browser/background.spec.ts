@@ -49,7 +49,13 @@ async function provider(page: Page, mixed: boolean) {
     let content: unknown = { reply: 'The source can guide that change while leaving the new scene open.' };
     if (stage === 'plan') {
       if (hold) await hold;
-      content = { focus: mixed ? ['world', 'characters', 'literary'] : ['world'], materials: [{ source: 'Source1', types: ['world-rules'] }] };
+      content = mixed ? {
+        focus: ['world', 'characters', 'literary'],
+        materials: [
+          { source: 'Source6:P1–P16', types: ['character-guidance', 'example-prose'] },
+          { source: 'Source6:P17–P83', types: ['world-reference'] },
+        ],
+      } : { focus: ['world'], materials: [{ source: 'Source1', types: ['world-rules'] }] };
     } else if (stage === 'focus') {
       const observation = system.includes('pivotal choices') ? 'The promise binds the ferrymen to the council; a witnessed petition is the exception to the sound toll.'
         : system.includes('Distinguish aliases') ? 'Oran knows the agreement. Iria suspects a private obligation and speaks more directly alone.'
@@ -90,7 +96,8 @@ async function provider(page: Page, mixed: boolean) {
       `data: ${JSON.stringify({ choices: [{ delta: { content: 'Iria listened. Oran left the question open.' }, finish_reason: 'stop' }] })}\n\n`,
       'data: [DONE]\n\n',
     ].join('') });
-    return route.fulfill({ json: { choices: [{ message: { content: JSON.stringify(content), reasoning_content: 'hidden-fixture' }, finish_reason: 'stop' }],
+    const reply = stage === 'plan' && mixed ? `\`\`\`json\n${JSON.stringify(content)}\n\`\`\`` : JSON.stringify(content);
+    return route.fulfill({ json: { choices: [{ message: { content: reply, reasoning_content: 'hidden-fixture' }, finish_reason: 'stop' }],
       usage: { prompt_tokens: 1701, completion_tokens: 122 } } });
   });
   return { captured, hold: (value: Promise<void>) => { hold = value; }, rejectAnchor: () => { failAnchor = true; } };
@@ -191,6 +198,12 @@ test('mixed Background and Brief survive generator setup and reach first writing
     expect(fullText(item.input.background!)).toEqual(exact);
   }
   expect(initial[0].system).toContain('attributable dialogue');
+  expect(initial[0].system).toContain('a range within one source');
+  for (const item of initial.slice(1, 4)) {
+    expect(item.input.readingPlan.materials.map((material: { source: string }) => material.source)).toEqual([
+      'Source6:P1–Source6:P16', 'Source6:P17–Source6:P83',
+    ]);
+  }
   expect(initial[1].system).toMatch(/obligations.*conditions, exceptions/);
   expect(initial[2].system).toContain('tentative suggestions');
   expect(initial[2].system).toMatch(/who knows.*private viewpoint thoughts/);
