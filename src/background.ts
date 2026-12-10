@@ -24,7 +24,17 @@ export type BackgroundProposal = { id: string; text: string; basis: BriefBasis }
 export const backgroundBasis = (source: Source): BriefBasis => ({
   parts: (source.background ?? []).map(({ id, revision }) => ({ id, revision })), foundation: source.foundation,
 });
-export const briefStale = (source: Source) => !!source.backgroundBrief && !same(source.backgroundBrief.basis, backgroundBasis(source));
+
+// The Foundation snapshot still fences analysis and review. Once accepted, the
+// brief's source references depend on part identity and revision alone.
+export function acceptedBriefSourceStatus(source: Source) {
+  const brief = source.backgroundBrief;
+  if (!brief) return undefined;
+  if (!source.background?.length) return 'removed';
+  const revisions = new Map(source.background.map(part => [part.id, part.revision]));
+  if (brief.basis.parts.some(part => revisions.get(part.id) !== part.revision)) return 'changed';
+  return revisions.size > brief.basis.parts.length ? 'added' : 'current';
+}
 export const newBackgroundPart = (title: string, text: string, origin: BackgroundPart['origin'], path?: string): BackgroundPart =>
   ({ id: id(), revision: id(), title, text, origin, ...(path && { path }) });
 const encoder = new TextEncoder();
@@ -68,6 +78,16 @@ export function resolveBackgroundReference(source: Source, ref: BackgroundRefere
   const part = source.background?.find(item => item.id === ref.id && item.revision === ref.revision);
   const text = part && partPassages(part)[ref.passage - 1];
   return part && text !== undefined ? { part, text } : undefined;
+}
+
+export function compatibleBriefSections(source: Source, status: ReturnType<typeof acceptedBriefSourceStatus>) {
+  const brief = source.backgroundBrief;
+  if (!brief || status === 'removed') return [];
+  if (status !== 'changed') return brief.sections;
+  const corrected = new Set(brief.corrections.map(item => item.target));
+  return brief.sections.filter(section => section.references.length
+    ? section.references.every(ref => resolveBackgroundReference(source, ref))
+    : corrected.has(section.id));
 }
 
 export type ReadingPart = { source: string; origin: BackgroundPart['origin']; passages: { anchor: string; text: string }[] };

@@ -233,7 +233,7 @@ export class Session {
       (patch.source && previous && (!same(backgroundBasis(current), backgroundBasis(previous)) ||
         current.backgroundBrief?.revision !== previous.backgroundBrief?.revision)) ||
       (patch.driveConflicts && patch.driveConflicts[sourceKey(current.id)])
-    )) this.cancelBackground('The source or accepted brief changed during analysis. Start a new reading when you are ready.');
+    )) this.cancelBackground('The analysis inputs changed. Start a new reading when you are ready.');
     if (this.state.source && !this.loadingDerived && (patch.source || patch.derived || patch.damaged !== undefined)) {
       this.syncDiagnostics.status(derivedKey(this.state.source.id), {
         stale: this.state.damaged || limitedContinuity(this.state.source, this.state.derived),

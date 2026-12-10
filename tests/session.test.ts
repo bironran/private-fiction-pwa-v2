@@ -1032,3 +1032,68 @@ test('a changed background fences a late analysis and accepted supplements use g
     local.db.close();
   }
 });
+
+test('Foundation and accepted Brief edits fence pending analysis and proposal targets without changing accepted source freshness', async () => {
+  const { acceptedBriefSourceStatus, newBackgroundPart } = await import('../src/background');
+  const plan = '{"focus":[]}';
+  const analysisCalls: string[] = [];
+  let hold = false;
+  let finish: ((text: string) => void) | undefined;
+  const { local, repo, session, scope } = await story(async ({ task, messages }) => {
+    const input = JSON.parse(messages[1].content);
+    if (task === 'foundation') return '{"characters":[]}';
+    if (task === 'summary') return '{"text":"The author considered the historical rule."}';
+    if (task === 'brainstorm') {
+      const section = input.backgroundBrief.sections[0];
+      return JSON.stringify({ reply: 'Here is a focused interpretation.', changes: [
+        { kind: 'background-brief', target: section.target, before: section.text, text: 'The toll is a pledge.', references: section.references },
+      ] });
+    }
+    if (task !== 'background-analysis') throw new Error(`Unexpected fixture task: ${task}`);
+    if (messages[0].content.includes('Identify the source types')) {
+      analysisCalls.push('plan');
+      return hold ? new Promise<string>(resolve => { finish = resolve; }) : plan;
+    }
+    analysisCalls.push('integration');
+    return '{"sections":[{"title":"The toll","text":"The source records a toll.","references":["Source1:P1"]}]}';
+  }, true);
+  try {
+    const part = newBackgroundPart('Harbor rules', 'The ferryman takes a remembered sound.', 'paste');
+    await session.addBackground(scope, [part]);
+    await session.analyzeBackground();
+    expect(await session.acceptBackground(session.snapshot.backgroundCandidate!)).toBe(true);
+    const accepted = (await repo.source(scope)).backgroundBrief!;
+    await session.discuss('brainstorm', undefined, undefined, 'Could we clarify the brief?');
+    const earlierProposal = session.snapshot.source!.brainstorm.at(-1)!.proposals![0];
+    expect(earlierProposal.kind).toBe('background-brief');
+
+    await session.analyzeBackground();
+    const earlierCandidate = session.snapshot.backgroundCandidate!;
+    session.foundation('In this story, the ferryman has waived the toll.');
+    await session.saveFoundation();
+    expect(session.backgroundCandidateCurrent).toBe(false);
+    expect(await session.acceptBackground(earlierCandidate)).toBe(false);
+    session.rejectBackground(earlierCandidate.id);
+    await session.decide(earlierProposal, 'accepted');
+    expect(session.snapshot.error).toMatch(/background or brief changed/);
+    session.discardEdit();
+    const afterFoundation = await repo.source(scope);
+    expect(afterFoundation.background).toEqual([part]);
+    expect(afterFoundation.backgroundBrief).toEqual(accepted);
+    expect(acceptedBriefSourceStatus(afterFoundation)).toBe('current');
+
+    hold = true;
+    const pending = session.analyzeBackground('Keep the original obligation clear.');
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    const revised = accepted.sections.map(section => ({ ...section, text: 'The author confirmed the toll as an old rule.' }));
+    expect(await session.reviseBackgroundBrief(scope, accepted.revision, revised)).toBe(true);
+    finish!(plan);
+    await pending;
+    expect(analysisCalls).toEqual(['plan', 'integration', 'plan', 'integration', 'plan']);
+    expect(session.snapshot.backgroundCandidate).toBeUndefined();
+    expect((await repo.source(scope)).backgroundBrief).toMatchObject({ basis: accepted.basis, sections: revised });
+  } finally {
+    await session.lock();
+    local.db.close();
+  }
+});

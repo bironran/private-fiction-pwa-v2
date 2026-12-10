@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  backgroundBasis, briefStale, briefTokens, estimatedTokens, newBackgroundPart, resolveBackgroundReference, sourceBytes, sourceTokens,
-  type BackgroundPart, type BackgroundReference, type BriefSection,
+  acceptedBriefSourceStatus, backgroundBasis, briefTokens, estimatedTokens, newBackgroundPart, resolveBackgroundReference, sourceBytes, sourceTokens,
+  type BackgroundBrief, type BackgroundPart, type BackgroundReference, type BriefSection,
 } from './background';
 import type { BackgroundImport } from './backgroundImport';
 import { id, same, type Source } from './domain';
@@ -20,6 +20,20 @@ const titles = { foundation: 'Foundation', background: 'Background', brief: 'Bri
 
 function LargeWarning({ tokens }: { tokens: number }) {
   return tokens > 4000 && <p className="background-notice warning">Large background (~{format(tokens)} tokens). This may increase model cost and latency; some models may not fit all of it together with your story.</p>;
+}
+
+const sourceNotice = {
+  current: undefined,
+  added: 'New background material has not been analyzed. The existing brief is still available. Regenerate when you are ready.',
+  changed: 'Some source material changed or was removed. Review the source links or regenerate the brief.',
+  removed: 'All background was removed. The earlier brief remains available for review.',
+};
+
+function BriefRanges({ ranges, parts }: { ranges: BackgroundBrief['coverage']['ranges']; parts: BackgroundPart[] }) {
+  return <ul>{ranges.map(range => {
+    const part = parts.find(item => item.id === range.source.id && item.revision === range.source.revision);
+    return <li key={`${range.source.id}/${range.source.revision}/${range.first}`}>{part?.path ?? part?.title ?? 'Earlier source'} · ¶{range.first}–{range.last}</li>;
+  })}</ul>;
 }
 
 function PartList({ parts, open, move }: {
@@ -72,7 +86,8 @@ export function StoryFoundations({ source, session, view, choose, open, discuss,
 }) {
   const parts = source.background ?? [];
   const accepted = source.backgroundBrief;
-  const stale = briefStale(source);
+  const status = acceptedBriefSourceStatus(source);
+  const notice = status && sourceNotice[status];
   const tokens = sourceTokens(parts);
   const estimate = accepted && briefTokens(accepted.sections, accepted.corrections);
   const { backgroundCandidate: candidate, backgroundRun: running, backgroundError: error } = session.snapshot;
@@ -97,19 +112,21 @@ export function StoryFoundations({ source, session, view, choose, open, discuss,
           move={session.readOnly ? undefined : (index, offset) => void session.changeBackground(source.id, backgroundBasis(source).parts, items => movePart(items, index, offset))} />
           <small>Parts are supplied in this order. Open a part to read or edit it.</small></> :
           <div className="background-empty"><strong>No background yet</strong><p>Start without background or add reading material whenever you need it.</p></div>}
-        {stale && <p className="background-notice warning">The accepted brief is based on earlier material. Regenerate when you are ready.</p>}
       </> : <>
         <p className="background-intro">A reviewed reading guide for the background. It preserves interpretations, unknowns and creative possibilities alongside the original material.</p>
-        <div className="background-meta"><strong>{stale ? 'Needs review · background or foundation changed' : accepted ? `Accepted brief · v${accepted.version}` : 'No accepted brief'}</strong>
+        <div className="background-meta"><strong>{accepted ? `Accepted brief · v${accepted.version}` : 'No accepted brief'}</strong>
           {estimate !== undefined && <span>~{format(estimate)} brief tokens</span>}</div>
         {estimate !== undefined && <small>Background ~{format(tokens)} tokens · combined ~{format(tokens + estimate)}</small>}
-        {stale && <p className="background-notice warning">The earlier brief is still available for review. Affected source passages are marked and unsupported sections may be left out of requests.</p>}
-        {accepted && !accepted.coverage.complete && <p className="background-notice warning">This brief was accepted from a partial reading of the source.</p>}
+        {accepted && !accepted.coverage.complete && <details className="background-notice warning">
+          <summary>This brief was accepted from a partial reading of the source.</summary>
+          <BriefRanges ranges={accepted.coverage.ranges} parts={parts} />
+        </details>}
       </>}
+      {notice && <p className="background-notice warning">{notice}</p>}
       {running && <div className="background-notice" role="status">Analysis in progress. <button type="button" onClick={() => open({ view: 'progress' })}>Show progress</button></div>}
       {error && <div className="background-notice warning" role="alert"><strong>Analysis interrupted</strong><p>{error.message}</p>
         {error.chain && <button type="button" onClick={() => diagnostics(error.chain!)}>Analysis diagnostics</button>}</div>}
-      {candidate && <div className="background-notice"><strong>{session.backgroundCandidateCurrent ? 'New brief ready for review' : 'Earlier candidate · original material changed'}</strong>
+      {candidate && <div className="background-notice"><strong>{session.backgroundCandidateCurrent ? 'New brief ready for review' : 'Earlier candidate · analysis inputs changed'}</strong>
         <div className="actions"><button type="button" className="primary" onClick={() => open({ view: 'review' })}>Review candidate</button>
           <button type="button" onClick={() => session.rejectBackground(candidate.id)}>Reject</button></div></div>}
       {view === 'brief' && <>
@@ -330,13 +347,10 @@ export function BackgroundDialog({ session, source, panel, close, change, discus
         <p>{accepted ? 'Review the proposed reading. The accepted brief remains in use until you accept a replacement.' :
           'Review the interpretation before making it part of the story foundations.'}</p>
         <small>{candidate.sections.length} sections · ~{format(briefTokens(candidate.sections))} brief tokens · Candidate only</small>
-        {!current && <p role="alert" className="background-notice warning">This candidate uses earlier material and cannot be accepted.</p>}
+        {!current && <p role="alert" className="background-notice warning">The inputs for this analysis changed. Start a new analysis to review an updated candidate.</p>}
         {!candidate.coverage.complete && <div className="background-notice warning"><strong>Partial reading</strong>
           <p>Only these passages were covered. Passages outside these ranges remain saved for later review.</p>
-          <ul>{candidate.coverage.ranges.map(range => {
-            const part = parts.find(item => item.id === range.source.id);
-            return <li key={`${range.source.id}/${range.first}`}>{part?.path ?? part?.title ?? 'Earlier source'} · ¶{range.first}–{range.last}</li>;
-          })}</ul></div>}
+          <BriefRanges ranges={candidate.coverage.ranges} parts={parts} /></div>}
         {candidate.sections.map(section => <SectionCard key={section.id} section={section} source={source} open={setReference}
           previous={previous.find(item => item.id === section.id)} comparison={!!accepted} />)}
         {removed.map(section => <SectionCard key={section.id} section={section} source={source} open={setReference} comparison removed />)}

@@ -1,4 +1,4 @@
-import { briefStale, briefTokens, sourceTokens } from './background';
+import { acceptedBriefSourceStatus, briefTokens, sourceTokens } from './background';
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { conversationModes, coveredMemory, defaultParticipation, eligibleVersions, memoryParts, foundationFields, id, ideaDurations, ideaModes, proposalIdeaDuration, replaceUnique, same, samples, storyVoices, uniqueTitle, viewpoints, type Entry, type Idea, type IdeaDuration, type Participation, type Settings, type Source, type Workspace } from './domain';
 import type { Trace } from './diagnostics';
@@ -409,7 +409,8 @@ function DiagnosticsPanel({ panel, session, close }: Props & { panel: Extract<Pa
             record.task !== 'background-analysis' && records.slice(0, index).some(item => item.task === record.task) ? ' · Retry' : ''}</h3>
           {record.background && <p><strong>Background coverage</strong> · {record.background.supplied}/{record.background.total} passages
             {record.background.estimatedInput !== undefined && ` · ~${record.background.estimatedInput.toLocaleString()} input tokens`}
-            {record.background.omittedBriefSections ? ` · ${record.background.omittedBriefSections} brief sections omitted` : ''}.</p>}
+            {record.background.omittedBriefSections ? ` · ${record.background.omittedBriefSections} brief sections over budget` : ''}
+            {record.background.excludedBriefSections ? ` · ${record.background.excludedBriefSections} brief sections excluded after source changes` : ''}.</p>}
           {record.usage && <p><strong>Provider tokens</strong> · {record.usage.input?.toLocaleString() ?? '—'} input · {record.usage.output?.toLocaleString() ?? '—'} output.</p>}
           {record.background?.omitted.length ? <details><summary>Omitted source ranges</summary><p>{record.background.omitted.join(', ')}</p></details> : null}
           {record.before && <p><strong>Source state</strong> · {record.before.turns} retained turns, {record.before.derivedBatches} compatible memory batches{record.before.founded ? ', foundation present' : ''}.</p>}
@@ -585,7 +586,12 @@ export function Panels(props: Props) {
       {(source.background?.length || source.backgroundBrief) && <div className="card">
         <label className="check"><input type="checkbox" name="background" defaultChecked /> Include background and its accepted brief</label>
         <p>{source.background?.length ?? 0} parts · ~{sourceTokens(source.background ?? []).toLocaleString()} source tokens.
-          {source.backgroundBrief ? ` Brief ~${briefTokens(source.backgroundBrief.sections, source.backgroundBrief.corrections).toLocaleString()} tokens${briefStale(source) ? ' · Needs review' : ''}.` : ' No accepted brief.'}</p>
+          {source.backgroundBrief ? ` Brief ~${briefTokens(source.backgroundBrief.sections, source.backgroundBrief.corrections).toLocaleString()} tokens.` : ' No accepted brief.'}</p>
+        {source.backgroundBrief && <small>
+          {{ current: source.backgroundBrief.coverage.complete ? 'Accepted for current background.' : 'Accepted from a partial reading.',
+            added: 'New background material has not been analyzed.', changed: 'Some source material changed or was removed.',
+            removed: 'Earlier brief available for review.' }[acceptedBriefSourceStatus(source)!]}
+        </small>}
         {project && !duplicate && !source.backgroundBrief && !!source.background?.length &&
           <button type="button" className="outline" disabled={session.readOnly || session.busy('background-analysis')}
             onClick={() => open({ kind: 'background', panel: { view: 'analyze' } })}>Analyze &amp; review background</button>}

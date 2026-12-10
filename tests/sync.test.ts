@@ -621,7 +621,7 @@ test('keeping both versions publishes the independent copy before resolving the 
 
 test('background and accepted brief travel in encrypted author packs and survive resetting derived Memory', async () => {
   const { a, b, left, right, selected, stream, server } = await paired();
-  const { backgroundBasis, newBackgroundPart, readingMaterial, resolveBackgroundReference, briefStale } = await import('../src/background');
+  const { acceptedBriefSourceStatus, backgroundBasis, newBackgroundPart, readingMaterial, resolveBackgroundReference } = await import('../src/background');
   const session = new Session(a, await a.globals(), await a.read<Activity>('3'), async () => {
     throw new Error('This test should never use a provider.');
   });
@@ -650,12 +650,14 @@ test('background and accepted brief travel in encrypted author packs and survive
     expect((await b.source(selected.id)).backgroundBrief!.corrections[0].text).toBe('Fixture author correction.');
     const media = [...server.files.values()].map(file => file.body).join('\n');
     expect(media).not.toMatch(/fixture-secret-part|An unshared letter|Fixture author correction/);
-    await b.update(stream, [{ apply: source => ({ ...source as Source, background: [eleven, two] }) }]);
+    await b.update(stream, [{ apply: source => ({ ...source as Source, background: [eleven, two], foundation: 'This story starts at the harbor.' }) }]);
     expect(await right.flush()).toEqual([]);
     await left.refresh(stream);
     const reordered = await a.source(selected.id);
     expect(reordered.background?.map(part => part.id)).toEqual([eleven.id, two.id]);
-    expect(briefStale(reordered)).toBe(true);
+    expect(acceptedBriefSourceStatus(reordered)).toBe('current');
+    expect(reordered.backgroundBrief).toEqual(restored.backgroundBrief);
+    expect(reordered.foundation).toBe('This story starts at the harbor.');
     expect(resolveBackgroundReference(reordered, anchor)?.text).toBe('An unshared letter.\n');
   } finally {
     await session.lock();

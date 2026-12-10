@@ -2,13 +2,13 @@ import { readFile } from 'node:fs/promises';
 import { zipSync } from 'fflate';
 import { expect, test } from 'vitest';
 import {
-  backgroundBasis, backgroundPassages, briefStale, newBackgroundPart, readingMaterial, resolveBackgroundReference, sourceTokens,
+  acceptedBriefSourceStatus, backgroundBasis, backgroundPassages, newBackgroundPart, readingMaterial, resolveBackgroundReference, sourceTokens,
 } from '../src/background';
 import { naturalBackgroundOrder, previewBackgroundImport } from '../src/backgroundImport';
 import { studyBackground } from '../src/backgroundPrompts';
 import { emptyDerived, initialGlobals, newSource, remapSourceIds } from '../src/domain';
 import { packet } from '../src/prompts';
-import { backgroundInputBudget, fallbackBackgroundInputBudget } from '../src/provider';
+import { backgroundInputBudget, fallbackBackgroundInputBudget, wire } from '../src/provider';
 import { decodeTransfer, encodeBackup, encodeTransfer } from '../src/transfer';
 
 const path = (name: string) => new URL(`./fixtures/background/${name}`, import.meta.url);
@@ -66,10 +66,34 @@ test('packs the full source above the warning threshold and reports actual omitt
   expect(sourceTokens(source.background)).toBeGreaterThan(6000);
   const input = { operation: 'test', mode: 'instruct' as const, input: 'Leave the lookout waiting.', pov: 'Iria' };
   source.turns.push({ id: 'turn', version: 'one', input: '', mode: 'write', pov: '', prose: 'A light flickers over the water.' });
+  const original = source.background[0];
+  const second = source.background[1];
+  const later = source.background[2];
+  source.backgroundBrief = {
+    revision: 'brief', version: 1, basis: backgroundBasis(source),
+    sections: [{ id: 'later', title: 'Later interpretation', description: '', text: 'The later passage suggests a second lookout.',
+      references: [readingMaterial(source).references.get('Source3:P1')!] }],
+    corrections: [], coverage: { complete: true, ranges: [
+      { source: { id: original.id, revision: original.revision }, first: 1, last: backgroundPassages(original.text).length },
+      { source: { id: second.id, revision: second.revision }, first: 1, last: 1 },
+      { source: { id: later.id, revision: later.revision }, first: 1, last: backgroundPassages(later.text).length },
+    ] },
+  };
   const full = packet('narrative', source, emptyDerived(), input);
   const read = JSON.parse(full.messages[1].content) as { background: { coverage: { complete: boolean }; parts: { passages: { text: string }[] }[] } };
   expect(read.background.coverage.complete).toBe(true);
   expect(read.background.parts.map(item => item.passages.map(item => item.text).join(''))).toEqual(source.background.map(item => item.text));
+  const model = initialGlobals().settings.model;
+  const limited = packet('narrative', source, emptyDerived(), input, undefined, undefined, { backgroundBudget: 5_000 });
+  const limitedWire = JSON.parse(JSON.stringify(wire(model, 'narrative', limited.messages)));
+  const limitedData = JSON.parse(limitedWire.messages[1].content);
+  expect(limited.background).toMatchObject({ complete: false, omitted: expect.arrayContaining([`Source3:P1–Source3:P${backgroundPassages(later.text).length}`]),
+    omittedBriefSections: 0, excludedBriefSections: 0 });
+  expect(limited.omitted).toContain('background passages beyond the request budget');
+  expect(limitedData.backgroundBrief).toMatchObject({ status: 'Accepted for current background.',
+    sections: [{ title: 'Later interpretation', references: ['Source3:P1'] }] });
+  expect(limitedData).toMatchObject({ currentAuthorContribution: input.input, recent: [{ prose: 'A light flickers over the water.' }] });
+  expect(source.background).toHaveLength(3);
   source.background.push(newBackgroundPart('Long', 'later material\n\n'.repeat(6400), 'paste'));
   const reduced = packet('narrative', source, emptyDerived(), input);
   expect(reduced.background).toMatchObject({ complete: false, omitted: expect.arrayContaining([expect.stringContaining('Source4:')]) });
@@ -100,6 +124,12 @@ test('bounded oversized analysis exposes partial coverage and checks output anch
   expect(candidate.coverage.complete).toBe(false);
   expect(candidate.coverage.ranges.every(range => range.source.id === source.background![0].id)).toBe(true);
   expect(candidate.coverage.ranges.at(-1)!.last).toBeLessThan(backgroundPassages(source.background[0].text).length);
+  source.backgroundBrief = { ...candidate, revision: 'accepted', version: 1, corrections: [] };
+  source.foundation = 'An unrelated Foundation change.';
+  const reading = JSON.parse(packet('brainstorm', source, emptyDerived()).messages[1].content);
+  expect(reading.backgroundBrief.status).toMatch(/partial analysis/);
+  expect(reading.backgroundBrief.analyzedRanges).toEqual(candidate.coverage.ranges.map(range => range.first === range.last
+    ? `Source1:P${range.first}` : `Source1:P${range.first}–Source1:P${range.last}`));
 });
 
 test('portable copies keep exact text, remap current and stale links, and preserve author guidance', async () => {
@@ -108,27 +138,58 @@ test('portable copies keep exact text, remap current and stale links, and preser
   const ref = readingMaterial(source).references.get('Source1:P1')!;
   source.backgroundBrief = {
     version: 1, revision: 'brief-revision', basis: backgroundBasis(source),
-    sections: [{ id: 'section', title: 'Voices', description: 'Spoken contrast', text: 'Iria compressed her objections; Oran qualified his ask.', references: [ref] }],
+    sections: [
+      { id: 'section', title: 'Voices', description: 'Spoken contrast', text: 'Iria compressed her objections; Oran qualified his ask.', references: [ref] },
+      { id: 'theme', title: 'Possible tension', description: '', text: 'Their different approaches could put trust under strain.', references: [] },
+    ],
     corrections: [{ target: 'section', title: 'Voices', text: 'Iria is more direct in private.' }],
     coverage: { complete: true, ranges: [{ source: { id: ref.id, revision: ref.revision }, first: 1, last: backgroundPassages(source.background[0].text).length }] },
   };
+  source.foundation = 'In this story Iria works alone. Keep the narration close and direct.';
+  expect(acceptedBriefSourceStatus(source)).toBe('current');
+  for (const task of ['narrative', 'post', 'discuss', 'brainstorm'] as const) {
+    const data = JSON.parse(packet(task, source, emptyDerived()).messages[1].content);
+    expect(data.foundation).toBe(source.foundation);
+    expect(data.backgroundBrief.sections.map((section: { title: string }) => section.title)).toEqual(['Voices', 'Possible tension']);
+  }
+  const memory = JSON.parse(packet('memory', source, emptyDerived()).messages[1].content);
+  expect(memory.historicalBackgroundGuide.interpretation).toEqual(source.backgroundBrief.sections.map(section => section.text));
   const json = encodeTransfer({ source });
   for (const data of [new Blob([json]), new Blob([await encodeBackup([{ source }], 'synthetic-test-password')])]) {
     const [restored] = await decodeTransfer(data, 'synthetic-test-password');
     const copy = { ...restored, id: 'fresh' };
     expect(copy.background![0]).toMatchObject({ path: 'style/dialogue.txt', text: source.background[0].text });
     expect(copy.background![0].id).not.toBe(source.background[0].id);
+    expect(copy.backgroundBrief!.basis.foundation).toBe('');
     expect(copy.backgroundBrief!.corrections[0].target).toBe(copy.backgroundBrief!.sections[0].id);
     expect(resolveBackgroundReference(copy, copy.backgroundBrief!.sections[0].references[0])?.text).toBe(resolveBackgroundReference(source, ref)?.text);
-    expect(briefStale(copy)).toBe(false);
+    expect(acceptedBriefSourceStatus(copy)).toBe('current');
   }
-  source.background[0] = { ...source.background[0], revision: 'new', text: 'New evidence.' };
-  const stale = { ...remapSourceIds(source), id: 'stale-copy' };
-  expect(briefStale(stale)).toBe(true);
+  const original = source.background[0];
+  const stale = { ...remapSourceIds({ ...source, background: [{ ...original, revision: 'new', text: 'New evidence.' }] }), id: 'stale-copy' };
+  expect(acceptedBriefSourceStatus(stale)).toBe('changed');
   expect(resolveBackgroundReference(stale, stale.backgroundBrief!.sections[0].references[0])).toBeUndefined();
   expect(JSON.parse(packet('narrative', stale, emptyDerived()).messages[1].content).backgroundBrief).toMatchObject({
     sections: [], authorCorrections: [{ text: 'Iria is more direct in private.' }],
   });
+  const replacement = newBackgroundPart('Other source', 'Another passage has different history.', 'paste');
+  const appended = { ...source, background: [replacement, original] };
+  expect(acceptedBriefSourceStatus(appended)).toBe('added');
+  const data = JSON.parse(packet('discuss', appended, emptyDerived()).messages[1].content);
+  expect(data.backgroundBrief).toMatchObject({ status: expect.stringMatching(/has not been analyzed/),
+    analyzedRanges: [expect.stringMatching(/^Source2:P1/)], sections: [
+      { title: 'Voices', references: ['Source2:P1'] }, { title: 'Possible tension', references: [] },
+    ] });
+  const reordered = { ...appended, backgroundBrief: { ...source.backgroundBrief,
+    basis: backgroundBasis({ ...source, background: [original, replacement] }),
+    coverage: { complete: true, ranges: [...source.backgroundBrief.coverage.ranges,
+      { source: { id: replacement.id, revision: replacement.revision }, first: 1, last: 1 }] },
+  } };
+  expect(acceptedBriefSourceStatus(reordered)).toBe('current');
+  expect(resolveBackgroundReference(reordered, ref)?.part.id).toBe(original.id);
+  const removed = { ...appended, background: [] };
+  expect(acceptedBriefSourceStatus(removed)).toBe('removed');
+  expect(JSON.parse(packet('narrative', removed, emptyDerived()).messages[1].content).backgroundBrief).toBeUndefined();
 });
 
 
@@ -149,7 +210,7 @@ test('synopsis-only analysis can retain a labeled voice suggestion without claim
       expect(system).toContain('tentative suggestions from actual speech');
       return decode({ observations: [{ text: evidence, references: ['Source1:P1'] }] });
     }
-    expect(system).toMatch(/author guidance, uncertainty and suggested directions/iu);
+    expect(system).toMatch(/author guidance, interpretation, uncertainty and suggested directions/iu);
     return decode({ sections: [{ title: 'Possible character voices', text: evidence, references: ['Source1:P1'] }] });
   });
   expect(stages).toEqual(['Identify supplied material', 'Characters & relationships', 'Editorial integration']);
