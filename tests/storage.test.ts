@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { id, newSource } from '../src/domain';
 import { LocalDatabase, Repository, sourceKey } from '../src/repository';
 import { SaveQueue } from '../src/saveQueue';
@@ -30,8 +30,34 @@ test('queue coalesces exact contiguous keys and fences the in-flight batch', asy
   const second = queue.add('hold', 1);
   const third = queue.add('hold', -1);
   release();
-  await Promise.all([first, second, third, draining]);
+  await Promise.all([first, draining]);
+  expect(writes).toEqual([['hold', [0]]]);
+  await queue.flush();
+  await Promise.all([second, third]);
   expect(writes).toEqual([['hold', [0]], ['hold', [1, -1]]]);
+});
+
+test('typing debounces until a pause and checkpoints during sustained input', async () => {
+  vi.useFakeTimers();
+  try {
+    const write = vi.fn(async (_key: string, _values: number[]) => {});
+    const queue = new SaveQueue(write);
+    for (let edit = 1; edit <= 4; edit++) {
+      void queue.add('draft', edit);
+      await vi.advanceTimersByTimeAsync(350);
+    }
+    expect(write).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(650);
+    expect(write.mock.calls).toEqual([['draft', [1, 2, 3, 4]]]);
+
+    for (let edit = 1; edit <= 10; edit++) {
+      void queue.add('draft', edit);
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    expect(write.mock.calls).toEqual([['draft', [1, 2, 3, 4]], ['draft', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]]]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test('authenticated packs stay byte-stable across edits and reopen verifies source', async () => {

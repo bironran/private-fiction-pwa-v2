@@ -4,12 +4,13 @@ type Job<T> = { key: string; operations: T[]; done: (() => void)[]; failed: ((er
 export class SaveQueue<T> {
   private pending: Job<T>[] = [];
   private timer?: ReturnType<typeof setTimeout>;
-  private since = 0;
+  private since?: number;
+  private ready = 0;
   private running?: Promise<void>;
   private paused?: Promise<void>;
 
   constructor(private readonly write: (key: string, operations: T[]) => Promise<void>,
-    private readonly changed: () => void = () => {}, private readonly delay = 220, private readonly maxWait = 850) {}
+    private readonly changed: () => void = () => {}, private readonly delay = 1000, private readonly maxWait = 5000) {}
 
   get busy() { return Boolean(this.pending.length || this.running); }
   get saving() { return this.busy && !this.paused; }
@@ -26,7 +27,6 @@ export class SaveQueue<T> {
       this.paused = undefined;
       resume();
       this.changed();
-      void this.flush();
     };
     signal.addEventListener('abort', release, { once: true });
     this.changed();
@@ -51,39 +51,43 @@ export class SaveQueue<T> {
       tail.done.push(resolve);
       tail.failed.push(reject);
     });
-    const now = Date.now();
-    this.since ||= now;
-    clearTimeout(this.timer);
-    this.timer = setTimeout(() => void this.flush(), Math.max(0, Math.min(this.delay, this.maxWait - (now - this.since))));
+    if (this.pending.length > this.ready) {
+      const now = Date.now();
+      this.since ??= now;
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => void this.flush(), Math.max(0, Math.min(this.delay, this.maxWait - (now - this.since))));
+    }
     this.changed();
     return result;
   }
 
   async flush(): Promise<void> {
     clearTimeout(this.timer);
-    if (!this.pending.length && !this.running) return;
-    if (this.paused) {
-      await this.paused;
-      return this.flush();
-    }
-    if (!this.running) {
-      if (!this.pending.length) return;
-      this.running = this.drain().finally(() => {
-        this.running = undefined;
+    this.since = undefined;
+    // A flush releases the current queue. Edits arriving during its writes can start a new debounce.
+    this.ready = this.pending.length;
+    while (this.ready || this.running) {
+      if (this.paused) {
+        await this.paused;
+        continue;
+      }
+      if (!this.running) {
+        this.running = this.drain().finally(() => {
+          this.running = undefined;
+          this.changed();
+        });
         this.changed();
-      });
-      this.changed();
+      }
+      await this.running;
     }
-    await this.running;
-    if (this.pending.length) await this.flush();
   }
 
   private async drain() {
     // Let flush publish the in-flight state before invoking a writer.
     await Promise.resolve();
-    this.since = 0;
-    while (this.pending.length && !this.paused) {
+    while (this.ready && !this.paused) {
       const job = this.pending.shift()!;
+      this.ready--;
       try {
         await this.write(job.key, job.operations);
         job.done.forEach(resolve => resolve());

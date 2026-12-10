@@ -254,15 +254,16 @@ export class Session {
   dismiss = () => this.emit({ error: '', errorChain: undefined, needsAIConnection: false,
     quotaSaveFailed: this.state.quotaSaveFailed && (this.editSaveFailed || this.draftSaveFailed) });
   checkpoint = () => void this.queue.flush();
-  flush = () => this.saveBarrier(true);
-  private async saveBarrier(all = false) {
+  flush = () => this.saveBarrier({ all: true });
+  private async saveBarrier({ all = false, background = false } = {}) {
     const scope = this.state.source?.id;
     const saves = [...this.pendingSaves].filter(([, key]) => key === globalsKey ||
-      key.startsWith('2.1/') || key === draftKey(scope ?? '')).map(([promise]) => promise);
-    const draining = this.queue.flush();
-    await Promise.all(all ? [draining, ...saves] : saves);
+      key.startsWith('2.1/') || (!background && key === draftKey(scope ?? ''))).map(([promise]) => promise);
+    if (all) saves.push(this.queue.flush());
+    else if (!background) this.checkpoint();
+    await Promise.all(saves);
     if (this.failedFoundation) throw new Error('Save the foundation before continuing');
-    if (scope && this.unsavedDraft === scope) throw new Error('Save the drafts before continuing');
+    if (!background && scope && this.unsavedDraft === scope) throw new Error('Save the drafts before continuing');
     if (this.unsavedEdit) throw new Error('Retry or discard the unsaved edit before continuing');
   }
   async retryDraftSave() {
@@ -1783,8 +1784,8 @@ export class Session {
     clearTimeout(this.summaryTimer);
     if (!explicit && !this.hasProvider()) return;
     if (this.busy('brainstorm')) return;
-    try { await this.settled(); } catch (error) { this.error(error); return; }
-    if (this.state.source?.id !== source.id || this.failedFoundation) return;
+    try { await this.saveBarrier({ background: !explicit }); } catch (error) { this.error(error); return; }
+    if (this.state.source?.id !== source.id || this.failedFoundation || this.busy('brainstorm')) return;
     const current = this.state.source;
     const revision = currentSummaryRevision(current, this.state.derived);
     const call = this.start('summary', current.id, () => this.state.source !== undefined && currentSummaryRevision(this.state.source, this.state.derived) === revision);
@@ -1865,7 +1866,7 @@ export class Session {
       } catch (error) { if (currentRebuild()) this.pauseRebuild(source.id, error); }
       return;
     }
-    try { await this.settled(); } catch (error) {
+    try { await this.saveBarrier({ background: true }); } catch (error) {
       if (rebuilding && currentRebuild()) this.pauseRebuild(source.id, error);
       return;
     }

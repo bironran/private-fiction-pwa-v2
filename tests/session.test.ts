@@ -356,7 +356,7 @@ test('foundation cancellation and missing memory allow the newest raw foundation
   expect(pending).toHaveLength(1);
   await vi.waitFor(() => expect(pending).toHaveLength(2), { timeout: 3500 });
   pending[1]('{"characters":["Nila"]}');
-  await vi.waitFor(() => expect(session.snapshot.derived.fields?.characters).toEqual(['Nila']));
+  await vi.waitFor(() => expect(session.snapshot.derived.fields?.characters).toEqual(['Nila']), { timeout: 2500 });
   pending[0]('{"characters":["Old character"]}');
   await session.sendNarrative();
   expect(prompts[0]).toContain('A lift in the coal tower.');
@@ -475,6 +475,20 @@ test('buffers every queued device write until the stream ends', async () => {
   expect((await repo.drafts(scope)).story).toBe('Next draft during the stream.');
   expect((await repo.source(scope)).turns[0].prose).toBe('The hatch opened.');
   expect((await repo.source(scope)).facts[0].text).toBe('The hatch is brass.');
+  await session.lock();
+  local.db.close();
+});
+
+test('automatic Brainstorm summary can run with the next draft still buffered', async () => {
+  const { local, repo, scope, session } = await story(async ({ task }) => {
+    expect(task).toBe('summary');
+    expect((await repo.drafts(scope)).brainstorm).toBe('');
+    return '{"text":"The key remains a possibility."}';
+  }, true);
+  session.draft('brainstorm', 'Could the key have another use?');
+  await session.summarize(false);
+  expect(session.snapshot.derived.summary?.text).toBe('The key remains a possibility.');
+  expect((await repo.drafts(scope)).brainstorm).toBe('Could the key have another use?');
   await session.lock();
   local.db.close();
 });

@@ -40,6 +40,65 @@ async function removeStory(page: Page) {
   await expect(page.getByRole('heading', { name: 'Library', exact: true })).toBeVisible();
 }
 
+test('Brainstorm typing saves once on this device and Foundation typing publishes once', async ({ page }) => {
+  test.skip(!process.env.VITE_GOOGLE_DRIVE_CLIENT_ID, 'Requires the synthetic OAuth client ID in the production build');
+  const fixture = new DriveFixture();
+  await routes(page, fixture);
+  type Writes = { draft: number; source: number };
+  await page.addInitScript(() => {
+    const writes: Writes = { draft: 0, source: 0 };
+    Object.assign(window, { typingWrites: writes });
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, key) {
+      const request = put.call(this, value, key);
+      if (typeof key === 'string') {
+        const field = key.startsWith('device/') ? 'draft' : /^2\.1\/[^/]+$/.test(key) ? 'source' : undefined;
+        if (field) this.transaction.addEventListener('complete', () => writes[field]++, { once: true });
+      }
+      return request;
+    };
+  });
+  const writes = () => page.evaluate(() => (window as unknown as { typingWrites: Writes }).typingWrites);
+  await page.goto('/');
+  await page.getByLabel('Vault passphrase').fill(password);
+  await page.getByLabel('Confirm passphrase').fill(password);
+  await page.getByRole('button', { name: 'Create vault' }).click();
+  await page.getByRole('button', { name: 'Skip for now' }).click();
+  await page.getByRole('button', { name: 'New story' }).click();
+  await page.getByLabel('Title', { exact: true }).fill('The harbor key');
+  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  const connected = await settings(page);
+  await connected.getByRole('button', { name: 'Connect Google Drive' }).click();
+  await expect(connected.getByRole('status', { name: 'Drive status' })).toHaveText('Synced');
+  await connected.getByRole('button', { name: 'Close dialog' }).click();
+  await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm' }).click();
+
+  const initial = await writes();
+  const driveEvents = fixture.events.length;
+  const draft = page.getByLabel('Brainstorm draft');
+  await draft.pressSequentially('Whose key?', { delay: 300 });
+  await expect(draft).toHaveValue('Whose key?');
+  expect(await writes()).toEqual(initial);
+  const afterDraft = { ...initial, draft: initial.draft + 1 };
+  await expect.poll(writes).toEqual(afterDraft);
+  expect(fixture.events).toHaveLength(driveEvents);
+
+  await page.getByRole('button', { name: 'Memory', exact: true }).click();
+  const sourceUploads = () => fixture.events.filter(event => event.method === 'POST' && event.slot?.startsWith('2.1/')).length;
+  const initialUploads = sourceUploads();
+  await page.getByLabel('Foundation', { exact: true }).pressSequentially('The harbor', { delay: 300 });
+  expect(await writes()).toEqual(afterDraft);
+  expect(fixture.events).toHaveLength(driveEvents);
+  await expect.poll(writes).toEqual({ ...afterDraft, source: initial.source + 1 });
+  await expect.poll(sourceUploads).toBe(initialUploads + 1);
+
+  await draft.fill('Who had the key before?');
+  await page.getByRole('button', { name: 'Open library' }).click();
+  await page.getByRole('button', { name: 'The harbor key', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm' }).click();
+  await expect(draft).toHaveValue('Who had the key before?');
+});
+
 test('a completed Drive purge disappears from Settings and stays hidden after unlock', async ({ page }) => {
   test.skip(!process.env.VITE_GOOGLE_DRIVE_CLIENT_ID, 'Requires the synthetic OAuth client ID in the production build');
   const fixture = new DriveFixture();
