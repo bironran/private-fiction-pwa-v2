@@ -1,0 +1,363 @@
+import { remapBackground, remapBackgroundProposal, type BackgroundBrief, type BackgroundPart, type BackgroundProposal, type BriefSection } from './background';
+
+export type Provider = 'venice' | 'openrouter' | 'huggingface';
+export const defaultProviderModels: Record<Provider, string> = {
+  venice: 'google-gemma-4-31b-it',
+  openrouter: 'google/gemma-4-31b-it',
+  huggingface: 'google/gemma-4-31B-it',
+};
+export type Model = { provider: Provider; id: string };
+export type Task = 'narrative' | 'post' | 'discuss' | 'brainstorm' | 'summary' | 'memory' | 'foundation' | 'background-analysis';
+export type Workspace = 'writing' | 'brainstorm';
+export type Theme = 'system' | 'light' | 'dark';
+export type Mode = 'write' | 'instruct';
+export type Agency = 'minimal' | 'shared' | 'broad';
+export const storyVoices = {
+  third: 'Third person',
+  alternating: 'Alternating first person',
+  'alternating-fixed': 'Alternating first person — Fixed AI character',
+  'alternating-first-second': 'Alternating first/second person',
+  'shared-first': 'Shared first person',
+} as const;
+export type Voice = keyof typeof storyVoices | 'first' | 'second' | 'partner-first';
+export type Tense = 'text' | 'past' | 'present';
+export type IdeaState = 'now' | 'later' | 'done';
+export const ideaDurations = { 'few-turns': 'Next few turns', scene: 'This scene', permanent: 'Permanent' } as const;
+export type IdeaDuration = keyof typeof ideaDurations;
+export const conversationModes = ['quiet', 'natural', 'chatty'] as const;
+export const ideaModes = ['selective', 'natural', 'inventive'] as const;
+export type Participation = { conversation: typeof conversationModes[number]; ideas: typeof ideaModes[number] };
+export const defaultParticipation: Participation = { conversation: 'chatty', ideas: 'inventive' };
+export const ideaScopes = {
+  'emotional-glimmer': 'small', playful: 'small', texture: 'small', 'world-enrichment': 'small',
+  scene: 'medium', atmosphere: 'medium', 'world-background': 'medium',
+  'character-development': 'large', 'relationship-development': 'large', plot: 'large', 'world-rules': 'large',
+} as const;
+export type IdeaType = keyof typeof ideaScopes;
+
+export const id = () => crypto.randomUUID();
+export const latest = <T>(items: T[]) => items.at(-1);
+export const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
+
+export interface Settings {
+  model: Model;
+  keys: Partial<Record<Provider, string>>;
+  theme: Theme;
+  idleMinutes: number;
+  personality: Personality;
+  participation?: Participation;
+}
+export interface Entry {
+  id: string;
+  title: string;
+  kind: 'story' | 'project';
+  updated: number;
+  deleted?: boolean;
+  drivePurge?: 'pending' | 'complete';
+}
+export interface Globals { settings: Settings; entries: Entry[] }
+export interface Activity {
+  opened: Record<string, { time: number; stamp: string }>;
+  memoryRebuilds?: Record<string, string>;
+}
+export interface Partnership {
+  voice: Voice;
+  tense?: Tense;
+  fixedViewpoint?: string;
+  authorViewpoint?: string;
+  selectedViewpoint?: string;
+  agency: Agency;
+  limited: boolean;
+  characters: { name: string; owner: 'author' | 'coauthor' }[];
+  personality: Personality;
+  participation?: Participation;
+}
+export interface Personality { active: string; definitions: Record<string, { name: string; description: string }> }
+export const samples = {
+  'Inventive partner': "Contribute concrete possibilities, take creative initiative, and be willing to leave a beat quiet. Build on the author's intent rather than constantly escalating.",
+  'Reflective partner': 'Notice subtext and emotional implications, offer thoughtful reactions, and suggest a direction when it genuinely helps. Avoid routine praise.',
+  'Playful partner': "Be witty, curious and collaborative; use dry humor where it fits. Keep jokes out of the story when its tone calls for seriousness.",
+  'Serious collaborator': 'Be candid, measured and attentive to consequences. Challenge weak ideas constructively and offer alternatives without turning every reply into critique.',
+};
+const personality = (): Personality => ({ active: 'default', definitions: { default: { name: 'Coauthor', description: samples['Inventive partner'] } } });
+export const initialGlobals = (): Globals => ({
+  settings: { model: { provider: 'venice', id: defaultProviderModels.venice }, keys: {}, theme: 'system', idleMinutes: 15, personality: personality() },
+  entries: [],
+});
+export type Anchor = { version: string | null; ordinal: number; preview: string };
+export interface Turn {
+  id: string;
+  version: string;
+  input: string;
+  prose: string;
+  mode: Mode;
+  pov: string;
+  discussion?: string;
+  operation?: string;
+  generated?: true;
+}
+export interface Idea { id: string; text: string; state: IdeaState; duration?: IdeaDuration; startsAfter?: string | null; proposal?: string; source?: string; updated: number; ideaType?: IdeaType }
+export const proposalIdeaDuration = (target?: Idea): IdeaDuration => target ? target.duration ?? 'permanent' : 'few-turns';
+export interface Fact { id: string; text: string; suppresses?: string; suppressesId?: string; legacy?: boolean }
+export type Proposal =
+  | { id: string; kind: 'idea'; text: string; target?: string; before?: string; beforeState?: IdeaState; state: IdeaState; ideaType?: IdeaType }
+  | { id: string; kind: 'foundation' | 'opening'; before: string; text: string }
+  | { id: string; kind: 'fact' | 'next'; text: string }
+  | BackgroundProposal;
+export interface Message {
+  id: string;
+  kind: 'author' | 'partner' | 'epoch' | 'summary' | 'imported';
+  text: string;
+  at: number;
+  anchor?: Anchor;
+  post?: string;
+  proposals?: Proposal[];
+  operation?: string;
+  idea?: string;
+  revision?: string;
+  replyTo?: string;
+}
+export interface Receipt { id: string; proposal: Proposal; selection: 'accepted' | 'rejected'; object?: string; text?: string; previous?: Idea; source?: string; document?: { before: string; after: string }
+  backgroundUndo?: { revision: string; section?: BriefSection; correction?: BackgroundBrief['corrections'][number]; span?: { start: number; end: number } };
+}
+export interface Direction { id: string; text: string; consumed?: string }
+export interface Source {
+  id: string;
+  title: string;
+  kind: Entry['kind'];
+  foundation: string;
+  background?: BackgroundPart[];
+  backgroundBrief?: BackgroundBrief;
+  partnership: Partnership;
+  facts: Fact[];
+  turns: Turn[];
+  ideas: Idea[];
+  writing: Message[];
+  brainstorm: Message[];
+  receipts: Receipt[];
+  directions: Direction[];
+  opening: string;
+  released: string[];
+  legacy?: string[];
+}
+export type MemoryChange = { target: string; previous: string; text?: string; lasting?: boolean };
+export interface Batch {
+  sources: string[];
+  operation?: string;
+  notes: string[];
+  dependencies?: string[];
+  parts?: { version: string; part: number }[];
+  sceneStarts?: string[];
+  additions?: { id: string; text: string; lasting?: boolean }[];
+  changes?: MemoryChange[];
+  fulfilled?: { id: string; text: string }[];
+}
+export type MemoryNote = { id: string; text: string; event: string; sources: string[]; lasting?: boolean };
+export interface Derived {
+  batches: Batch[];
+  rebuilding?: true; // An unfinished rebuild saved by an earlier version.
+  rebuildId?: string; // Identifies the rebuild that initialized this coverage.
+  fields?: { foundation: string; characters: string[] };
+  summary?: { id: string; revision: string; text: string; anchor: Anchor };
+}
+export interface Drafts {
+  story: string;
+  writing: string;
+  brainstorm: string;
+  mode: Mode;
+  pov: string;
+  recent: string[];
+  partial: string;
+  summary?: { id: string; text: string };
+  retry?: { operation: string; input: string; discussion?: string; combined?: string; mode: Mode; pov: string; replace?: string };
+  alternate?: Turn[];
+  reading?: Record<string, number>;
+}
+export const emptyDerived = (): Derived => ({ batches: [] });
+export function foundationFields(source: Source, derived: Derived) {
+  return derived.fields?.foundation === source.foundation ? derived.fields : undefined;
+}
+export const emptyDrafts = (): Drafts => ({ story: '', writing: '', brainstorm: '', mode: 'write', pov: '', recent: [], partial: '' });
+export function newSource(title: string, kind: Entry['kind'], settings: Settings): Source {
+  return {
+    id: id(), title, kind, foundation: '', partnership: {
+      agency: 'minimal', voice: 'third', limited: false, characters: [], personality: structuredClone(settings.personality),
+      ...(settings.participation && { participation: { ...settings.participation } }),
+    }, facts: [], turns: [], ideas: [], writing: [], brainstorm: [], receipts: [], directions: [], opening: '', released: [],
+  };
+}
+export const anchorOf = (source: Source): Anchor => ({
+  version: latest(source.turns)?.version ?? null,
+  ordinal: source.turns.length,
+  preview: latest(source.turns)?.prose.slice(0, 95) ?? '',
+});
+export const anchorText = (anchor: Anchor, source: Source) => anchor.version === null ? 'Before opening'
+  : `${source.turns.some(turn => turn.version === anchor.version) ? 'Turn' : 'Deleted turn'} ${anchor.ordinal}: ${anchor.preview}`;
+export const viewpoints = (source: Source) => source.partnership.characters.filter(character => character.owner === 'author').map(character => character.name);
+// A rebuild can scan pasted passages without exposing the most recent
+// generated exchange, even where that exchange precedes a pasted passage.
+export function protectedVersion(source: Source, rebuilding = false) {
+  return rebuilding ? source.turns.findLast(turn => turn.generated || turn.operation || turn.input)?.version : latest(source.turns)?.version;
+}
+export function eligibleVersions(source: Source, rebuilding = false): string[] {
+  const protectedTurn = protectedVersion(source, rebuilding);
+  const released = new Set(source.released);
+  return source.turns.filter(turn => turn.version !== protectedTurn && (rebuilding || released.has(turn.version))).map(turn => turn.version);
+}
+export function compatibleBatches(source: Pick<Source, 'turns'>, derived: Derived) {
+  const versions = new Set(source.turns.map(turn => turn.version));
+  return derived.batches.filter(batch => batch.sources.every(version => versions.has(version)) &&
+    (batch.dependencies ?? []).every(version => versions.has(version)));
+}
+export const memoryEvent = (batch: Batch) => batch.operation ?? JSON.stringify([batch.sources, batch.parts]);
+export const memoryAdditions = (batch: Batch) => batch.additions ?? batch.notes.map((text, index) => ({ id: `${batch.operation ?? batch.sources[0]}/${index}`, text }));
+
+export function automaticNotes(source: Pick<Source, 'turns' | 'facts'>, derived: Derived) {
+  const facts = new Map<string, MemoryNote>();
+  const suppressions = new Set(source.facts.flatMap(fact => [fact.suppresses, fact.suppressesId].filter(Boolean)));
+  for (const batch of compatibleBatches(source, derived)) {
+    const sources = [...new Set([...batch.sources, ...batch.dependencies ?? []])];
+    const event = memoryEvent(batch);
+    for (const fact of memoryAdditions(batch)) {
+      if (!suppressions.has(fact.id) && !suppressions.has(fact.text)) facts.set(fact.id, { ...fact, sources, event });
+    }
+    for (const change of batch.changes ?? []) {
+      const previous = facts.get(change.target);
+      if (!previous || previous.event !== change.previous) continue;
+      if (change.text === undefined || suppressions.has(change.text)) facts.delete(change.target);
+      else facts.set(change.target, { ...previous, text: change.text, lasting: change.lasting ?? previous.lasting,
+        event, sources: [...new Set([...previous.sources, ...sources])] });
+    }
+  }
+  const unique = new Map<string, MemoryNote>();
+  for (const fact of facts.values()) if (!unique.has(fact.text) || fact.lasting) unique.set(fact.text, fact);
+  return [...unique.values()];
+}
+export function memoryForPrompt(source: Pick<Source, 'turns' | 'facts'>, derived: Derived) {
+  const notes = automaticNotes(source, derived);
+  const priority = [...notes.filter(note => note.lasting), ...notes.slice(0, 12), ...notes.toReversed()];
+  const chosen = new Set<string>();
+  let remaining = 28_000;
+  for (const note of priority) {
+    const cost = note.text.length + 72;
+    if (chosen.has(note.id) || cost > remaining) continue;
+    remaining -= cost;
+    chosen.add(note.id);
+  }
+  return { notes: notes.filter(note => chosen.has(note.id)), omitted: chosen.size < notes.length };
+}
+export const summaryDiscussion = (source: Pick<Source, 'brainstorm'>) => source.brainstorm.slice(-24);
+export const summaryUsesBackground = (source: Pick<Source, 'brainstorm' | 'background'>) =>
+  Boolean(source.background?.length && summaryDiscussion(source).slice(-6).some(message => /\b(?:background|brief)\b/iu.test(message.text)));
+export function currentSummaryRevision(source: Pick<Source, 'turns' | 'brainstorm' | 'foundation' | 'partnership' | 'facts' | 'background' | 'backgroundBrief'>, derived: Derived) {
+  const turns = new Set(source.turns.map(turn => turn.version));
+  return JSON.stringify([
+    source.turns.slice(-8).map(turn => turn.version),
+    summaryDiscussion(source).map(message => [message.id, message.anchor?.version ? turns.has(message.anchor.version) : null]),
+    source.foundation.slice(0, 16_000), source.partnership.characters, source.facts,
+    memoryForPrompt(source, derived).notes.map(note => [note.id, note.event]),
+    ...(summaryUsesBackground(source) && source.backgroundBrief ? [[source.backgroundBrief.revision,
+      source.background?.map(part => [part.id, part.revision])]] : []),
+  ]);
+}
+export function ideaInScope(idea: Idea, source: Source, derived: Derived) {
+  if (!idea.duration || idea.duration === 'permanent') return true;
+  const start = idea.startsAfter ? source.turns.findIndex(turn => turn.id === idea.startsAfter) : -1;
+  if (idea.startsAfter && start === -1) return false;
+  const future = source.turns.slice(start + 1);
+  if (idea.duration === 'few-turns') return future.length < 3;
+  const sceneStarts = new Set(compatibleBatches(source, derived).flatMap(batch => batch.dependencies ? batch.sceneStarts ?? [] : []));
+  return !future.some(turn => sceneStarts.has(turn.version));
+}
+export function limitedContinuity(source: Source, derived: Derived): boolean {
+  const older = source.turns.slice(0, -8);
+  if (!older.length) return false;
+  const covered = coveredMemory(source, derived);
+  return older.some(turn => memoryParts(turn).some(part => !covered.has(part.key)));
+}
+const exchangeLimit = 18_000;
+export function memoryParts(turn: Turn) {
+  // The concatenated character ranges are disjoint. Preserve the input/prose
+  // boundary in each request, including when a long input spans several parts.
+  const count = Math.max(1, Math.ceil((turn.input.length + turn.prose.length) / exchangeLimit));
+  return Array.from({ length: count }, (_, part) => {
+    const start = part * exchangeLimit;
+    const end = start + exchangeLimit;
+    return { version: turn.version, part, count, key: `${turn.version}/${part}`, mode: turn.mode,
+      input: turn.input.slice(start, end), prose: turn.prose.slice(Math.max(0, start - turn.input.length), Math.max(0, end - turn.input.length)) };
+  });
+}
+export function coveredMemory(source: Source, derived: Derived) {
+  const turns = new Map(source.turns.map(turn => [turn.version, turn]));
+  const coverage = new Set<string>();
+  for (const batch of compatibleBatches(source, derived)) {
+    if (batch.parts) {
+      batch.parts.forEach(({ version, part }) => coverage.add(`${version}/${part}`));
+    } else {
+      for (const version of batch.sources) {
+        const turn = turns.get(version);
+        if (turn && turn.prose.length <= 6000 && turn.input.length <= 3500 && (!batch.sceneStarts?.length || batch.dependencies)) coverage.add(`${version}/0`);
+      }
+    }
+  }
+  return coverage;
+}
+export function uniqueTitle(title: string, entries: Entry[]) {
+  const base = title.trim() || 'Untitled story';
+  let candidate = base;
+  let suffix = 2;
+  const used = new Set(entries.filter(entry => !entry.deleted).map(entry => entry.title.toLowerCase()));
+  while (used.has(candidate.toLowerCase())) candidate = `${base} ${suffix++}`;
+  return candidate;
+}
+
+export function replaceUnique(document: string, before: string, replacement: string): string | undefined {
+  if (!before) return document ? undefined : replacement;
+  const start = document.indexOf(before);
+  if (start === -1 || document.indexOf(before, start + 1) !== -1) return undefined;
+  return document.slice(0, start) + replacement + document.slice(start + before.length);
+}
+
+export function storyIdRemapper() {
+  const map = new Map<string, string>();
+  return (key: string) => {
+    if (!map.has(key)) map.set(key, id());
+    return map.get(key)!;
+  };
+}
+
+export function remapSourceIds(source: Omit<Source, 'id'>, assign = storyIdRemapper()): Omit<Source, 'id'> {
+  const optional = (key?: string) => key ? assign(key) : undefined;
+  const remapIdea = (idea: Idea) => ({ ...idea, id: assign(idea.id), proposal: optional(idea.proposal), source: optional(idea.source),
+    startsAfter: idea.startsAfter ? assign(idea.startsAfter) : idea.startsAfter });
+  const remapProposal = (item: Proposal) => item.kind === 'idea'
+    ? { ...item, id: assign(item.id), target: optional(item.target) }
+    : item.kind === 'background-brief' || item.kind === 'background-supplement' || item.kind === 'background-replace'
+      ? remapBackgroundProposal(item, assign) : { ...item, id: assign(item.id) };
+  const remapMessage = (message: Message) => ({
+    ...message, id: assign(message.id), post: optional(message.post), idea: optional(message.idea), replyTo: optional(message.replyTo),
+    operation: undefined,
+    anchor: message.anchor && { ...message.anchor, version: message.anchor.version ? assign(message.anchor.version) : null },
+    proposals: message.proposals?.map(remapProposal),
+  });
+  return {
+    ...source,
+    partnership: structuredClone(source.partnership),
+    ...remapBackground(source, assign),
+    turns: source.turns.map(turn => ({ ...turn, id: assign(turn.id), version: assign(turn.version), discussion: optional(turn.discussion), operation: undefined })),
+    facts: source.facts.map(fact => ({ ...fact, id: assign(fact.id), suppressesId: optional(fact.suppressesId) })),
+    directions: source.directions.map(direction => ({ ...direction, id: assign(direction.id), consumed: optional(direction.consumed) })),
+    released: source.released.map(assign),
+    ideas: source.ideas.map(remapIdea),
+    writing: source.writing.map(remapMessage), brainstorm: source.brainstorm.map(remapMessage),
+    receipts: source.receipts.map(receipt => ({ ...receipt, id: assign(receipt.id), object: optional(receipt.object),
+      source: optional(receipt.source), backgroundUndo: receipt.backgroundUndo && {
+        ...receipt.backgroundUndo, revision: assign(receipt.backgroundUndo.revision),
+        section: receipt.backgroundUndo.section && {
+          ...receipt.backgroundUndo.section, id: assign(receipt.backgroundUndo.section.id),
+          references: receipt.backgroundUndo.section.references.map(ref => ({ ...ref, id: assign(ref.id), revision: assign(ref.revision) })),
+        },
+        correction: receipt.backgroundUndo.correction && { ...receipt.backgroundUndo.correction, target: assign(receipt.backgroundUndo.correction.target) },
+      }, previous: receipt.previous && remapIdea(receipt.previous), proposal: remapProposal(receipt.proposal) })),
+  };
+}

@@ -1,0 +1,101 @@
+import { storyVoices } from './domain';
+import { Icon, type IconName } from './Icon';
+import { VoiceExampleLink } from './VoiceExamples';
+
+export const chapters: { title: string; icon: IconName }[] = [
+  { title: 'Writing your story', icon: 'pencil' },
+  { title: 'Meet your Coauthor', icon: 'conversation' },
+  { title: 'Ideas', icon: 'bulb' },
+  { title: 'Brainstorm', icon: 'conversation' },
+  { title: 'Foundation and memory', icon: 'book' },
+  { title: 'POV and agency', icon: 'users' },
+  { title: 'Create and reuse story generators with your Coauthor', icon: 'copy' },
+];
+
+export function GuideChapter({ chapter }: { chapter: number }) {
+  switch (chapter) {
+    case 0: return <>
+      <p>Each story has its own narrative, characters, ideas, memory and creative partnership.</p>
+      <p>Choose <strong>New story</strong> in the Library. In Writing, the Story pane contains your narrative and Coauthor is alongside it. On a phone, switch between Story and Coauthor to return to either draft.</p>
+      <div className="card guide-example">
+        <p><strong>Write</strong> adds your words to the retained story when saved.<br /><em>Mara opened the door and listened.</em></p>
+        <p><strong>Instruct</strong> tells the AI what you want to happen without inserting your instruction into the story.<br /><em>Have Mara discover something unexpected inside.</em></p>
+        <p><strong>Continue</strong> lets the AI continue the scene when you leave the input empty.</p>
+      </div>
+    </>;
+    case 1: return <>
+      <p>Coauthor is your creative partner. Discuss the unfolding story, explore alternatives, ask for feedback or steer what happens next.</p>
+      <p><strong>Coauthor discussion is noncanonical, but it influences the story.</strong> You can discuss motives, possibilities and what should happen next. The narrative and explicitly accepted story details establish what is true.</p>
+      <div className="card guide-example">
+        <p><strong>You</strong><br />I want this scene to feel tense, but without an actual confrontation yet.</p>
+        <p><strong>Coauthor</strong><br />Perhaps Mara notices a second cup of coffee, still warm. That creates tension without revealing too much.</p>
+      </div>
+      <p><strong>Discuss</strong> sends your message without advancing the story. To use your direction for the next passage, leave it in the Coauthor composer and submit the Story composer with <strong>Discuss and write</strong>, <strong>Discuss and instruct</strong> or <strong>Discuss and continue</strong>. This uses your direction without a separate discussion request.</p>
+      <p>Use <strong>Coauthor personality</strong> to customize how Coauthor speaks and suggests ideas.</p>
+    </>;
+    case 2: return <>
+      <p>Ideas are possibilities for your story. Add your own or let Coauthor suggest them.</p>
+      <div className="card guide-example">
+        <p>The second cup of coffee belongs to someone Mara thought had disappeared.</p>
+        <p><small>Next few turns · Use now / Save for later / Dismiss</small></p>
+      </div>
+      <p><strong>Now</strong> ideas can guide upcoming passages within their chosen timeline. The story can still develop in another direction.</p>
+      <p><strong>Later</strong> holds possibilities for the future without steering the current narrative.</p>
+      <p><strong>Done</strong> holds completed or retired ideas.</p>
+      <p>Choose a timeline of <strong>Next few turns</strong>, <strong>This scene</strong> or <strong>Permanent</strong>. You can accept or dismiss Writing suggestions, and edit, activate or retire saved ideas.</p>
+    </>;
+    case 3: return <>
+      <p>Explore the bigger picture with Coauthor without advancing the story. Develop plotlines, characters and possible endings.</p>
+      <p><strong>Same Coauthor, different conversation.</strong> Writing discussion focuses on the unfolding story. Brainstorm keeps a separate, ongoing planning conversation.</p>
+      <figure className="card guide-diagram">
+        <span>Brainstorm discussion</span><Icon name="down" />
+        <strong>Accept summary</strong><Icon name="down" />
+        <span>Writing discussion</span>
+        <figcaption>Both use shared saved Ideas and Memory.</figcaption>
+      </figure>
+      <p>Structured ideas created in Brainstorm save automatically, normally for <strong>Later</strong>. You can edit or activate them at any time.</p>
+      <p>Review and <strong>Accept summary</strong> to bring the planning discussion into Writing. Writing uses the summaries you accept, and saved ideas already follow their usual visibility rules. The summary carries a plan into Writing while the narrative establishes events.</p>
+    </>;
+    case 4: return <>
+      <h4>Foundation</h4>
+      <p>Describe your world, characters, relationships, premise and writing preferences in ordinary language.</p>
+      <p className="card guide-example">Mara is a retired detective in a small coastal town. She hides her anxiety behind dry humor. Keep dialogue understated and tension gradual.</p>
+      <p>Edit the foundation yourself, or ask Coauthor in Writing or Brainstorm to suggest changes. Review changes before accepting them. Brainstorm gives you room to develop the larger foundation.</p>
+      <h4>Remembered details</h4>
+      <p>Private Fiction automatically remembers useful details as your story develops. Memory catches up independently of writing.</p>
+      <p className="guide-note"><small>Remembered detail</small><br />Mara keeps a spare key beneath the garden bench.</p>
+      <p>Review, correct or add facts in <strong>Memory</strong>. Automatic memory can miss or misunderstand details. Your corrections take precedence, and you can record important details in the foundation.</p>
+    </>;
+    case 5: return <>
+      <p>Decide how you and Coauthor share the writing. Open <strong>POV &amp; agency</strong> in the story menu.</p>
+      <p><strong>Voice</strong> determines how the narrative is told.</p>
+      <div className="guide-voice-links">
+        {(Object.keys(storyVoices) as (keyof typeof storyVoices)[]).map(voice =>
+          <VoiceExampleLink key={voice} voice={voice}>{storyVoices[voice]}</VoiceExampleLink>)}
+        <VoiceExampleLink voice="third">Narrative voice examples</VoiceExampleLink>
+      </div>
+      <p><strong>POV</strong> is whose perspective you contribute from. Select an author-controlled character or <strong>Narrator / No POV</strong> in the Story composer. The selected voice still applies.</p>
+      <p><strong>Ownership</strong> determines which characters you and Coauthor control.</p>
+      <p><strong>Agency</strong> governs how freely AI writes for your characters.</p>
+      <ul>
+        <li><strong>Minimal.</strong> You make meaningful choices. AI develops the situation and other characters.</li>
+        <li><strong>Shared.</strong> AI can fill in ordinary actions and dialogue. Important decisions remain yours unless authorized.</li>
+        <li><strong>Broad.</strong> AI can substantially co-write your characters while respecting your direction and reserved choices.</li>
+      </ul>
+      <p><strong>Knowledge limits</strong> restrict narration to what the viewpoint character knows. <strong>Tense</strong> sets past, present or follows the existing text.</p>
+    </>;
+    case 6: return <>
+      <p>A story generator is a brainstorming session with your Coauthor, creating a reusable starting point for new stories. Develop a premise, characters, world, ideas and an optional opening before writing.</p>
+      <p><strong>Start blank.</strong> Choose a reusable Brainstorm project from <strong>New story</strong> and imagine a world together.</p>
+      <p><strong>Start with existing text.</strong> Paste text to use as the project’s opening. Discuss it with Coauthor to capture the setting, characters, details and voice. You can use this to write in an established world.</p>
+      <p>You can also choose <strong>Create story generator</strong> in an existing story’s menu to copy its reviewed foundation and selected ideas.</p>
+      <figure className="card guide-diagram">
+        <strong>The Coastal Town</strong><small>Story generator</small><Icon name="down" />
+        <div className="guide-branches"><span>The Last Train</span><span>The Empty House</span><span>Winter Secrets</span></div>
+        <figcaption>Independent stories</figcaption>
+      </figure>
+      <p><strong>Review &amp; create story</strong> creates an independent story. Each story develops separately from the others and the generator.</p>
+      <p><strong>You’re ready to write.</strong> Start with a sentence, a fully developed world, or an idea you’d like to explore.</p>
+    </>;
+  }
+}

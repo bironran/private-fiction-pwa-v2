@@ -1,0 +1,675 @@
+import { briefStale, briefTokens, sourceTokens } from './background';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { conversationModes, coveredMemory, defaultParticipation, eligibleVersions, memoryParts, foundationFields, id, ideaDurations, ideaModes, proposalIdeaDuration, replaceUnique, same, samples, storyVoices, uniqueTitle, viewpoints, type Entry, type Idea, type IdeaDuration, type Participation, type Settings, type Source, type Workspace } from './domain';
+import type { Trace } from './diagnostics';
+import type { Panel } from './Panes';
+import type { Session } from './session';
+import { AIConnection, useAIConnection } from './AIConnection';
+import { DriveConnection } from './DriveConnection';
+import { Guide } from './Guide';
+import { VoiceExampleLink } from './VoiceExamples';
+import { importanceLabels, importanceRank, type Importance } from './participation';
+import { sourceKey } from './repository';
+import type { Transfer } from './transfer';
+import { Dialog, download } from './ui';
+import { SyncDiagnosticsPanel } from './SyncDiagnosticsPanel';
+
+type Props = { panel: Panel; open: (panel: Panel) => void; close: () => void; session: Session; title?: string;
+  lock: () => Promise<void>; switchWorkspace: (workspace: Workspace) => void };
+const button = (label: string, disabled = false) => <button type="submit" className="primary" disabled={disabled}>{label}</button>;
+const field = (data: FormData, name: string) => data.get(name)?.toString() ?? '';
+
+function IdeaTimeline({ duration = 'permanent' }: { duration?: IdeaDuration }) {
+  return <label>Timeline<select name="duration" defaultValue={duration}>
+    {Object.entries(ideaDurations).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+  </select></label>;
+}
+
+function DriveControls({ session }: { session: Session }) {
+  const [purge, confirmPurge] = useState<{ entries: Entry[]; all: boolean }>();
+  const [purgeComplete, setPurgeComplete] = useState(false);
+  const purgeResult = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(() => {
+    if (purgeComplete) purgeResult.current?.focus();
+  }, [purgeComplete]);
+  const { driveConflicts, globals, source } = session.snapshot;
+  const settingsConflict = driveConflicts['1'];
+  const entry = globals.entries.find(entry => entry.id === source?.id);
+  const storyConflict = entry && driveConflicts[sourceKey(entry.id)];
+  const removed = globals.entries.filter(entry => entry.deleted && entry.drivePurge !== 'complete');
+  function requestPurge(entries: Entry[], all = false) {
+    setPurgeComplete(false);
+    confirmPurge({ entries, all });
+  }
+  return <>
+    <DriveConnection session={session} />
+    {settingsConflict?.settings && <div className="card">
+      <p>Two devices changed {settingsConflict.settings.join(', ')}. Choose which values to use where they differ.</p>
+      <div className="actions">
+        <button type="button" onClick={() => void session.chooseDriveSettings('local')}>Keep this device’s values</button>
+        <button type="button" onClick={() => void session.chooseDriveSettings('remote')}>Use the other device’s values</button>
+      </div>
+    </div>}
+    {storyConflict && entry && <div className="card">
+      <p>Two versions were saved for {entry.title}.</p>
+      <button type="button" onClick={() => void session.keepDriveVersion(entry, storyConflict.file)}>Open and keep a copy of the other version</button>
+    </div>}
+    {session.driveConnected && removed.length > 0 && <details><summary>Recover removed stories</summary>
+      <div className="actions">
+        <button type="button" className="outline warning" disabled={session.readOnly} onClick={() => requestPurge(removed, true)}>Purge all</button>
+      </div>
+      {removed.map(entry => <div className="card" key={entry.id}>
+        <p>{entry.title}{entry.drivePurge === 'pending' && <small className="muted"> · Drive purge pending</small>}</p>
+        <div className="actions">
+          <button type="button" disabled={session.readOnly} onClick={() => void session.keepDriveVersion(entry)}>
+            {entry.drivePurge ? 'Recover device copy' : 'Recover as a copy'}
+          </button>
+          <button type="button" className="outline warning" disabled={session.readOnly} onClick={() => requestPurge([entry])}>
+            {entry.drivePurge ? 'Retry Drive purge' : 'Purge from Drive'}
+          </button>
+        </div>
+      </div>)}
+    </details>}
+    {purgeComplete && <p className="muted" role="status" ref={purgeResult} tabIndex={-1}>Drive purge complete.</p>}
+    {purge && <ConfirmLibraryAction title={purge.all ? 'Purge all removed items from Google Drive?' : 'Purge from Google Drive?'}
+      action={purge.all ? 'Purge all from Drive' : 'Purge from Drive'} pending="Purging…" warning
+      close={() => confirmPurge(undefined)} onConfirm={() => session.purgeFromDrive(purge.entries.map(entry => entry.id))} done={() => {
+        confirmPurge(undefined);
+        setPurgeComplete(true);
+      }}>
+      <p>{purge.all
+        ? `This permanently deletes all Drive versions and automatic memory for ${purge.entries.length} removed ${purge.entries.length === 1 ? 'item' : 'items'}.`
+        : `This permanently deletes all Drive versions and automatic memory for “${purge.entries[0].title}”.`}
+        {' '}Copies saved on devices and exported backups remain.</p>
+    </ConfirmLibraryAction>}
+  </>;
+}
+
+function ConfirmLibraryAction({ title, action, pending, children, close, onConfirm, done = close, warning, disabled }: {
+  title: string; action: string; pending: string; children: ReactNode; close: () => void; onConfirm: () => Promise<void>;
+  done?: () => void; warning?: boolean; disabled?: boolean;
+}) {
+  const cancel = useRef<HTMLButtonElement>(null);
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState('');
+  useLayoutEffect(() => { cancel.current?.focus(); }, []);
+  async function confirm() {
+    setWorking(true);
+    setError('');
+    try { await onConfirm(); done(); }
+    catch (error) {
+      setWorking(false);
+      setError(error instanceof Error ? error.message : 'The action could not be completed.');
+    }
+  }
+  return <Dialog title={title} close={() => { if (!working) close(); }}>
+    {children}
+    {error && <p className="warning" role="alert">{error}</p>}
+    <div className="actions">
+      <button type="button" ref={cancel} disabled={working} onClick={close}>Cancel</button>
+      <button type="button" className={warning ? 'outline warning' : 'primary'} disabled={working || disabled}
+        onClick={() => void confirm()}>{working ? pending : action}</button>
+    </div>
+  </Dialog>;
+}
+
+function RemoveSourceDialog({ session, entry, close, onRemoved }: {
+  session: Session; entry: Entry; close: () => void; onRemoved?: () => void;
+}) {
+  return <ConfirmLibraryAction title="Remove from library?" action="Remove" pending="Removing…" disabled={session.readOnly}
+    close={close} done={onRemoved} onConfirm={async () => {
+      if (!await session.remove(entry)) throw new Error('The removal could not be saved.');
+    }}>
+    <p>Remove “{entry.title}” from your library? The saved content stays in storage. If you use Drive sync, the removal also applies to your other devices.</p>
+  </ConfirmLibraryAction>;
+}
+
+function SettingsPanel({ session, close, lock, open, panel }: Props) {
+  useEffect(() => {
+    if (panel.kind === 'settings' && panel.driveData) document.getElementById('settings-data')?.scrollIntoView({ block: 'start' });
+  }, [panel]);
+  const connection = useAIConnection(session);
+  const { baseline } = connection;
+  const [settings, setSettings] = useState<Settings>(() => structuredClone(baseline));
+  const [removal, confirmRemoval] = useState<Entry>();
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState('');
+  const savedBackup = panel.kind === 'settings' && panel.savedBackup;
+  const [backup, setBackup] = useState(Boolean(savedBackup));
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const entries = session.snapshot.globals.entries.filter(item => !item.deleted);
+  async function exportLibrary(one?: string) {
+    setExporting(true); setExportError('');
+    try {
+      const stories = await session.exportStories(one);
+      const secrets = Object.values(session.snapshot.globals.settings.keys);
+      const { encodeLibrary, encodeTransfer } = await import('./transfer');
+      if (one) download('private-fiction-v2-story.json', encodeTransfer(stories[0], secrets));
+      else download('private-fiction-v2-library.json', encodeLibrary(stories, secrets));
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : 'The export could not be saved.');
+    } finally { setExporting(false); }
+  }
+  async function exportBackup(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const password = field(form, 'backup-passphrase');
+    setExportError('');
+    if (password !== field(form, 'backup-confirmation')) { setExportError('Enter the same backup passphrase twice.'); return; }
+    setExporting(true);
+    try {
+      const stories = await session.exportStories(form.has('backup-selection') ? session.snapshot.source?.id : undefined, form.has('backup-device-only'));
+      if (!stories.length) throw new Error('There are no saved stories or generators to back up from this device.');
+      const { encodeBackup } = await import('./transfer');
+      const result = await encodeBackup(stories, password, Object.values(session.snapshot.globals.settings.keys));
+      download('private-fiction-v2-backup.pfbackup', result);
+      setBackup(false);
+    } catch (error) { setExportError(error instanceof Error ? error.message : 'Unable to create the encrypted backup'); }
+    finally { setExporting(false); }
+  }
+  const source = session.snapshot.source;
+  const entry = session.snapshot.globals.entries.find(item => item.id === source?.id);
+  const sections = [['AI connection', 'connection'], ['Writing partnership', 'partnership'], ['Privacy & lock', 'privacy'], ['Drive & data', 'data']] as const;
+  return <><Dialog title="Settings" heading="Writing, with a partner" className="workspace-dialog" close={close}>
+    <div className="settings-layout"><nav className="settings-nav" aria-label="Settings sections">
+      {sections.map(([label, name]) => <button key={name} type="button" onClick={() => document.getElementById(`settings-${name}`)?.scrollIntoView({ block: 'start' })}>{label}</button>)}
+      <hr />
+      <button type="button" onClick={() => open({ kind: 'diagnostics' })}>Diagnostics</button>
+      <button type="button" onClick={() => open({ kind: 'sync-diagnostics' })}>Sync diagnostics</button>
+    </nav>
+    <div className="settings-content">
+    <form className="settings-form" onSubmit={async event => {
+      event.preventDefault();
+      if (saving || session.readOnly || !connection.draft.model.trim()) return;
+      connection.stopTest();
+      setSaving(true);
+      setSaveError('');
+      const saved = await session.settings(connection.apply(settings), baseline, setSaveError);
+      if (saved) close();
+      else setSaving(false);
+    }}>
+      <section className="settings-section" id="settings-connection"><h3>AI connection</h3>
+        {session.readOnly && <p className="muted">Open the editable tab to change or test the connection.</p>}
+        <AIConnection connection={connection} disabled={session.readOnly || saving} allowRemoval />
+      </section>
+      <fieldset className="settings-section" disabled={session.readOnly || saving}><h3>Appearance</h3>
+        <label className="settings-row"><span><strong>Theme</strong><small>Light, Dark or follow the device.</small></span><select name="theme" aria-label="Theme" value={settings.theme} onChange={event => setSettings({ ...settings, theme: event.target.value as Settings['theme'] })}>
+          <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
+        </select></label>
+      </fieldset>
+      <section className="settings-section" id="settings-partnership"><h3>{source ? 'This story’s partnership' : 'Writing partnership'}</h3>
+        {source && <div className="settings-row"><span><strong>POV &amp; character control</strong><small>Voice, tense and who writes each character.</small></span>
+          <button type="button" className="outline" onClick={() => open({ kind: 'partnership' })}>Viewpoint &amp; agency · Review</button></div>}
+        <div className="settings-row"><span><strong>Coauthor personality</strong><small>{source ? source.partnership.personality.definitions[source.partnership.personality.active]?.description : 'Default for new stories and projects.'}</small></span>
+          <button type="button" className="outline" onClick={() => open({ kind: 'personality' })}>Edit Coauthor personality</button></div>
+        {source && <div className="settings-row"><span><strong>Prose preferences</strong><small>Saved in the story foundation.</small></span>
+          <button type="button" className="outline" onClick={() => open({ kind: 'foundation' })}>Edit foundation</button></div>}
+      </section>
+      <fieldset className="settings-section" id="settings-privacy" disabled={session.readOnly || saving}><h3>Privacy &amp; lock</h3>
+        <label className="settings-row">Lock after inactivity<select name="idle-minutes" value={settings.idleMinutes} onChange={event => setSettings({ ...settings, idleMinutes: Number(event.target.value) })}>
+          {[1, 5, 15, 30, 60].map(minutes => <option key={minutes} value={minutes}>{minutes} min</option>)}
+        </select></label>
+        <button type="button" className="outline" onClick={() => void lock()}>Lock vault</button>
+      </fieldset>
+      {saveError && <p className="warning" role="alert">{saveError}</p>}
+      <div className="actions settings-save">{button(saving ? 'Saving…' : 'Save settings', session.readOnly || saving || !connection.draft.model.trim())}</div>
+    </form>
+    <section className="settings-section settings-data" id="settings-data"><h3>Drive &amp; data</h3>
+      <DriveControls session={session} />
+      <div className="actions">
+        <button type="button" className="outline" onClick={() => open({ kind: 'sync-diagnostics',
+          ...(session.snapshot.driveError && session.syncDiagnostics.latestAttention()) })}>Sync diagnostics</button>
+        <button type="button" className="outline" disabled={session.readOnly} onClick={() => open({ kind: 'import' })}>Import</button>
+        {source && <button type="button" className="outline" disabled={exporting} onClick={() => void exportLibrary(source.id)}>Export story</button>}
+        <button type="button" className="outline" disabled={!entries.length || exporting} onClick={() => void exportLibrary()}>{exporting ? 'Exporting…' : 'Export library'}</button>
+        <button type="button" className="outline" disabled={!entries.length || exporting} onClick={() => setBackup(!backup)}>Export encrypted backup…</button>
+      </div>
+      {backup && <form className="card" onSubmit={event => void exportBackup(event)}>
+        <p>Use this passphrase to open the backup on any device. The file includes saved writing, author decisions, and automatic Memory.</p>
+        <label>Backup passphrase<input name="backup-passphrase" type="password" autoComplete="new-password" required /></label>
+        <label>Confirm backup passphrase<input name="backup-confirmation" type="password" autoComplete="new-password" required /></label>
+        {source && <label className="check"><input type="checkbox" name="backup-selection" /> Back up only this story or generator</label>}
+        <label className="check"><input type="checkbox" name="backup-device-only" defaultChecked={savedBackup} /> Back up only data saved on this device</label>
+        {savedBackup && <p className="muted">Includes readable saved data. You can copy unsaved edits separately.</p>}
+        <small>This option excludes unsaved edits and stories available only on Drive.</small>
+        {button(exporting ? 'Saving backup…' : 'Download encrypted backup', exporting)}
+      </form>}
+      {exportError && <p className="warning" role="alert">{exportError}</p>}
+      {entry && !entry.deleted && <button type="button" disabled={session.readOnly} onClick={() => confirmRemoval(entry)}>Remove from library…</button>}
+    </section>
+    </div></div>
+  </Dialog>
+    {removal && <RemoveSourceDialog session={session} entry={removal} close={() => confirmRemoval(undefined)} onRemoved={close} />}
+  </>;
+}
+
+function PersonalityPanel({ session, close }: Props) {
+  const source = session.snapshot.source;
+  const current = source?.partnership.personality ?? session.snapshot.globals.settings.personality;
+  const currentParticipation = source ? source.partnership.participation : session.snapshot.globals.settings.participation;
+  const [description, setDescription] = useState(current.definitions[current.active]?.description ?? '');
+  const [preferences, setPreferences] = useState(currentParticipation ?? defaultParticipation);
+  return <Dialog title="Coauthor personality" close={close}><form onSubmit={event => {
+    event.preventDefault();
+    const personality = { ...current, definitions: { ...current.definitions, [current.active]: { name: current.definitions[current.active]?.name ?? 'Coauthor', description } } };
+    const participation = !currentParticipation && same(preferences, defaultParticipation) ? undefined : preferences;
+    const save = source ? session.changeSource(value => ({ ...value, partnership: { ...value.partnership, personality, participation } }), true, `Coauthor description\n${description}`)
+      : session.settings({ ...session.snapshot.globals.settings, personality, participation });
+    void save.then(saved => { if (saved) close(); });
+  }}>
+    <label>Active description<textarea name="personality-description" value={description} maxLength={4000} readOnly={session.readOnly} onChange={event => setDescription(event.target.value)} /></label>
+    <details><summary>Use sample</summary><div className="actions">{Object.entries(samples).map(([label, sample]) =>
+      <button type="button" key={label} disabled={session.readOnly} onClick={() => setDescription(sample)}>{label}</button>)}</div></details>
+    <label>Automatic conversation<select name="automatic-conversation" value={preferences.conversation} disabled={session.readOnly}
+      onChange={event => setPreferences({ ...preferences, conversation: event.target.value as Participation['conversation'] })}>
+      {conversationModes.map(mode => <option key={mode} value={mode}>{mode[0].toUpperCase() + mode.slice(1)}</option>)}
+    </select></label>
+    <label>Automatic ideas<select name="automatic-ideas" value={preferences.ideas} disabled={session.readOnly}
+      onChange={event => setPreferences({ ...preferences, ideas: event.target.value as Participation['ideas'] })}>
+      {ideaModes.map(mode => <option key={mode} value={mode}>{mode[0].toUpperCase() + mode.slice(1)}</option>)}
+    </select></label>
+    <p className="muted">Direct discussion and Brainstorm are unaffected. A quiet Coauthor can still help shape the next narrative.</p>
+    {button('Save personality', session.readOnly)}
+  </form></Dialog>;
+}
+
+function PartnershipPanel({ session, close, source }: Props & { source: Source }) {
+  const [value, setValue] = useState(structuredClone(source.partnership));
+  const [formError, setFormError] = useState('');
+  const suggestions = foundationFields(source, session.snapshot.derived)?.characters
+    .filter(name => !value.characters.some(character => character.name.toLowerCase() === name.toLowerCase())) ?? [];
+  return <Dialog title="POV & agency" close={close}><form onSubmit={event => {
+    event.preventDefault();
+    const names = new Set<string>();
+    const characters = value.characters.map(item => ({ ...item, name: item.name.trim() })).filter(item => {
+      const key = item.name.toLowerCase();
+      if (!key || names.has(key)) return false;
+      names.add(key); return true;
+    });
+    const fixedViewpoint = value.voice === 'alternating-fixed' && characters.some(item => item.owner === 'coauthor' && item.name === value.fixedViewpoint) ? value.fixedViewpoint : undefined;
+    const authorViewpoint = characters.find(item => item.owner === 'author' && item.name === value.authorViewpoint)?.name;
+    if (value.voice === 'alternating-fixed' && !fixedViewpoint) {
+      setFormError('Choose a Coauthor-controlled character for the fixed AI viewpoint.');
+      return;
+    }
+    if (value.voice === 'alternating-first-second' && characters.filter(item => item.owner === 'author').length !== 1) {
+      setFormError('Alternating first/second person uses one author-controlled character.');
+      return;
+    }
+    if (value.voice === 'shared-first' && !authorViewpoint && characters.filter(item => item.owner === 'author').length !== 1) {
+      setFormError('Choose the author-controlled character whose viewpoint you share.');
+      return;
+    }
+    void session.changeSource(current => ({ ...current, partnership: { ...value, characters, fixedViewpoint,
+      participation: current.partnership.participation,
+      selectedViewpoint: current.partnership.selectedViewpoint && !characters.some(item => item.owner === 'author' && item.name === current.partnership.selectedViewpoint)
+        ? '' : current.partnership.selectedViewpoint,
+      authorViewpoint: authorViewpoint ?? (value.voice === 'alternating-first-second' || value.voice === 'shared-first' ? characters.find(item => item.owner === 'author')?.name : undefined) } }),
+    true, characters.length ? `Characters\n${characters.map(item => item.name).join('\n')}` : undefined).then(saved => { if (saved) close(); });
+  }}>
+    <fieldset><legend>Narration and control</legend>
+      <label>Narrative voice<select name="narrative-voice" disabled={session.readOnly} value={value.voice} onChange={event => setValue({ ...value, voice: event.target.value as Source['partnership']['voice'] })}>
+        {Object.entries(storyVoices).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        {!(value.voice in storyVoices) && <option value={value.voice}>{value.voice === 'first' ? 'Selected first person' : value.voice === 'second' ? 'Second person' : 'Coauthor first person'} (saved preset)</option>}
+      </select></label>
+      <VoiceExampleLink voice={value.voice}>Narrative voice examples</VoiceExampleLink>
+      <label>Tense<select name="tense" disabled={session.readOnly} value={value.tense ?? 'text'} onChange={event => setValue({ ...value, tense: event.target.value as Source['partnership']['tense'] })}>
+        <option value="text">Use text</option><option value="past">Past</option><option value="present">Present</option>
+      </select></label>
+      <label>Coauthor agency over your characters<select name="coauthor-agency" disabled={session.readOnly} value={value.agency} onChange={event => setValue({ ...value, agency: event.target.value as Source['partnership']['agency'] })}>
+        <option value="minimal">Minimal · you write meaningful choices</option><option value="shared">Shared · ordinary actions and dialogue</option>
+        <option value="broad">Broad · substantial co-writing</option>
+      </select></label>
+      <label className="check"><input name="limited-viewpoint" type="checkbox" disabled={session.readOnly} checked={value.limited} onChange={event => setValue({ ...value, limited: event.target.checked })} /> Limit narration to viewpoint knowledge</label>
+    </fieldset>
+    <fieldset disabled={session.readOnly}><legend>Character ownership</legend>
+      {value.characters.map((character, index) => <div className="character" key={index}>
+        <input name={`character-name-${index}`} aria-label="Character name" value={character.name} maxLength={120} onChange={event => setValue({ ...value, characters: value.characters.map((item, i) => i === index ? { ...item, name: event.target.value } : item) })} />
+        <select name={`character-owner-${index}`} aria-label="Character owner" value={character.owner} onChange={event => setValue({ ...value, characters: value.characters.map((item, i) => i === index ? { ...item, owner: event.target.value as typeof item.owner } : item) })}>
+          <option value="author">You</option><option value="coauthor">Coauthor</option>
+        </select>
+        <button type="button" aria-label="Remove character" onClick={() => setValue({ ...value, characters: value.characters.filter((_, i) => i !== index) })}>×</button>
+      </div>)}
+      <button type="button" className="outline" onClick={() => setValue({ ...value, characters: [...value.characters, { name: '', owner: 'author' }] })}>Add character</button>
+      {value.voice === 'alternating-fixed' && <label>Fixed AI character<select name="fixed-viewpoint" value={value.fixedViewpoint ?? ''} onChange={event => setValue({ ...value, fixedViewpoint: event.target.value })}>
+        <option value="">Choose a Coauthor-controlled character</option>
+        {value.characters.filter(item => item.owner === 'coauthor' && item.name.trim()).map((item, index) => <option key={index} value={item.name.trim()}>{item.name.trim()}</option>)}
+      </select></label>}
+      {value.voice === 'shared-first' && <label>Shared character<select name="shared-viewpoint" value={value.authorViewpoint ?? ''} onChange={event => setValue({ ...value, authorViewpoint: event.target.value })}>
+        <option value="">Choose an author-controlled character</option>
+        {value.characters.filter(item => item.owner === 'author' && item.name.trim()).map((item, index) => <option key={index} value={item.name.trim()}>{item.name.trim()}</option>)}
+      </select></label>}
+      {suggestions.length > 0 && <details><summary>Names from the foundation</summary>
+        <div className="actions">{suggestions.map(name => <button type="button" key={name} onClick={() => setValue({ ...value, characters: [...value.characters, { name, owner: 'author' }] })}>{name}</button>)}</div>
+      </details>}
+    </fieldset>
+    {formError && <p className="warning" role="alert">{formError}</p>}
+    {button('Save partnership', session.readOnly)}
+  </form></Dialog>;
+}
+
+const traceNames: Record<Trace['task'], string> = {
+  narrative: 'Write', post: 'Coauthor reaction', discuss: 'Discuss', brainstorm: 'Brainstorm',
+  summary: 'Brainstorm summary', memory: 'Automatic memory', foundation: 'Foundation extraction', 'background-analysis': 'Background analysis',
+};
+const rankedImportance = (importance: Importance) => `${importance} (${importanceRank(importance)}/${importanceLabels.length - 1})`;
+
+function DiagnosticsPanel({ panel, session, close }: Props & { panel: Extract<Panel, { kind: 'diagnostics' }> }) {
+  const traces = session.diagnostics.list();
+  const [selection, setSelection] = useState(panel.chain);
+  const [full, setFull] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const groups = new Map<string, Trace[]>();
+  for (const trace of traces) {
+    const group = groups.get(trace.chain);
+    if (group) group.unshift(trace);
+    else groups.set(trace.chain, [trace]);
+  }
+  const chain = selection ?? traces[0]?.chain ?? '';
+  const records = groups.get(chain) ?? [];
+  const { source, derived, saving } = session.snapshot;
+  const covered = source ? coveredMemory(source, derived) : new Set<string>();
+  const eligible = source ? new Set(eligibleVersions(source, session.rebuilding)) : new Set<string>();
+  const memoryPending = source?.turns.filter(turn => eligible.has(turn.version) && memoryParts(turn).some(part => !covered.has(part.key))).length ?? 0;
+  function copy(content: boolean) {
+    const text = session.diagnostics.copy(chain, content);
+    if (!navigator.clipboard) { download('private-fiction-diagnostics.json', text); return; }
+    void navigator.clipboard.writeText(text).then(() => setCopied(true), () => download('private-fiction-diagnostics.json', text));
+  }
+  return <Dialog title="Action diagnostics" heading="What happened" className="workspace-dialog" close={close}>
+    <div className="diagnostic-toolbar"><p className="muted">Current session only. Copy with content includes private story text, prompts and provider replies, including unshown observations.</p>
+      {records.length > 0 && <div className="actions"><button type="button" className="outline" onClick={() => copy(false)}>Copy redacted</button>
+        <button type="button" className="outline" onClick={() => setFull(true)}>Copy with content</button>
+        {copied && <span role="status">Copied</span>}</div>}
+    </div>
+    {full && <div className="card actions"><strong>Include private content?</strong><button type="button" onClick={() => copy(true)}>Copy private content</button>
+      <button type="button" onClick={() => download('private-fiction-diagnostics.json', session.diagnostics.copy(chain, true))}>Download private content</button>
+      <button type="button" onClick={() => setFull(false)}>Cancel</button></div>}
+    <div className="diagnostic-summary">
+      <div className="card"><small>Captured requests</small><strong>{traces.length}</strong></div>
+      <div className="card"><small>Local saves</small><strong>{saving ? 'Saving…' : 'On this device'}</strong></div>
+      {source && <div className="card"><small>Automatic memory</small><strong>{memoryPending} released {memoryPending === 1 ? 'turn' : 'turns'} pending</strong></div>}
+    </div>
+    <div className="diagnostic-layout">
+      <nav aria-label="Actions" className="diagnostic-nav">
+        {[...groups].map(([key, group]) => {
+          const first = group[0];
+          const turn = first.task === 'narrative' ? (first.before?.turns ?? 0) + 1 : undefined;
+          const last = group.at(-1)!;
+          return <button key={key} type="button" aria-pressed={key === chain} onClick={() => { setSelection(key); setCopied(false); setFull(false); }}>
+            <strong>{turn === undefined ? traceNames[first.task] : `Write turn ${turn}`}</strong>
+            <small>{first !== last ? `${last.task === 'post' ? 'Coauthor' : traceNames[last.task]} · ` : ''}{last.outcome}</small>
+          </button>;
+        })}
+      </nav>
+      <div className="diagnostic-timeline" aria-label="Action timeline">
+        {records.length ? records.map((record, index) => <section key={record.id} className="diagnostic-step">
+          <h3>{record.background?.stage ?? traceNames[record.task]}{record.attempt === 'format repair' ? ' · Format repair' : record.attempt === 'second chance' ? ' · Second chance' :
+            record.task !== 'background-analysis' && records.slice(0, index).some(item => item.task === record.task) ? ' · Retry' : ''}</h3>
+          {record.background && <p><strong>Background coverage</strong> · {record.background.supplied}/{record.background.total} passages
+            {record.background.estimatedInput !== undefined && ` · ~${record.background.estimatedInput.toLocaleString()} input tokens`}
+            {record.background.omittedBriefSections ? ` · ${record.background.omittedBriefSections} brief sections omitted` : ''}.</p>}
+          {record.usage && <p><strong>Provider tokens</strong> · {record.usage.input?.toLocaleString() ?? '—'} input · {record.usage.output?.toLocaleString() ?? '—'} output.</p>}
+          {record.background?.omitted.length ? <details><summary>Omitted source ranges</summary><p>{record.background.omitted.join(', ')}</p></details> : null}
+          {record.before && <p><strong>Source state</strong> · {record.before.turns} retained turns, {record.before.derivedBatches} compatible memory batches{record.before.founded ? ', foundation present' : ''}.</p>}
+          <details><summary>{record.model ? `Request · ${record.model.provider} / ${record.model.id}` : 'Sync action'}</summary>
+            {record.omitted.length > 0 && <p>Omitted context · {record.omitted.join(', ')}</p>}<pre>{JSON.stringify(record.request, null, 2)}</pre></details>
+          {record.model && <details><summary>Provider response{record.ms !== undefined ? ` · ${record.ms} ms` : ''}</summary>
+            <pre>{record.response || 'No response captured'}</pre></details>}
+          <p><strong>Local result</strong> · {record.outcome}{record.after ? ` · ${record.after}` : ''}</p>
+          {record.post && <details open>
+            <summary>Coauthor participation</summary>
+            <p>Visibility threshold · {rankedImportance(record.post.gate.threshold)}{record.post.gate.solicitation.conversation || record.post.gate.solicitation.ideas ? ' · bypassed for direct request' : ''}</p>
+            {record.post.reply && <p>Importance · {rankedImportance(record.post.reply.importance)} · {record.post.reply.provenance} · {record.post.reply.route === 'quiet' ? 'Quiet — no visible contribution' : record.post.reply.route}</p>}
+            {record.post.reply?.reason && <p>Discarded · {record.post.reply.reason}</p>}
+            {record.post.observation && <p>Unshown observation — {record.post.observation}</p>}
+            <p>Idea opportunities · Small {record.post.gate.opportunities.small}, Medium {record.post.gate.opportunities.medium}, Large {record.post.gate.opportunities.large}, overall {record.post.gate.opportunities.global}{record.post.gate.solicitation.ideas ? ' · bypassed for requested ideas' : ''}</p>
+            {record.post.ideas?.length ? <p>Idea types · {record.post.ideas.map(idea => idea.type ? `${idea.type} → ${idea.scope}` : `unclassified (${idea.provenance} type)`).join(', ')}</p> : null}
+          </details>}
+          {record.detail && <p className="warning">{record.detail}</p>}
+        </section>) : <p>{panel.chain ? 'Nothing was captured in this session for this action.' : 'No requests have been captured this session.'}</p>}
+      </div>
+    </div>
+  </Dialog>;
+}
+
+function ImportPanel({ session, close, switchWorkspace }: Props) {
+  const [transfers, setTransfers] = useState<Transfer[]>([]);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [discussion, setDiscussion] = useState(true);
+  const [backup, setBackup] = useState<File>();
+  async function inspect(file: File, password?: string) {
+    setError(''); setTransfers([]); setBusy(true);
+    let archive: typeof import('./transfer') | undefined;
+    try {
+      archive = await import('./transfer');
+      setTransfers(await archive.decodeTransfer(file, password));
+      setBackup(undefined);
+    } catch (error) {
+      if (archive && error instanceof archive.BackupPassphraseRequired) setBackup(file);
+      else setError(error instanceof Error ? error.message : 'Unable to read this archive');
+    } finally { setBusy(false); }
+  }
+  return <Dialog title="Import story" close={close}>
+    <p>Choose an encrypted v2 backup, a v2 story export or a plaintext archive from v1 (a previous experimental version, private). Import creates independent local copies.</p>
+    <input name="story-archive" type="file" accept=".json,.zip,.pfbackup" aria-label="Story archive" disabled={busy} onChange={event => {
+      const file = event.target.files?.[0];
+      setBackup(undefined);
+      if (file) void inspect(file);
+    }} />
+    {backup && <form onSubmit={event => {
+      event.preventDefault();
+      void inspect(backup, field(new FormData(event.currentTarget), 'backup-passphrase'));
+    }}><label>Backup passphrase<input name="backup-passphrase" type="password" autoComplete="current-password" required /></label>
+      {button('Open encrypted backup', busy)}</form>}
+    {error && <p className="warning" role="alert">{error}</p>}
+    {!!transfers.length && <><ul>{transfers.map((transfer, index) => <li key={index}>{transfer.title} · {transfer.turns.length} passages · {transfer.ideas.length} ideas · {transfer.writing.length} discussion entries · {transfer.facts.length} facts</li>)}</ul>
+      <label className="check"><input name="include-v1-discussion" type="checkbox" checked={discussion} onChange={event => setDiscussion(event.target.checked)} /> Include readable v1 discussion</label>
+      <button type="button" className="primary" disabled={busy || session.readOnly} onClick={async () => {
+        setBusy(true);
+        for (const [index, { derived, ...transfer }] of transfers.entries()) {
+          const saved = await session.create(transfer.title, transfer.kind, fresh => ({
+            ...transfer, id: fresh.id, title: fresh.title, writing: discussion ? transfer.writing : transfer.writing.filter(message => message.kind !== 'imported'),
+          }), { derived });
+          if (!saved) { setTransfers(transfers.slice(index)); setBusy(false); return; }
+        }
+        switchWorkspace(transfers.at(-1)?.kind === 'project' ? 'brainstorm' : 'writing');
+        close();
+      }}>Import {transfers.length === 1 ? 'story' : `${transfers.length} stories`}</button>
+    </>}
+  </Dialog>;
+}
+
+function UnsavedInputPanel({ session, close }: Props) {
+  const text = useRef<HTMLTextAreaElement>(null);
+  const [copyStatus, setCopyStatus] = useState('');
+  return <Dialog title="Unsaved input" close={close}>
+    <label>Recovery text<textarea name="recovery-text" ref={text} className="foundation" readOnly value={session.unsavedInput} /></label>
+    <button type="button" className="outline" onClick={async () => {
+      try { await navigator.clipboard.writeText(session.unsavedInput); setCopyStatus('Copied.'); }
+      catch { text.current?.focus(); text.current?.select(); setCopyStatus('Text selected. Use your device’s Copy command.'); }
+    }}>Copy text</button>
+    <p role="status">{copyStatus}</p>
+  </Dialog>;
+}
+
+export function Panels(props: Props) {
+  const { panel, session, open, close, switchWorkspace } = props;
+  const source = session.snapshot.source;
+
+  if (panel.kind === 'settings') return <SettingsPanel {...props} />;
+  if (panel.kind === 'guide') return <Guide key={panel.entry} entry={panel.entry} session={session} close={close} />;
+  if (panel.kind === 'remove-source') return <RemoveSourceDialog session={session} entry={panel.entry} close={close} />;
+  if (panel.kind === 'unsaved-input') return <UnsavedInputPanel {...props} />;
+  if (panel.kind === 'rebuild-memory' && source) return <Dialog title="Rebuild automatic memory?" close={close}>
+    <p>This clears automatically extracted details and rebuilds them from retained story passages and the foundation. They may be incomplete while the rebuild runs. Your story, foundation, and corrections are kept.</p>
+    <div className="actions">
+      <button type="button" autoFocus onClick={close}>Cancel</button>
+      <button type="button" className="primary" disabled={session.readOnly || session.rebuilding} onClick={() => { close(); void session.rebuild(); }}>Rebuild automatic memory</button>
+    </div>
+  </Dialog>;
+  if (panel.kind === 'personality') return <PersonalityPanel {...props} />;
+  if (panel.kind === 'diagnostics') return <DiagnosticsPanel {...props} panel={panel} />;
+  if (panel.kind === 'sync-diagnostics') return <SyncDiagnosticsPanel session={session} target={panel} close={close}
+    settings={() => open({ kind: 'settings', driveData: true })} />;
+  if (panel.kind === 'import') return <ImportPanel {...props} />;
+  if (panel.kind === 'new') return <NewStoryPanel {...props} />;
+  if (!source) return null;
+  if (panel.kind === 'extracted-foundation') {
+    const fields = foundationFields(source, session.snapshot.derived);
+    return <Dialog title="Extracted foundation information" close={close}>
+      <h3>Character names</h3>
+      {fields?.characters.length ? <ul>{fields.characters.map(name => <li key={name}>{name}</li>)}</ul> :
+        <p role="status">{fields ? 'No character names were found.' : !source.foundation.trim() ? 'Add a foundation to extract character names.' :
+          session.busy('foundation') ? 'Extracting character names…' : 'No extraction is available for the current foundation.'}</p>}
+    </Dialog>;
+  }
+  if (panel.kind === 'foundation') return <Dialog title="Edit foundation" close={close}><form onSubmit={event => {
+    event.preventDefault();
+    session.foundation(field(new FormData(event.currentTarget), 'foundation'));
+    void session.flush().then(close, () => {});
+  }}><label>Foundation<textarea name="foundation" autoFocus className="foundation" maxLength={32_000} defaultValue={source.foundation} readOnly={session.readOnly} /></label>
+    {button('Save foundation', session.readOnly)}</form></Dialog>;
+  if (panel.kind === 'project-text' && source.kind === 'project') return <Dialog title="Use existing text" close={close}><form onSubmit={event => {
+    event.preventDefault();
+    const opening = field(new FormData(event.currentTarget), 'opening');
+    void session.changeSource(value => ({ ...value, opening }), true, `Opening\n${opening}`).then(close);
+  }}><p>Paste prose to use as the project opening and as context for Coauthor’s suggestions.</p>
+    <label>Existing text<textarea name="opening" autoFocus className="foundation" maxLength={32_000} defaultValue={source.opening} readOnly={session.readOnly} /></label>
+    {button('Save project text', session.readOnly)}</form></Dialog>;
+  if (panel.kind === 'partnership') return <PartnershipPanel {...props} source={source} />;
+  if (panel.kind === 'viewpoints') return <Dialog title="Viewpoints" close={close}>
+    <div className="viewpoint-list">{['', ...viewpoints(source)].map(name => <button key={name} type="button" className="outline"
+      disabled={session.readOnly} aria-pressed={session.currentViewpoint === name} onClick={() => { void session.pov(name); close(); }}>{name || 'Narrator / No POV'}</button>)}</div>
+    <button type="button" onClick={() => open({ kind: 'partnership' })}>Edit POV &amp; agency…</button>
+  </Dialog>;
+  if (panel.kind === 'copy') {
+    const project = source.kind === 'project';
+    const duplicate = project && panel.target === 'project';
+    const heading = duplicate ? 'Duplicate story generator' : panel.target === 'project' ? 'Create story generator' : project ? 'Review & create story' : 'Fork / Save as';
+    const count = panel.through ? source.turns.findIndex(turn => turn.version === panel.through) + 1 : source.turns.length;
+    const retained = new Set(source.turns.slice(0, count).map(turn => turn.version));
+    const laterSources = [
+      ...source.receipts.filter(item => item.selection === 'accepted').map(item => ({ source: item.source, text: item.text ?? item.proposal.text })),
+      ...source.ideas.map(item => ({ source: item.source, text: item.text })),
+      ...source.writing.filter(item => item.kind === 'summary').map(item => ({ source: item.anchor?.version, text: item.text })),
+    ];
+    const later = [...new Set(laterSources.filter(item => item.source && !retained.has(item.source)).map(item => item.text))];
+    const defaultTitle = uniqueTitle(props.title ?? source.title, session.snapshot.globals.entries);
+    return <Dialog title={heading} close={close}><form onSubmit={event => {
+      event.preventDefault();
+      const data = new FormData(event.currentTarget);
+      void session.copy(field(data, 'title'), panel.target, panel.through, { opening: data.has('opening'), ideas: data.has('ideas'), summaries: data.has('summaries'), background: data.has('background') })
+        .then(saved => { if (!saved) return; switchWorkspace(panel.target === 'project' ? 'brainstorm' : 'writing'); close(); });
+    }}>
+      <label>Title<input autoFocus name="title" defaultValue={defaultTitle} maxLength={180} required /></label>
+      {duplicate ? <p>The new generator includes the saved foundation, opening, ideas, and Brainstorm discussion.</p> : <>
+        {panel.target === 'story' && !project && <p>Retain {count} of {source.turns.length} turns. Accepted decisions are copied and can be revised in the new story.</p>}
+        {panel.through && later.length > 0 && <details className="card"><summary>Decisions linked to excluded or replaced turns</summary>
+          <ul>{later.map(text => <li key={text}>{text}</li>)}</ul></details>}
+        <details className="card" open><summary>Foundation, facts and partnership</summary><p>{source.foundation || 'Empty foundation'}</p>
+          <p>{storyVoices[source.partnership.voice as keyof typeof storyVoices] ?? source.partnership.voice} · {source.partnership.agency} agency</p>
+          <p>{source.partnership.personality.definitions[source.partnership.personality.active]?.description}</p>
+          {source.facts.map(fact => <p key={fact.id}>{fact.text}</p>)}
+        </details>
+        <label className="check"><input type="checkbox" name="ideas" defaultChecked /> Include {source.ideas.length} saved ideas</label>
+        {!!source.ideas.length && <details><summary>Review saved ideas</summary><ul>{source.ideas.map(idea => <li key={idea.id}>{idea.state} · {idea.text}</li>)}</ul></details>}
+        {project && <>
+          <label className="check"><input type="checkbox" name="opening" defaultChecked /> Include the opening</label>
+          {source.opening && <p className="card">{source.opening}</p>}
+          <label className="check"><input type="checkbox" name="summaries" /> Include accepted Brainstorm summaries</label>
+        </>}
+      </>}
+      {(source.background?.length || source.backgroundBrief) && <div className="card">
+        <label className="check"><input type="checkbox" name="background" defaultChecked /> Include background and its accepted brief</label>
+        <p>{source.background?.length ?? 0} parts · ~{sourceTokens(source.background ?? []).toLocaleString()} source tokens.
+          {source.backgroundBrief ? ` Brief ~${briefTokens(source.backgroundBrief.sections, source.backgroundBrief.corrections).toLocaleString()} tokens${briefStale(source) ? ' · Needs review' : ''}.` : ' No accepted brief.'}</p>
+        {project && !duplicate && !source.backgroundBrief && !!source.background?.length &&
+          <button type="button" className="outline" disabled={session.readOnly || session.busy('background-analysis')}
+            onClick={() => open({ kind: 'background', panel: { view: 'analyze' } })}>Analyze &amp; review background</button>}
+      </div>}
+      {button(duplicate ? 'Duplicate generator' : panel.target === 'project' ? 'Create story generator' : 'Create independent story', session.readOnly)}
+    </form></Dialog>;
+  }
+  if (panel.kind === 'idea') {
+    const idea = panel.idea;
+    return <Dialog title={idea ? 'Edit idea' : 'Add idea'} close={close}><form onSubmit={event => {
+      event.preventDefault(); const data = new FormData(event.currentTarget);
+      void session.updateIdea({ ...idea, id: idea?.id ?? id(), text: field(data, 'idea'), state: field(data, 'state') as Idea['state'],
+        duration: field(data, 'duration') as IdeaDuration, updated: Date.now() }).then(close);
+    }}>
+      <label>Idea<textarea autoFocus name="idea" defaultValue={idea?.text} maxLength={8000} required /></label>
+      <label>Timing<select name="state" defaultValue={idea?.state ?? 'later'}><option value="now">Now</option><option value="later">Later</option><option value="done">Done</option></select></label>
+      <IdeaTimeline duration={idea?.duration} />
+      <div className="actions">{button('Save idea', session.readOnly)}{idea && <button type="button" disabled={session.readOnly} onClick={() =>
+        void session.changeSource(value => ({ ...value, ideas: value.ideas.filter(item => item.id !== idea.id) })).then(close)}>Delete idea</button>}</div>
+    </form></Dialog>;
+  }
+  if (panel.kind === 'proposal') {
+    const proposal = panel.proposal;
+    const target = proposal.kind === 'idea' && proposal.target ? source.ideas.find(item => item.id === proposal.target) : undefined;
+    const document = proposal.kind === 'foundation' || proposal.kind === 'opening' ? source[proposal.kind] : undefined;
+    const current = proposal.kind === 'foundation' || proposal.kind === 'opening'
+      ? replaceUnique(document!, proposal.before, proposal.text) !== undefined ? proposal.before : document
+      : 'before' in proposal && proposal.kind.startsWith('background-') ? proposal.before : target?.text;
+    return <Dialog title="Review proposal" close={close}><form onSubmit={event => {
+      event.preventDefault();
+      const data = new FormData(event.currentTarget);
+      const compared = proposal.kind === 'foundation' || proposal.kind === 'opening' ? { ...proposal, before: current ?? '' }
+        : proposal.kind === 'idea' && proposal.target ? { ...proposal, before: current, beforeState: target?.state } : proposal;
+      void session.decide(compared, 'accepted', field(data, 'state') as Idea['state'] || undefined,
+        field(data, 'wording'), field(data, 'duration') as IdeaDuration || undefined).then(close);
+    }}>
+      {current !== undefined && <div className="card"><small>Current wording</small><p>{current || 'Empty foundation'}</p></div>}
+      <label>Proposed wording<textarea autoFocus name="wording" defaultValue={proposal.text} required={proposal.kind !== 'foundation'} /></label>
+      {proposal.kind === 'idea' && <>
+        <label>Timing<select name="state"><option value="now">Now</option><option value="later">Later</option></select></label>
+        <IdeaTimeline duration={proposalIdeaDuration(target)} />
+      </>}
+      {button('Accept wording', session.readOnly)}
+    </form></Dialog>;
+  }
+  if (panel.kind === 'rollback') {
+    const sequence = source.turns.findIndex(turn => turn.version === panel.turn.version);
+    return <Dialog title="Roll back story" close={close}>
+      <p>Keep through Turn {sequence + 1}. The following passages remain in local recovery. Accepted ideas and memory changes stay saved.</p>
+      {source.turns.slice(sequence + 1).map(turn => <p className="card prose" key={turn.id}>{turn.prose}</p>)}
+      <button type="button" className="primary" disabled={session.readOnly} onClick={() => void session.rollback(panel.turn.version).then(close)}>Roll back here</button>
+    </Dialog>;
+  }
+  const title = panel.kind === 'edit' ? 'Edit turn' : panel.kind === 'rename' ? 'Rename' : 'Add passage';
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    if (panel.kind === 'edit') void session.editTurn(panel.turn.version, field(data, 'input'), field(data, 'prose')).then(close);
+    if (panel.kind === 'passage') void session.appendPassage(field(data, 'prose')).then(close);
+    if (panel.kind === 'rename') void session.rename(field(data, 'title')).then(close);
+  };
+  return <Dialog title={title} close={close}><form onSubmit={submit}>
+    {panel.kind === 'rename' ? <label>Title<input autoFocus name="title" defaultValue={props.title ?? source.title} maxLength={180} required /></label> : <>
+      {panel.kind === 'edit' && <label>{panel.turn.mode === 'instruct' ? 'Instruction' : 'Author contribution'}<textarea name="input" defaultValue={panel.turn.input} maxLength={32_000} /></label>}
+      <label>Passage<textarea autoFocus name="prose" defaultValue={panel.kind === 'edit' ? panel.turn.prose : ''} maxLength={100_000} required /></label>
+    </>}
+    {button(panel.kind === 'rename' ? 'Save title' : 'Save passage', session.readOnly)}
+  </form></Dialog>;
+}
+
+function NewStoryPanel({ session, close, switchWorkspace }: Props) {
+  const [kind, setKind] = useState<Entry['kind']>('story');
+  return <Dialog title="New story" close={close}><form onSubmit={event => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const opening = field(data, 'opening');
+    void session.create(field(data, 'title'), kind, source => ({ ...source, opening }))
+      .then(() => { switchWorkspace(kind === 'project' ? 'brainstorm' : 'writing'); close(); });
+  }}>
+    <label>Title<input name="title" maxLength={180} autoFocus required /></label>
+    <label>Start with<select name="story-kind" value={kind} onChange={event => setKind(event.target.value as Entry['kind'])}>
+      <option value="story">Blank story</option><option value="project">Reusable Brainstorm project</option>
+    </select></label>
+    {kind === 'project' && <label>Existing text <span className="muted">(optional)</span><textarea name="opening" maxLength={32_000} placeholder="Paste prose to use as the project opening." /></label>}
+    {button('Create', session.readOnly)}
+  </form></Dialog>;
+}

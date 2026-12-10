@@ -1,0 +1,21 @@
+# Self-hosting Private Fiction
+
+The official app is available at https://private-fiction.top/. A local or independently hosted installation does not require access to the official service's infrastructure or private development history.
+
+Use Node.js 22.12 or later. Follow the repository README to configure your own optional Google Drive web OAuth client and exact allowed origins. The browser uses a public OAuth client ID (`VITE_GOOGLE_DRIVE_CLIENT_ID`); never put provider keys, service account credentials, OAuth client secrets, access tokens or vault passwords in any `VITE_*` variable or build asset. Provider keys are entered in the unlocked app. Deploy over HTTPS for browser cryptography and service workers (localhost is suitable for development).
+
+```sh
+npm ci
+npm test
+npm run build
+npm run preview
+```
+
+The `dist/` directory is a static site. The checked-in `firebase.json` includes the app shell fallback, cache headers, and content security policy. If hosting elsewhere, preserve the equivalent security and routing behavior and verify OAuth, service worker updates, offline behavior and privacy-information links. If adapting to your own Firebase Hosting project, set up your own CLI authentication and site:
+
+```sh
+npx firebase-tools target:apply hosting v2-live YOUR_SITE_ID --project YOUR_PROJECT_ID
+npx firebase-tools deploy --only hosting:v2-live --project YOUR_PROJECT_ID
+```
+
+These are examples for an independent site, not commands to deploy the official service. Review the configuration and public contact/verification metadata for your own deployment; do not claim ownership of the official domain. Do not reuse official credentials, domain verification, or a previous private project's environment. For the official maintainer, production configuration and operational runbooks are kept outside public Git. Contributors do not need them.

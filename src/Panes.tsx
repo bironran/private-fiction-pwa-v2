@@ -1,0 +1,393 @@
+import { backgroundProposalCurrent, resolveBackgroundReference } from './background';
+import { StoryFoundations, type BackgroundPanel, type FoundationView } from './BackgroundPane';
+import { Fragment, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { anchorText, automaticNotes, compatibleBatches, currentSummaryRevision, id, ideaDurations, ideaInScope, latest, limitedContinuity, replaceUnique, viewpoints, type Entry, type Idea, type Message, type Proposal, type Source, type Turn, type Workspace } from './domain';
+import type { Session } from './session';
+import type { GuideEntry } from './Guide';
+import { shortcuts } from './ui';
+
+export type Panel = { kind: 'settings'; driveData?: boolean; savedBackup?: boolean } |
+  { kind: 'guide'; entry: GuideEntry } |
+  { kind: 'partnership' | 'personality' | 'viewpoints' | 'new' | 'passage' | 'rename' | 'import' | 'project-text' | 'foundation' | 'extracted-foundation' } |
+  { kind: 'edit' | 'rollback'; turn: Turn } | { kind: 'copy'; through?: string; target: 'story' | 'project' } | { kind: 'remove-source'; entry: Entry } |
+  { kind: 'idea'; idea?: Idea } | { kind: 'rebuild-memory' | 'unsaved-input' } | { kind: 'proposal'; proposal: Proposal } | { kind: 'diagnostics'; chain?: string } |
+  { kind: 'background'; panel: BackgroundPanel } |
+  { kind: 'sync-diagnostics'; stream?: string; sequence?: number };
+
+type PaneProps = { session: Session; source: Source; active: boolean; open: (panel: Panel) => void };
+export const inputClass = 'composer-input';
+
+function Reading({ session, pane, active, entries, addition, className = '', children }: {
+  session: Session; pane: string; active: boolean; entries?: number; addition?: string; className?: string; children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const previous = useRef<{ entries?: number; addition?: string } | undefined>(undefined);
+  useLayoutEffect(() => {
+    const element = ref.current!;
+    function position() {
+      if (!element.clientHeight) return;
+      const last = previous.current;
+      if (entries === undefined) {
+        if (!last) element.scrollTop = session.readingPosition(pane);
+      } else if (!last || entries > (last.entries ?? 0) || (addition && addition !== last.addition)) {
+        element.scrollTop = element.scrollHeight;
+      }
+      previous.current = { entries, addition };
+    }
+    position();
+    const narrow = matchMedia('(max-width: 760px)');
+    narrow.addEventListener('change', position);
+    return () => narrow.removeEventListener('change', position);
+  }, [active, pane, entries, addition, session]);
+  return <div ref={ref} className={`reading ${className}`} tabIndex={0} onScroll={event => {
+    const element = event.currentTarget;
+    if (entries === undefined && element.clientHeight) session.setReadingPosition(pane, element.scrollTop);
+  }}>{children}</div>;
+}
+
+function PovMenu({ session, source, more }: { session: Session; source: Source; more: () => void }) {
+  const [opened, setOpened] = useState(false);
+  const popover = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const valid = viewpoints(source);
+  const { recent } = session.snapshot.drafts;
+  const checked = session.currentViewpoint;
+  const options = recent.filter(name => valid.includes(name)).slice(0, 3);
+  useLayoutEffect(() => {
+    if (!opened) return;
+    const selected = menu.current?.querySelector<HTMLElement>('[aria-selected="true"]') ?? menu.current?.querySelector<HTMLElement>('[role="option"]');
+    selected?.focus({ preventScroll: true });
+    const outside = (event: PointerEvent) => { if (!event.composedPath().includes(popover.current!)) setOpened(false); };
+    document.addEventListener('pointerdown', outside);
+    return () => document.removeEventListener('pointerdown', outside);
+  }, [opened]);
+  function close() { setOpened(false); trigger.current?.focus({ preventScroll: true }); }
+  function keys(event: KeyboardEvent) {
+    const rows = Array.from(menu.current?.querySelectorAll<HTMLElement>('[role="option"]') ?? []);
+    const current = rows.indexOf(document.activeElement as HTMLElement);
+    if (event.key === 'Escape') { event.stopPropagation(); close(); }
+    if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+      event.preventDefault();
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1 :
+        (current + (event.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length;
+      rows[next]?.focus();
+    }
+  }
+  return <div className="pov" ref={popover} onBlur={event => {
+    // Safari can clear focus before delivering a click on another option.
+    if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpened(false);
+  }}>
+    <button type="button" ref={trigger} className="outline truncate" role="combobox" aria-label={`Viewpoint: ${checked || 'Narrator / No POV'}`}
+      aria-expanded={opened} aria-controls="viewpoint-options" onClick={() => setOpened(value => !value)} onKeyDown={event => {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); setOpened(true); }
+        if (event.key === 'Escape') close();
+      }}>{checked ? `As ${checked}` : 'Narrator / No POV'} <span aria-hidden="true">▾</span></button>
+    {opened && <div id="viewpoint-options" role="listbox" aria-label="Recent viewpoints" className="popover pov-menu" ref={menu} onKeyDown={keys}>
+      {[...options, ''].map(name => <button type="button" key={name} role="option" disabled={session.readOnly} aria-selected={checked === name} onClick={() => { void session.pov(name); close(); }}>{name || 'Narrator / No POV'}</button>)}
+      <button type="button" role="option" aria-selected={false} onClick={() => { close(); more(); }}>More…</button>
+    </div>}
+  </div>;
+}
+
+export function StoryPane({ session, source, active, open }: PaneProps) {
+  const snapshot = session.snapshot;
+  const { drafts, stream } = snapshot;
+  const mode = drafts.story.trim() ? (drafts.mode === 'instruct' ? 'Instruct' : 'Write') : 'Continue';
+  const label = drafts.writing.trim() ? `Discuss and ${mode.toLowerCase()}` : mode;
+  const latestTurn = latest(source.turns);
+  function actions(turn: Turn) {
+    const post = latestTurn?.version === turn.version && turn.operation ? session.postStatus(turn) : undefined;
+    return <details className="turn-menu">
+      <summary aria-label={`Actions for turn ${source.turns.indexOf(turn) + 1}`}>···</summary>
+      <div className="turn-actions">
+        <button type="button" onClick={() => open({ kind: 'edit', turn })}>Edit turn</button>
+        {latestTurn?.version === turn.version && <button type="button" disabled={session.readOnly || session.busy('narrative')} onClick={() => void session.sendNarrative(false, turn)}>Regenerate</button>}
+        {latestTurn?.version !== turn.version && <button type="button" onClick={() => open({ kind: 'rollback', turn })}>Roll back here</button>}
+        <button type="button" onClick={() => open({ kind: 'copy', target: 'story', through: turn.version })}>Fork from here</button>
+        <button type="button" onClick={() => open({ kind: 'diagnostics', chain: turn.operation ?? turn.version })}>Diagnostics</button>
+        {post && post !== 'admitted' && !session.busy('post') && <button type="button" disabled={session.readOnly} onClick={() => session.retryPost(turn)}>{post === 'failed' ? 'Retry Coauthor reaction' : 'Request Coauthor reaction'}</button>}
+      </div>
+    </details>;
+  }
+  return <section className={`pane story ${active ? 'mobile-active' : ''}`} aria-label="Story" data-testid="story-pane">
+    <header className="pane-heading"><h2 className="eyebrow">Story</h2><button type="button" onClick={() => open({ kind: 'passage' })}>Add passage</button></header>
+    <Reading session={session} pane="story" active={active} entries={source.turns.length}
+      addition={stream ? `${stream.id}/${stream.text.length}` : drafts.partial ? `partial/${drafts.partial.length}` : undefined} className="story-reading">
+      {!source.turns.length && !stream && <div className="empty-reading"><h2>The first page</h2><p>Write a passage, give Coauthor an instruction, or add your own prose.</p></div>}
+      {[...source.turns, ...(stream && !stream.replace && !source.turns.some(turn => turn.id === stream.id)
+        ? [{ id: stream.id, version: '', input: stream.input, prose: stream.text, mode: stream.mode, pov: stream.pov }] : [])].map((turn, index) =>
+        <article key={turn.id} id={turn.version ? `turn-${turn.version}` : undefined} className={`turn ${!turn.version ? 'streaming' : ''}`}>
+          <div className="turn-header"><span>Turn {index + 1}{turn.pov ? ` · As ${turn.pov}` : ''}</span>{turn.version && actions(turn)}</div>
+          {turn.input && (turn.mode === 'write' ? <blockquote>{turn.input}</blockquote> : <details className="instructions"><summary>Instruction</summary><p>{turn.input}</p></details>)}
+          <div className="prose">{stream?.replace === turn.version && stream.text ? stream.text : turn.prose}</div>
+        </article>)}
+      {drafts.partial && !stream && <details className="card recovery"><summary>Recovered partial reply</summary><div className="prose">{drafts.partial}</div></details>}
+      {drafts.alternate?.length ? <details className="card recovery"><summary>Recover rolled-back passages</summary>
+        {drafts.alternate.map(turn => <p key={turn.id}>{turn.prose}</p>)}<button type="button" className="outline" onClick={() => void session.restore()}>Restore passages</button></details> : null}
+    </Reading>
+    <form className="composer" onSubmit={(event: FormEvent) => { event.preventDefault(); void session.sendNarrative(); }}>
+      <div className="composer-tools">
+        <div className="mode" aria-label="Writing mode">
+          <button type="button" aria-pressed={drafts.mode === 'write'} onClick={() => void session.mode('write')}>Write</button>
+          <button type="button" aria-pressed={drafts.mode === 'instruct'} onClick={() => void session.mode('instruct')}>Instruction</button>
+        </div>
+        <PovMenu session={session} source={source} more={() => open({ kind: 'viewpoints' })} />
+      </div>
+      <textarea name="story-draft" className={inputClass} aria-label="Story draft" readOnly={session.readOnly} value={drafts.story} onChange={event => session.draft('story', event.target.value)} onKeyDown={shortcuts}
+        placeholder={drafts.mode === 'instruct' ? 'Tell Coauthor what happens next…' : 'Write your next line…'} />
+      <div className="composer-actions">
+        <span className="keyboard-hint">Ctrl / ⌘ + Enter to submit</span>
+        <div className="aux">
+          {session.busy('narrative') ? <button type="button" onClick={() => session.cancel()}>Cancel</button>
+            : drafts.retry && <button type="button" onClick={() => void session.sendNarrative(true)}>Retry</button>}
+        </div>
+        <button className="primary submit" disabled={session.readOnly || session.busy('narrative')}>{label}</button>
+      </div>
+    </form>
+  </section>;
+}
+
+const labelIdea = (state: Idea['state']) => state[0].toUpperCase() + state.slice(1);
+
+function ProposalCard({ proposal, source, session, open, old }: { proposal: Proposal; source: Source; session: Session; open: PaneProps['open']; old: boolean }) {
+  const material = proposal.kind === 'background-brief' || proposal.kind === 'background-replace' || proposal.kind === 'background-supplement' ? proposal : undefined;
+  const receipt = source.receipts.find(item => item.id === proposal.id);
+  const idea = source.ideas.find(value => value.id === receipt?.object);
+  if (receipt?.selection === 'rejected') return <div className="compact-card">Proposal dismissed</div>;
+  if (receipt) {
+    const current = proposal.kind === 'foundation' ? source.foundation : proposal.kind === 'fact' ? source.facts.find(fact => fact.id === receipt.object)?.text : receipt.text;
+    return <details className="compact-card"><summary>{idea ? `${labelIdea(idea.state)} · ${idea.text}` : proposal.kind === 'next' ? 'Next reply' : proposal.kind === 'idea' ? 'Saved idea removed' : material ? 'Background change accepted' : 'Memory change accepted'}</summary>
+      {!idea && current && <p>{current}</p>}
+      {idea && <button className="outline" type="button" onClick={() => open({ kind: 'idea', idea })}>Open idea</button>}
+      <button type="button" disabled={session.readOnly} onClick={() => void session.undo(receipt)}>Undo acceptance</button>
+    </details>;
+  }
+  if (old) return null;
+  const document = proposal.kind === 'foundation' || proposal.kind === 'opening' ? source[proposal.kind] : undefined;
+  const before = proposal.kind === 'foundation' || proposal.kind === 'opening' ? proposal.before : '';
+  const ideaTarget = proposal.kind === 'idea' && proposal.target ? source.ideas.find(item => item.id === proposal.target) : undefined;
+  const stale = (material !== undefined && !backgroundProposalCurrent(source, material)) || (document !== undefined && replaceUnique(document, before, proposal.text) === undefined) ||
+    (proposal.kind === 'idea' && !!proposal.target && (!ideaTarget || ideaTarget.text !== proposal.before || ideaTarget.state !== proposal.beforeState));
+  const markDone = proposal.kind === 'idea' && proposal.state === 'done';
+  return <article className="card proposal">
+    <span className="eyebrow accent">{proposal.kind === 'idea' ? (markDone ? 'Idea completed?' : 'Idea proposal') : proposal.kind === 'next' ? 'Next reply' : proposal.kind === 'foundation' ? 'Foundation change' : proposal.kind === 'opening' ? 'Opening proposal' :
+      proposal.kind === 'background-brief' ? 'Proposed brief change' : proposal.kind === 'background-supplement' ? 'Proposed author supplement' :
+      proposal.kind === 'background-replace' ? 'Proposed source correction' : 'Fact proposal'}</span>
+    {document !== undefined && <div className="before"><small>Current wording</small><p>{(stale ? document : before) || 'Empty document'}</p></div>}
+    {material && 'before' in material && <div className="before"><small>Current wording</small><p>{material.before}</p></div>}
+    <p>{proposal.text}</p>
+    {material?.kind === 'background-brief' && material.references.map(ref => {
+      const passage = resolveBackgroundReference(source, ref);
+      return passage && <button key={`${ref.id}/${ref.passage}`} className="outline" type="button"
+        onClick={() => open({ kind: 'background', panel: { view: 'passage', reference: ref } })}>{passage.part.path ?? passage.part.title} · ¶{ref.passage}</button>;
+    })}
+    {stale && <p className="warning">The original wording changed. Review the comparison before applying.</p>}
+    <div className="actions">
+      {markDone ? <button type="button" className="primary" disabled={session.readOnly || stale}
+        onClick={() => void session.decide(proposal, 'accepted')}>Mark done</button> : proposal.kind === 'idea' ? <>
+        <button type="button" className="primary" disabled={session.readOnly || stale} onClick={() => void session.decide(proposal, 'accepted', 'now')}>Use now</button>
+        <button type="button" className="outline" disabled={session.readOnly || stale} onClick={() => void session.decide(proposal, 'accepted', 'later')}>Save for later</button>
+      </> : <button type="button" className="primary" disabled={session.readOnly || stale} onClick={() => void session.decide(proposal, 'accepted')}>{proposal.kind === 'next' ? 'Use next reply' : proposal.kind === 'opening' ? 'Use as project opening' : material ? 'Accept' : 'Accept memory change'}</button>}
+      {!markDone && <button type="button" disabled={session.readOnly || (material !== undefined && stale)} onClick={() => open({ kind: 'proposal', proposal })}>Edit</button>}
+      <button type="button" disabled={session.readOnly} onClick={() => void session.decide(proposal, 'rejected')}>{material ? 'Reject' : 'Dismiss'}</button>
+    </div>
+  </article>;
+}
+
+export function ConversationPane({ session, source, active, open, workspace, jump }: PaneProps & { workspace: Workspace; jump: (version: string) => void }) {
+  const { drafts, derived } = session.snapshot;
+  const messages = source[workspace];
+  const brainstorm = workspace === 'brainstorm';
+  const summary = brainstorm && derived.summary && !messages.some(message => message.id === derived.summary?.id) ? derived.summary : undefined;
+  const summaryCurrent = summary?.revision === currentSummaryRevision(source, derived);
+  const task = brainstorm ? 'brainstorm' : 'discuss';
+  const input = drafts[workspace];
+  const reactions = new Map<string, ReactNode[]>();
+  let currentFailure: string | undefined;
+  if (!brainstorm) {
+    const posts = session.diagnostics.list().filter(trace => trace.task === 'post');
+    source.turns.forEach((turn, index) => {
+      const chain = turn.operation ?? turn.version;
+      const attempts = posts.filter(trace => trace.chain === chain);
+      const last = attempts[0];
+      if (!last || !['transport failure', 'reply rejected', 'local save failed'].includes(last.outcome) ||
+          messages.some(item => item.post === turn.version)) return;
+      const anchor = attempts.at(-1)?.writingAnchor;
+      const position = messages.findIndex(message => message.id === anchor);
+      const history = index < source.turns.length - 1 ||
+        messages.slice(position + 1).some(message => message.kind === 'partner' || message.kind === 'summary');
+      const note = `Coauthor’s reaction to Turn ${index + 1} failed. The passage is saved.`;
+      const marker = history
+        ? <p key={chain} className="reaction-note">{note}</p>
+        : <article key={chain} className="card"><p>{note}</p><div className="actions">
+          <button type="button" className="outline" disabled={session.readOnly || session.busy('post')} onClick={() => session.retryPost(turn)}>Retry Coauthor reaction</button>
+          <button type="button" onClick={() => open({ kind: 'diagnostics', chain })}>Reaction diagnostics</button>
+        </div></article>;
+      const key = history ? messages[position]?.id ?? '' : 'current';
+      if (!history) currentFailure = chain;
+      reactions.set(key, [...(reactions.get(key) ?? []), marker]);
+    });
+  }
+  function render(message: Message) {
+    if (message.kind === 'epoch' && message.anchor) {
+      const anchor = message.anchor;
+      const live = anchor.version && source.turns.some(turn => turn.version === anchor.version);
+      return live ? <button key={message.id} type="button" className="epoch" onClick={() => jump(anchor.version!)}>{anchorText(anchor, source)} ↗</button>
+        : <p key={message.id} className="epoch">{anchorText(anchor, source)}</p>;
+    }
+    if (message.kind === 'summary') return <details key={message.id} className="card"><summary>Accepted Brainstorm summary</summary>
+      {message.anchor && <small>{anchorText(message.anchor, source)}</small>}<p>{message.text}</p></details>;
+    const old = Boolean(message.post && !source.turns.some(turn => turn.version === message.post));
+    if (message.kind === 'partner' && !message.text.trim()) {
+      const proposals = message.proposals?.filter(proposal => !old || source.receipts.some(receipt => receipt.id === proposal.id));
+      return proposals?.length ? <div key={message.id} className="message">
+        {proposals.map(proposal => <ProposalCard key={proposal.id} proposal={proposal} source={source} session={session} open={open} old={old} />)}
+      </div> : null;
+    }
+    const historical = !brainstorm && !!message.anchor?.version && !source.turns.some(turn => turn.version === message.anchor?.version);
+    const direct = source.directions.find(direction => direction.id === message.id);
+    const answered = messages.some(item => item.replyTo === message.id || (item.post && item.operation && item.operation === message.operation)) ||
+      source.turns.some(turn => turn.discussion === message.id);
+    return <article key={message.id} className={`message ${message.kind === 'author' ? 'yours' : ''}`}>
+      <div className="message-heading"><span className="eyebrow">{message.kind === 'author' ? 'You' : message.kind === 'imported' ? 'Imported conversation' : message.post ? 'Coauthor · after the reply' : 'Coauthor'}</span>
+        {message.operation && <button type="button" className="message-trace" aria-label="Discussion diagnostics" onClick={() => open({ kind: 'diagnostics', chain: message.operation })}>···</button>}
+      </div>
+      {(old || historical) && <small>Based on an earlier version</small>}
+      {old ? <details><summary>Earlier reaction</summary><p>{message.text}</p></details> : <p>{message.text}</p>}
+      {direct && <small className="accent">Next reply{direct.consumed ? ' · used' : ''}</small>}
+      {message.idea && <small>Linked idea</small>}
+      {message.proposals?.map(proposal => <ProposalCard key={proposal.id} proposal={proposal} source={source} session={session} open={open} old={old} />)}
+      {message.kind === 'author' && !answered && !session.busy(task) && message.operation && drafts.retry?.discussion !== message.id && !source.turns.some(turn => turn.discussion === message.id) &&
+        <button type="button" className="outline" disabled={session.readOnly} onClick={() => void session.discuss(workspace, undefined, message)}>Retry reply</button>}
+    </article>;
+  }
+  return <section className={`pane conversation ${active ? 'mobile-active' : ''}`} aria-label={brainstorm ? 'Brainstorm Coauthor' : 'Writing Coauthor'} data-testid="coauthor-pane">
+    <header className="pane-heading"><h2>Coauthor</h2>{brainstorm
+      ? <span className="eyebrow">{source.turns.length ? `Brainstorm · turn ${source.turns.length}` : 'Before opening'}</span>
+      : <button type="button" onClick={() => open({ kind: 'personality' })}>Personality</button>}</header>
+    <Reading session={session} pane={workspace} active={active} entries={messages.length} addition={summary?.id ?? currentFailure} className="chat-reading">
+      {!messages.length && <div className="empty-reading"><h2>{brainstorm ? 'Develop the story' : 'Write together'}</h2><p>{brainstorm ? 'Explore possibilities with Coauthor. Ideas and Memory are alongside the conversation.' : 'Discuss a scene, explore a possibility, or leave room for the next passage.'}</p></div>}
+      {reactions.get('')}
+      {messages.map(message => <Fragment key={message.id}>{render(message)}{reactions.get(message.id)}</Fragment>)}
+      {reactions.get('current')}
+      {summary && <article className="card summary-card"><span className="eyebrow accent">{session.busy('summary') ? 'Updating summary…' : summaryCurrent ? 'Current summary · for review' : 'Earlier summary · refresh to accept'}</span>
+        <textarea name="brainstorm-summary" aria-label="Review Brainstorm summary" value={drafts.summary?.id === summary.id ? drafts.summary.text : summary.text}
+          readOnly={session.readOnly} onChange={event => void session.editSummary({ id: summary.id, text: event.target.value.slice(0, 12_000) })} />
+        <button className="primary" type="button" disabled={!summaryCurrent || session.readOnly || (drafts.summary?.id === summary.id && !drafts.summary.text.trim())}
+          onClick={() => void session.acceptSummary()}>Accept summary</button>
+      </article>}
+      {summary && drafts.summary && drafts.summary.id !== summary.id && <details className="compact-card"><summary>Recover earlier summary edits</summary><p>{drafts.summary.text}</p>
+        <button type="button" onClick={() => void session.editSummary({ id: summary.id, text: drafts.summary!.text })}>Use this text in current summary</button></details>}
+    </Reading>
+    <form className="composer" onSubmit={event => { event.preventDefault(); void session.discuss(workspace); }}>
+      <div className="composer-tools"><strong className="accent">Discuss with Coauthor</strong></div>
+      <textarea name={brainstorm ? 'brainstorm-draft' : 'writing-coauthor-draft'} className={inputClass} aria-label={brainstorm ? 'Brainstorm draft' : 'Writing Coauthor draft'} readOnly={session.readOnly} value={input}
+        placeholder={brainstorm ? 'Explore. Ideas save automatically. Accept a summary for Writing…'
+          : 'Discuss the story or guide the next reply. Review ideas here…'} onChange={event => session.draft(workspace, event.target.value)} onKeyDown={shortcuts} />
+      <div className="composer-actions">
+        <span className="keyboard-hint">Ctrl / ⌘ + Enter to submit</span>
+        <div className="aux">{session.busy(task) && <button type="button" onClick={() => session.cancel(task)}>Cancel</button>}</div>
+        <button className="primary submit" disabled={session.readOnly || session.busy(task) || (!brainstorm && !input.trim())}>{brainstorm && !input.trim() ? 'Summarize' : 'Discuss'}</button>
+      </div>
+    </form>
+  </section>;
+}
+
+function OpeningEditor({ session, opening }: { session: Session; opening: string }) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const editor = ref.current;
+    if (editor && document.activeElement !== editor) editor.value = opening;
+  }, [opening]);
+  return <label>Opening<textarea name="opening" ref={ref} aria-label="Opening" defaultValue={opening} readOnly={session.readOnly} maxLength={32_000} onChange={event => {
+    const opening = event.target.value;
+    void session.changeSource(value => ({ ...value, opening }), false, `Opening\n${opening}`);
+  }} /></label>;
+}
+
+export function DevelopmentPane({ session, source, active, open, view, choose, foundationView, selectFoundation, discussBackground }: PaneProps & {
+  view: 'ideas' | 'memory'; choose: (view: 'ideas' | 'memory') => void; foundationView: FoundationView;
+  selectFoundation: (view: FoundationView) => void; discussBackground: (candidate?: string) => void;
+}) {
+  const { derived, damaged } = session.snapshot;
+  const fulfilled = new Map(view === 'ideas' ? compatibleBatches(source, derived).flatMap(batch => batch.fulfilled ?? []).map(entry => [entry.id, entry.text]) : []);
+  return <section className={`pane develop ${active ? 'mobile-active' : ''}`} aria-label={view === 'ideas' ? 'Ideas' : 'Memory'}>
+    <header className="pane-heading"><div className="segmented" aria-label="Brainstorm material">
+      <button type="button" aria-pressed={view === 'ideas'} onClick={() => choose('ideas')}>Ideas</button>
+      <button type="button" aria-pressed={view === 'memory'} onClick={() => choose('memory')}>Memory</button>
+    </div>{view === 'ideas' ? <button type="button" disabled={session.readOnly} onClick={() => open({ kind: 'idea' })}>Add idea</button>
+      : <button type="button" className="outline" disabled={session.readOnly} onClick={() => void session.saveFoundation()}>Save</button>}</header>
+    <Reading session={session} pane={view} active={active} className="material-reading">
+      {source.kind === 'project' && <div className="card background-starter">
+        <div className="actions"><button type="button" className="primary" disabled={session.readOnly || session.busy('brainstorm')} onClick={() => void session.suggestProject()}>
+          {session.busy('brainstorm') ? 'Coauthor is working…' : 'Suggest story foundations and opening'}
+        </button>
+        <button type="button" className="outline" disabled={session.readOnly} onClick={() => open({ kind: 'project-text' })}>Use existing text</button>
+        <button type="button" className="outline" disabled={session.readOnly} onClick={() => { choose('memory'); selectFoundation('background'); open({ kind: 'background', panel: { view: 'paste' } }); }}>Add background</button></div>
+        <small>Develop a new story from your ideas or reading material.</small>
+      </div>}
+      {view === 'ideas' ? <>
+        {!source.ideas.length && <div className="empty-reading"><h2>Ideas</h2><p>Keep possibilities for later or make them active in Writing.</p></div>}
+        {(['now', 'later', 'done'] as const).map(state => {
+          const ideas = source.ideas.filter(idea => idea.state === state);
+          return ideas.length ? <section key={state} className="ideas-list"><h3 className="eyebrow">{labelIdea(state)}</h3>{ideas.map(idea => <article className="card" key={idea.id}>
+            <p>{idea.text}</p>
+            <small>{ideaDurations[idea.duration ?? 'permanent']}{state === 'now' && !ideaInScope(idea, source, derived) ? ' · Ended' : ''}</small>
+            {state === 'now' && fulfilled.get(idea.id) === idea.text && <small>May be fulfilled in the story</small>}
+            {idea.source && !source.turns.some(turn => turn.version === idea.source) && <small>Linked to an earlier version</small>}
+            <div className="actions">
+              <button type="button" className="outline" onClick={() => open({ kind: 'idea', idea })}>Edit</button>
+              {state !== 'now' && <button type="button" disabled={session.readOnly} onClick={() => void session.updateIdea({ ...idea, state: 'now' })}>Use now</button>}
+              {state === 'now' && !ideaInScope(idea, source, derived) && <button type="button" disabled={session.readOnly} onClick={() => void session.updateIdea(idea, true)}>Activate again</button>}
+              {state === 'now' && <button type="button" disabled={session.readOnly} onClick={() => void session.updateIdea({ ...idea, state: 'later' })}>Move to later</button>}
+              <button type="button" disabled={session.readOnly} onClick={() => void session.discuss('brainstorm', idea.id, undefined, `Let's discuss this idea.`)}>Discuss</button>
+              {state !== 'done' && <button type="button" disabled={session.readOnly} onClick={() => void session.updateIdea({ ...idea, state: 'done' })}>Done</button>}
+            </div>
+          </article>)}</section> : null;
+        })}
+      </> : <>
+        <StoryFoundations source={source} session={session} view={foundationView} choose={selectFoundation}
+          open={panel => open({ kind: 'background', panel })} discuss={discussBackground} diagnostics={chain => open({ kind: 'diagnostics', chain })}>
+        <p className="background-intro">The premise, starting circumstances and writing preferences for this story.</p>
+        <textarea name="foundation" aria-label="Foundation" className="foundation" readOnly={session.readOnly} value={source.foundation} onChange={event => session.foundation(event.target.value)}
+          placeholder={'Premise\n\nWorld and setting\n\nCharacters\n\nWriting preferences'} />
+        <button type="button" className="outline" onClick={() => open({ kind: 'extracted-foundation' })}>Show extracted information</button>
+        {source.kind === 'project' && <OpeningEditor session={session} opening={source.opening} />}
+        </StoryFoundations>
+        <h3>Remembered details</h3>
+        <p className="background-intro">Facts and changes established in this story.</p>
+        {(damaged || limitedContinuity(source, derived)) && <p>Automatic memory has incomplete coverage. Writing can use the foundation and recent passages.</p>}
+        <button type="button" className="outline" disabled={session.readOnly} onClick={() => open({ kind: 'partnership' })}>POV &amp; agency</button>
+        <button type="button" className="outline" disabled={session.readOnly || (session.rebuilding && !session.rebuildCanResume)}
+          onClick={() => session.rebuildCanResume ? session.resumeRebuild() : open({ kind: 'rebuild-memory' })}>
+          {session.rebuildCanResume ? 'Resume automatic memory rebuild' : session.rebuildPaused ? 'Automatic memory rebuild paused' :
+            session.rebuilding ? 'Automatic memory rebuild in progress…' : 'Rebuild automatic memory'}
+        </button>
+        {source.facts.map(fact => <form className="card" key={fact.id} onSubmit={event => {
+          event.preventDefault();
+          const field = new FormData(event.currentTarget).get('fact')?.toString().trim();
+          if (field) void session.changeSource(value => ({ ...value, facts: value.facts.map(item => item.id === fact.id ? { ...item, text: field, legacy: false } : item) }), true, `Remembered detail\n${field}`);
+        }}>
+          <label>{fact.legacy ? 'Imported · authority uncertain' : 'From you'}<textarea name="fact" aria-label="Remembered detail" readOnly={session.readOnly} defaultValue={fact.text} /></label>
+          <button type="submit" disabled={session.readOnly}>Save correction</button>
+          <button type="button" disabled={session.readOnly} onClick={() => void session.changeSource(value => ({ ...value, facts: value.facts.filter(item => item.id !== fact.id) }))}>Delete</button>
+        </form>)}
+        {automaticNotes(source, derived).map(({ id: noteId, text: note }) => <form className="card" key={noteId + note} onSubmit={event => {
+            event.preventDefault();
+            const field = new FormData(event.currentTarget).get('fact')?.toString().trim();
+            if (field) void session.changeSource(value => ({ ...value, facts: [...value.facts, { id: id(), text: field, suppresses: note, suppressesId: noteId }] }), true, `Remembered detail\n${field}`);
+          }}><label>From the story<textarea name="fact" readOnly={session.readOnly} defaultValue={note} /></label>
+            <button type="submit" disabled={session.readOnly}>Correct</button><button type="button" disabled={session.readOnly} onClick={() => void session.changeSource(value =>
+              ({ ...value, facts: [...value.facts, { id: id(), text: '', suppresses: note, suppressesId: noteId }] }))}>Forget</button></form>)}
+        <form className="card" onSubmit={event => {
+          event.preventDefault();
+          const form = event.currentTarget;
+          const text = new FormData(form).get('fact')?.toString().trim();
+          if (text) { void session.changeSource(value => ({ ...value, facts: [...value.facts, { id: id(), text }] }), true, `Remembered detail\n${text}`); form.reset(); }
+        }}><label>Add a remembered detail<textarea name="fact" readOnly={session.readOnly} /></label><button className="outline" disabled={session.readOnly}>Add detail</button></form>
+        {source.legacy?.length ? <details className="card"><summary>Imported author material</summary>{source.legacy.map((text, index) => <p key={index}>{text}</p>)}</details> : null}
+      </>}
+    </Reading>
+  </section>;
+}

@@ -1,0 +1,1020 @@
+# Private Fiction v2 — Accepted product specification
+
+**Baseline:** R03 + final owner amendment (December 7, 2026), with Coauthor participation R02, Prompt Clarity R01, Memory Validation R01, Onboarding Guide R01 and Background Brief R01
+
+**Status:** accepted for implementation. This document controls product semantics; `AGENTS.md` and `docs/IMPLEMENTATION.md` control execution scope and authority.
+
+**Authoritative location:** `docs/SPEC.md`
+
+## Contents
+
+- [S00 — Accepted baseline and reading map](#s00)
+- [S01 — The product: two workspaces](#s01)
+- [S02 — Main writing: the everyday loop](#s02)
+- [S03 — Coauthor: conversation with actionable proposals](#s03)
+- [S04 — Brainstorm & reusable new-story projects](#s04)
+- [S05 — One foundation document; one Memory surface](#s05)
+- [S06 — Delayed, batched automatic memory](#s06)
+- [S07 — Editing, regeneration & rollback](#s07)
+- [S08 — AI architecture & one model selection](#s08)
+- [S09 — Controls, keyboard & mobile](#s09)
+- [S10 — Storage: five independent responsibilities](#s10)
+- [S11 — Small globals & the disposable activity overlay](#s11)
+- [S12 — Stable author packs & replaceable memory](#s12)
+- [S13 — Selective sync: the ordinary path](#s13)
+- [S14 — Concurrency, conflicts & remote deletion](#s14)
+- [S15 — Security, lock & credentials](#s15)
+- [S16 — Diagnostics belong to the action](#s16)
+- [S17 — Acceptance: common-path journeys first](#s17)
+- [S18 — Bounded experiments & implementation path](#s18)
+- [S19 — Repository, migration & eventual v1 removal](#s19)
+- [S20 — Accepted review decisions and final amendment](#s20)
+- [S21 — Evidence, references & limits](#s21)
+- [Screen atlas](#screen-atlas)
+
+<a id="s00"></a>
+## S00 — Accepted baseline and reading map
+
+The owner accepted R03 with a final amendment: remove the additional pending-discussion UI and prohibit state-driven vertical resizing of the screen layout. The accepted spec below incorporates that correction in S02, S09, S12 and the regression journeys in S17. The two workspaces, source/derived boundaries and all other accepted R01–R03 semantics remain in force. Proposals that were reviewed without further correction are implementation defaults, not a request to seek another review. Exact engineering mechanisms remain subject to validation.
+
+Writing is the product. Coauthor is the creative interface. Memory helps, sync replicates and diagnostics observe. Lessons from v1 (a previous experimental version, private) are documented here for independent v2 development.
+
+Start with S01–S09 and the corrected screen atlas, then S10–S16 for storage, sync, privacy and diagnostics, and S17–S19 for validation and repository boundaries. The [implementation guide](IMPLEMENTATION.md) identifies the main code and test paths. Section and screen identifiers remain stable. The screen prototype is a visual reference, not production code and not proof of behavior. If any illustrative mockup conflicts with this specification, follow the specification.
+
+The owner-approved implementation baseline is distinct from authorization to spend money, deploy, or access real author data. See repository policy and implementation scope.
+
+The current specification includes Coauthor participation in S02, S03, S09 and S16, prompt and Memory admission in S06 and S08, and onboarding and Guide behavior in S01–S05, S08–S09 and S15. The [model-facing value definitions](design/model-facing-values.md) document voice, agency and proposal meanings, including retained legacy values.
+
+<a id="s01"></a>
+## S01 — The product: two workspaces
+
+Writing is the product. Coauthor is the main interface. Memory helps; it does not become a prerequisite for writing.
+
+### Writing
+
+Desktop: Story on the left, Coauthor on the right. Independent reading areas and composers keep the current passage and creative conversation usable together. The library, Ideas, Memory and settings are hidden from the ordinary workspace, but remain reachable. Existing write-versus-instruction behavior is retained.
+
+### Brainstorm
+
+Desktop: the same Coauthor on the left; Ideas and Memory on the right. Existing-story development and new-story creation use this workspace. Entering it changes the task and layout, not the identity of the partner or accepted story state. Brainstorm has a retained working discussion distinct from the Writing discussion; only explicitly accepted summaries cross as discussion into Writing; structured Brainstorm ideas save immediately and follow ordinary idea visibility rules (S04).
+
+### Three ordinary journeys
+
+| Journey | What the user does |
+| --- | --- |
+| Continue a story | Open → write/instruct → read the story → react to Coauthor → keep writing. |
+| Shape a direction | Discuss → accept an inline idea or foundation delta → continue, or develop it in Brainstorm. |
+| Start a story | Open a reusable project → develop foundation and ideas → review an opening → create an independent story. |
+
+### What disappears
+
+No separate OOC product, OOC history or accompanying-OOC mode. No Director panel, standalone ideas brainstorm, visible context levels, role/task model selectors or model-profile recipes. No whole-vault compaction, background closed-story maintenance, synced AI communications or persistent retry histories.
+
+### What remains
+
+Story editing, regeneration, rollback, direct Memory/Ideas editing, reusable starting projects, all three existing providers, idle lock, optional Drive sync, export/import and action-linked diagnostics. Successful v1 creative behavior is the baseline; v2 is not an excuse to restart prompt optimization.
+
+> Scope boundary: this is a single-author, multi-device writing app—not a real-time multiplayer editor, campaign simulator, generic agent platform or universal document database. Offline reading and editing remain useful without AI or Drive.
+
+Both light and dark themes are mandatory, with equivalent controls, readable prose, cards, deltas and focus states. Provide a compact Light / Dark / System theme choice; no generalized theme editor. Generous story typography and restrained accents remain. [D01, D03, D06, D10, M05]
+
+<a id="s02"></a>
+## S02 — Main writing: the everyday loop
+
+The foreground path should feel like writing with a partner, not waiting for a maintenance pipeline.
+
+| Stage | Visible behavior |
+| --- | --- |
+| Compose | Write story text or an instruction, or Continue with empty story input. If the Writing Coauthor draft is nonempty, the Story submit label explicitly changes to Discuss and write/instruct/continue; it submits the discussion first without a standalone reply (below). |
+| Narrative | Stream the response into its eventual position. Do not remove the streamed text and redisplay it after saving. |
+| Save | Show local save independently from remote sync. The reply becomes retained story only once; retries cannot append duplicates. |
+| Coauthor | A worthwhile reaction may appear in the right pane. Concrete proposals can appear on their own. A failed or late reaction leaves the saved story reply intact. |
+| Continue | The user can discuss, accept an action, edit, regenerate or write the next turn. Memory catches up independently. |
+
+### Accepted call shape [R01]
+
+Use one narrative request followed by one Coauthor reaction for ordinary writing. No mandatory decision-only Pre call, artificial pause or forced discussion checkpoint. The user can discuss before writing whenever useful. Preserve successful v1 prompt behavior first; any later combined narrative-and-Coauthor call is a separate experiment.
+
+A Coauthor reaction may arrive after the user has begun the next draft. It scrolls the Coauthor transcript to the latest reply while preserving Story’s reading position, input focus, the selected phone tab and the draft. A small unread marker is sufficient. If source changes make the response obsolete, it is not admitted as current commentary.
+
+### Automatic Coauthor participation
+
+After each eligible durable narrative, the existing Post requests one natural reply and optional proposals. Writing proceeds without waiting for Post. There is no idle request. The app captures one semantic visibility threshold from the conversation preference, retained forward exchanges and bounded time since the latest retained visible Writing reply, including a direct reply. The ladder is `critical`, `important`, `interesting`, `worthwhile`. Idea-only, quiet, unshown and failed responses leave the conversation anchor unchanged. Post receives the retained exchange suffix from the exact surviving anchor. Within its context budget it keeps relevant earlier and recent exchanges, marks historical Write and Instruct input, and reports omitted intervals.
+
+The response keeps `reply`, optional `ideas` and `changes`, and a top-level `importance` of `none`, `trivial`, `worthwhile`, `interesting`, `important` or `critical`. After ordinary response recovery, missing, blank, null or unusable importance resolves to `interesting`, with invalid labels identified in Diagnostics. Casing and surrounding whitespace normalize locally. Empty replies succeed quietly. An at-or-above-threshold reply is shown as returned. A meaningful below-threshold reply is available once as unshown narrative context. `none` and `trivial` are discarded. Proposals stay independently reviewable, even when conversation is quiet. Quiet or unshown-only success creates no source revision or automatic retry. After reload, an outcome with no retained reply or proposals is unknown and can be requested deliberately.
+
+Writing Discuss and Brainstorm remain ungated. In combined send, the linked saved author message can explicitly request an answer, feedback or ideas from the same ordinary Post. An answer or idea request bypasses the reply visibility threshold. An explicit idea request also bypasses the automatic idea opportunity guidance. Recognize common conversational wording, including requests phrased as statements. Ordinary direction, quoted dialogue and ambiguous wording use the automatic gate. This uses local recognition and the captured gate, with no additional completion.
+
+An unshown observation uses the original reply and lives only in unlocked session memory, bound to its exact originating turn and current authority. The next forward narrative may capture it without waiting. Failure and cancellation preserve valid capture for retry. Durable admission consumes it. A reply arriving after capture cannot attach. Replacing the source, regenerating, changing relevant authority, switching or forking stories, and locking or reloading expire it. Its optional inspiration is subordinate to author direction, accepted guidance, canon and agency. It establishes no fact or character knowledge and authorizes no change. Only Narrative receives this context. It stays out of drafts, source, derived memory, sync, backups, and all other requests.
+
+### Combined discussion and narrative submission (R03)
+
+The two composers retain separate drafts. When the Writing Coauthor draft contains non-whitespace text, the Story submit action becomes **Discuss and write**, **Discuss and instruct**, or **Discuss and continue** according to the Story input/mode. With no Coauthor draft it reads Write, Instruct or Continue. On phones this combined label remains visible even when the Coauthor pane is not shown. It is the only extra indication of an unsent Writing Coauthor draft: no “Pending discussion” banner, added hint, extra row, edit shortcut, or other conditional chrome. Use the existing Coauthor pane/tab to edit the draft. Reserve the same submit-control height for all labels. Never include an unsent Brainstorm draft.
+
+On combined submission, capture both drafts and the selected POV. First admit and durably save the Writing Coauthor user message in 2.1 without dispatching a standalone discussion completion. Then prepare the ordinary narrative request with that message as current user direction/discussion (not automatically canon), followed by the normal Coauthor Post after narrative admission. Flush relevant pending saves in queue order. Do not send the narrative before the discussion save succeeds; no additional Pre or standalone Coauthor reply is required. The visible conversation shows the user message, then the ordinary Post linked to the resulting turn.
+
+Standalone **Discuss** in Writing sends only its own discussion draft and requests a normal Coauthor reply. It does not submit, clear or modify the Story draft, selected POV or mode. This rule applies on desktop and phone, including keyboard shortcuts. Ctrl/Cmd+Enter in the Story composer invokes the currently labelled action; in Writing Coauthor it invokes Discuss only.
+
+If the discussion save fails, retain both drafts and do not dispatch the narrative. If it succeeds but the narrative fails or is cancelled, retain the saved discussion, clear only its captured draft, and keep the story input retryable; retry links to the already saved message rather than duplicating it. A later draft edit must never be cleared by completion of an older capture. Retrying the narrative uses the captured direction and source-currentness rules; it does not create another discussion message. [D13, M06]
+
+### One-turn direction without OOC
+
+A direct request such as “For the next reply, slow down and stay with her reaction” belongs in Coauthor. A visible scoped receipt shows “Next reply.” It is consumed only by a successful matching narrative save—not by a failed attempt or a request that was cancelled before publication. Longer-lived guidance belongs in Memory or an active idea.
+
+### Pacing and continuity
+
+Keep the story visible while memory and sync work. A short status belongs near the relevant action or in diagnostics, not in a permanent maintenance dashboard. A missing derived stream permits writing with the original foundation and available story text; reduced long-range context is disclosed rather than disguised as complete memory.
+
+Desktop panes may be resized horizontally and scroll independently; their vertical layout stays fixed at a given viewport (S09). Narrow layouts use Story / Coauthor tabs. Composer actions remain reachable with the phone keyboard open; hide the app header, pane tabs and pane heading while the keyboard is open, leaving the active reading pane and bottom composer. Pane drafts survive switching workspaces. [D01, M01, M04]
+
+<a id="s03"></a>
+## S03 — Coauthor: conversation with actionable proposals
+
+The partner should contribute ideas naturally. Cards are for actual changes, not a compulsory format for every remark.
+
+New Coauthor ideas default to **Next few turns** in Writing and Brainstorm. Once activated, they can guide the next three retained turns. Revising a saved idea preserves its author-selected timeline. The author can change the timeline when reviewing a proposal or editing the saved idea.
+
+| Action | Meaning and destination |
+| --- | --- |
+| Use now | Save the idea in 2.1 and make it eligible for the next writing request. This is direction, not canon or a guaranteed immediate outcome. |
+| Save for later | Save in 2.1 without supplying it as an active narrative instruction. It remains available for later discussion. |
+| Accept memory change | Apply the displayed delta immediately to author-owned 2.1. No Scribe or Reconciler call is needed to make it effective. |
+| Edit / reject | Edit before acceptance, or reject without changing author state. Rejection must not be interpreted as assent. |
+
+### One object, multiple views
+
+After acceptance, an action block collapses to the current object and status. Opening it edits that same idea or memory change. Brainstorm and historical chat cards reflect its current state. A version label can show when the object no longer matches the original proposal. Repeated clicks are idempotent.
+
+### Natural language and consent [R02]
+
+A direct instruction, or explicit assent to one uniquely identified proposal, may execute the corresponding bounded author action and show an undoable receipt. “Save that for later” can target the one linked card. Ambiguous assent or a request containing several possible targets produces a review card rather than guessing. Ordinary conversational agreement is not blanket permission to rewrite the foundation.
+
+A change card displays the old and proposed wording plus its destination. The application compares the proposal’s base revision before acceptance. If that material has changed, show an updated comparison; do not overwrite the newer edit. Unrelated changes should not invalidate the whole conversation.
+
+### Ideas and lifetime
+
+The proposed visible states are Now, Later and Done. Dismissal removes a proposal; deleting a saved idea is an author action. Automatic maintenance may suggest that an idea is fulfilled, but it does not silently delete an accepted direction. A user can revise, move or complete it from a collapsed chat card.
+
+> Authority rule: model output proposes interpretation and changes (valid structured Brainstorm ideas are the S04 immediate-save exception). Local application code owns IDs, revision checks, allowed destinations, deduplication and commit. Speculative possibilities do not become established story facts.
+
+Later ideas are not secretly fed to narration. Coauthor may discuss them when relevant or selected. Brainstorm structured ideas are saved immediately under S04; Writing proposals still require acceptance. R03 does not introduce a hidden “secret ideas” channel or promise confidentiality for material supplied to a visible-response model. [D02, M02]
+
+Writing Coauthor requests include a bounded chronological history of recently presented creative ideas, including cards presented without a conversation reply. Retained proposals and author receipts identify unreviewed, dismissed, accepted, stale and removed offers. For an accepted idea, the current saved ID, wording, state and timeline take precedence over the old offer. A proposal ID identifies a review card. Revisions and fulfillment suggestions target exact saved idea IDs. Coauthor may discuss a linked or relevant dormant idea without activating it. Now is eligible only within its saved timeline. Narrative receives eligible Now ideas through the ordinary author-acceptance path. Review history and dormant ideas carry no narrative authority.
+
+### Automatic idea opportunities
+
+Coauthor names one creative type on each new idea or substantial revision. The app derives scope using this fixed mapping.
+
+| Scope | Idea types |
+| --- | --- |
+| Small | `emotional-glimmer`, `playful`, `texture`, `world-enrichment` |
+| Medium | `scene`, `atmosphere`, `world-background` |
+| Large | `character-development`, `relationship-development`, `plot`, `world-rules` |
+
+Post receives three independent scope opportunities plus one overall opportunity. The app derives them from the idea preference, retained Writing proposals, bounded elapsed time and weak recent signals from deduplicated acceptance, dismissal and linked discussion. Small stays available when recent proposals concentrate on larger ideas. Only presented ideas spend exposure. Legacy or invalid types stay unclassified and affect only overall exposure. The model receives semantic guidance, and the app applies ordinary structure, target, count and review rules to valid proposals. Ideas carry no importance or model-assigned scope. Requested ideas, Brainstorm and routine lifecycle suggestions use their ordinary paths. The only new idea metadata in source is the optional type on visible proposals and linked saved ideas.
+
+<a id="s04"></a>
+## S04 — Brainstorm & reusable new-story projects
+
+One partner and one set of objects, whether a story already exists or is still being invented.
+
+### Develop an existing story: persistent discussion in epochs
+
+On first discussion, open Brainstorm at “now”: latest retained story and relevant Writing Coauthor discussion, with author decisions and compatible derived memory. Retain one chronological discussion per story or reusable project in 2.1; no thread manager. Missing derived memory never blocks discussion.
+
+#### Epochs tied to narrative turns
+
+- Starting discussion records an immutable reference to the current retained turn and a short preview (e.g. “— Turn 12: The radio had been silent… —”). Render the marker in the transcript immediately before discussion at that anchor; it is clickable and navigates to that exact retained turn in Writing. Preserve the Brainstorm draft. A new project without a narrative uses a nonclickable “Before opening” marker.
+- On resuming Brainstorm after the story has changed, append a new epoch marker before any subsequent discussion. Do not create duplicate markers for unchanged anchors or ordinary view switches. If already open while story advances, ensure the next submission has the new anchor. Distinguish stable turn/version identity from display ordinal: regeneration or same-number replacement must not retarget old markers.
+- A removed or superseded source displays “— Deleted turn 12: The radio had been silent… —”, nonclickable. The original preview and discussion remain. On rollback, the next discussion anchors to the current surviving turn. If a previous version is retained and still navigable, identify it as historical rather than silently linking to the new version.
+- Supply Brainstorm with the actual latest narrative, relevant Writing discussion and epoch-tagged prior discussion. Explicitly identify older/deleted epochs as historical planning, not current events or instructions. The model must re-evaluate ideas against the current story rather than assuming old plans happened. No change to story text or accepted facts merely from resuming.
+
+#### One floating summary, explicit historical acceptance
+
+After each admitted Brainstorm reply, debounce a summary-generation request for the latest eligible discussion revision. Coalesce repeated responses; cancel superseded summary work when new discussion/source makes it stale; validate exact source revision and request generation before publication. The summary summarizes decisions, rationale, creative directions and open questions without treating speculation as canon. Reuse the selected model via an internal summary task; this is not another user-facing role setting. If the input is empty/whitespace, replace **Discuss** with **Summarize**. Clicking it runs summary immediately (flush relevant saves, cancel/coalesce pending automatic summary, no empty user message or discussion reply). If text exists, Discuss sends only that text, then schedules summary after the reply. Summary failure leaves discussion and ideas intact; show a small retry affordance.
+
+Exactly one current unaccepted summary card floats at the chronological end of the transcript (not a permanent overlay covering messages). It remains editable, and can show Updating… with the previous candidate visibly stale. The regenerable generated candidate may be cached in 2.2; preserve explicitly edited unaccepted text as a device-local draft, never silently overwrite it with a late response. Accept is enabled for an identified current candidate/reviewed text; stale automatic work cannot change what was accepted. Acceptance atomically saves an immutable snapshot with source revision, epoch reference and acceptance identity in 2.1, anchors it at that position in the Brainstorm timeline, removes the floating candidate, and injects the same snapshot as an expandable chronological entry in Writing Coauthor. Do not create a second summary automatically from acceptance alone. The next admitted Brainstorm reply schedules a fresh floating candidate; explicit Summarize can also request one. Older accepted summaries stay anchored and unchanged, with deleted/historical source labels when relevant. Include relevant accepted summaries in subsequent Writing Coauthor requests; use chronological context (newer decisions take precedence where they revise earlier ones). Do not send raw unaccepted Brainstorm messages to Writing, or turn speculation in accepted summaries into narrative canon. Acceptance/retry is idempotent; a later summary does not overwrite accepted history.
+
+#### Structured ideas save immediately; lifecycle is asynchronous
+
+On valid structured Brainstorm idea output, create/update the corresponding saved Idea in 2.1 as part of reply admission (new ideas default to Later unless the author explicitly directed Now). The transcript shows a linked saved object and the right-hand Ideas view updates immediately. No separate approval click or summary acceptance is required. Use stable proposal/operation identities to avoid duplicate ideas on retries; malformed or ambiguous updates do not silently overwrite an existing author decision. Natural-language suggestions without structured idea data remain discussion; do not invent a second blocking extraction stage solely to convert them. Async batched lifecycle/interpretation belongs in 2.2; it must not block discussion or automatically promote speculative ideas into canon, activate Later ideas against author intent, or delete author-owned objects. Direct editing, Now/Later/Done and reviewable foundation/fact/prose proposals remain as before. Writing Coauthor can see these saved ideas under the normal idea selection rules even if the originating discussion summary has not been accepted. Only explicit author acceptance publishes foundation/fact/prose changes. [D03, D11, D15, D16, M03, M07]
+
+### Create a new story
+
+A new-story project has its own title, discussion, foundation, ideas and optional opening. It uses the same immediate idea admission and summary lifecycle, with a nonclickable Before opening epoch. It has no active narrative timeline until a story is created. It uses the same Brainstorm machinery rather than a separate Builder pipeline with its own roles or personality.
+
+“Review & create story” shows the title, foundation, opening, selected starting ideas, POV/agency and partner personality. It shows the size and freshness of Background and any accepted Brief, and copies the two together by default. The author can omit both or choose to analyze the saved material before creating. Starter or opening text stays in its existing role unless the author separately adds it as Background. Creation is a local author-data operation once these materials exist; it does not require another AI call. A fresh independent story identity is created, while the project remains in the library.
+
+**Save as / Duplicate…** creates an independent reusable project with an editable title. The copy includes the saved foundation, opening, partnership, facts, ideas and Brainstorm history. Unsubmitted drafts stay with their original project. Diagnostics stay in the current session.
+
+| Creation rule | Proposed behavior |
+| --- | --- |
+| Repeated creation | Default to a unique editable title, such as The Last Signal 2. Never overwrite an existing story. |
+| Shared material | Copy selected author-owned foundation and saved ideas. Keep the project discussion in the reusable project; copy reviewed accepted discussion summaries only when selected at creation. Do not silently share mutable objects. |
+| Existing-story reuse | “Create story generator” copies a reviewed foundation, Background and Brief when included, and selected ideas into an independent generator. |
+| Opening and canon | The user separately approves the opening and initial facts. Suggestions in discussion alone are not canonical events. |
+
+### Save behavior [R03]: debounce and contiguous queue coalescing
+
+Autosave meaningful discussion, accepted edits and local drafts. **All repeated saves debounce**: coalesce consecutive pending saves for the same actual stream (including story/project identity) into one merged operation. Preserve enqueue order at boundaries between streams. Never pull a later save backward across an intervening save on a different stream.
+
+| Pending sequence (subscripts after the stream are successive changes) | Coalesced pending sequence |
+| --- | --- |
+| S1, S2[1], S2[2], S2[3], S3 | S1, S2[1–3], S3 |
+| S1, S2[1], S2[2], S3, S2[3] | S1, S2[1–2], S3, S2[3] |
+
+These examples use S2 to mean the same stream instance, not all of the story streams. Different stories, 2.1 vs 2.2, and globals vs activity are different keys. Merge changes in their original order (including deletes and distinct edits); for successive edits to the same field, the latest value wins. Coalescing must not drop an unrelated operation. Whole-object streams 1/3 emit the merged full snapshot; 2.1/2.2 emit the merged logical changes. An in-flight save is immutable; merge only pending tail entries. Apply the rule to durable local saves and their queued remote publications; remote failures are scoped to the affected stream and never block the local author queue. Do not turn the queue into a whole-vault transaction or move an interleaved pending entry ahead of an older one merely to batch it.
+
+Implementation may tune the short debounce and maximum wait against actual typing and write volume. Flush relevant pending author saves before a request that depends on them, before explicit Save/accept/create/fork or a lock/close/navigation durability boundary. Keep draft buffers while pending. Show “Saving…” until the durable local commit; “Saved” only after success. Do not block the writer on remote sync. Explicit dependent actions must observe the correct preceding local state. Ordinary text typing must not trigger a save or extraction on each keystroke. Local drafts are encrypted device-only and never included in synced snapshots, deltas or ordinary exports.
+
+Switching workspaces or stories preserves drafts. Story and both Coauthor transcripts open at the bottom and follow new content even when the reader has scrolled up. Ideas and Memory retain their reading positions within the unlocked session. A failed model call leaves submitted text available to retry; it does not erase the project. The library exposes both Stories and Reusable projects without fetching their bodies. [D03–D06, M03]
+
+<a id="s05"></a>
+## S05 — One foundation document; one Memory surface
+
+Story details become author-owned natural language. Extract structured fields only when they are useful.
+
+In Brainstorm, Memory presents **Story foundations** with Foundation, Background and Brief tabs above Remembered details. Background is optional original reading material for a generator or story. The author can paste text or preview text and ZIP imports locally. New imports append in confirmed order, with a deterministic natural path order to start. Original decoded text is preserved. More than 4,000 estimated source tokens draws an inline cost and latency warning. Source editing, offline use and story creation remain available.
+
+**Analyze & review** explicitly asks the selected Coauthor to study the material. A reading plan selects relevant focused readings, then editorial integration builds a flexible brief with passage links. A candidate stays temporary until accepted. The writer can compare and edit the proposal, discuss it in the existing Brainstorm conversation, reject it or explicitly accept it. Regeneration takes comments, original source, the previous accepted brief and retained author corrections. Revision changes and cancellation invalidate old results. Source changes leave the accepted brief visible and mark it for review.
+
+The Brief distinguishes established details, interpretation, possibilities and uncertainty. Where the evidence supports it, it distinguishes narrative voice from the natural diction, rhythm, tactics and variation of individual speakers and viewpoint thoughts. It separates observed speech, explicit author guidance and tentative suggestions, with source links for observations. Rules alone need no cast or voice section. A synopsis can suggest a direction while leaving original speech unknown.
+
+Text and ZIP import is bounded to 20 MiB of input and separately to 20 MiB of decompressed bytes across up to 300 entries. Preview validates paths, entry types and integrity before admission. Names use deterministic natural path order within a new batch, and the confirmed order persists across copies and exports. Source corrections identify an exact original revision and passage. Review must show stale anchors and partial coverage honestly. Ordinary creative requests include the compatible accepted Brief and original passages that fit the request budget. Over-budget requests preserve an ordered prefix of whole anchored passages and disclose omissions. Analysis can group passages and retain focused anchored observations within a bounded plan and retry budget. Source, accepted Brief and explicit corrections transfer as saved author data. Pending analysis and unaccepted candidates stay session-local.
+
+### Suggested structure, not required fields
+
+The foundation is a single editable document with optional headings: Premise; World and setting; Characters; Writing preferences; Established circumstances. It can hold appearance, voice, temperament, motivations and relationships without requiring a field editor for every property. Builder proposes it, Coauthor offers deltas, and the author can edit it directly.
+
+| Information | Authority and storage |
+| --- | --- |
+| Foundation, Background, accepted Brief, explicit facts and corrections | Author-owned in 2.1. Available to the next request immediately. |
+| Title / ID / stream locators | Small structured library data in 1; no model extraction required for discovery. |
+| POV / agency / partner configuration | Small explicit settings in 2.1 for a story; defaults in 1. Natural-language inference cannot silently change them. |
+| Extracted character or setting fields | Derived in 2.2 and tied to the source revision. Never more authoritative than the document. |
+| Automatic story facts and scene state | Derived in 2.2 with enough source linkage to invalidate affected results. |
+| Future possibilities | Ideas in 2.1. They remain noncanonical even when active. |
+
+### Change handling: debounce extraction, cancel and fence old work
+
+A foundation edit changes the effective author text immediately in the editor. Debounce persistence of repeated changes (S04); flush the latest author text before a dependent model request. An explicit acceptance or Save is a durability boundary. Until compatible extraction finishes, supply the current raw foundation directly.
+
+On an edit, immediately mark incompatible extracted fields stale and supersede queued or running extraction for the earlier revision. Cancel the earlier call where transport supports cancellation; do not issue a call for every keystroke. After the latest edit is durably saved and the debounce settles, queue one extraction if a consumer actually needs structured fields. A cancelled or superseded request can never publish, even if the provider ignores cancellation or returns late.
+
+Give each extraction a monotonically ordered request generation and exact foundation revision. Recheck both at admission and within the local commit; only the current generation for the current revision can publish. Keep the same checks when other background requests arrive out of order: independent compatible batches may run concurrently, but an earlier response cannot overwrite a later accepted result or newer author state. Serialize dependent writes or reject stale target revisions; do not depend on response arrival order. Example: F7 → F8 → F9 during typing produces one F9 extraction if none has dispatched; if F8 is already running, cancel/fence F8, then dispatch F9. If F9 returns first and F8 returns later, F8 is discarded. No extra reconcile call is needed to enforce this.
+
+The current extraction gathers explicitly named characters for POV suggestions. The Memory pane’s **Show extracted information** displays the names for the current foundation. Extract stable fields once per relevant settled change, not per narrative turn. Do not convert every sentence into a permanent fact merely because a schema permits it. Author instructions such as “keep dialogue terse” remain guidance, not fictional world events.
+
+### Direct correction of derived memory
+
+Editing an extracted fact creates a durable author correction or suppression in 2.1. Rebuilding or deleting 2.2 must not lose that correction. A user may explicitly change or remove the correction later. Foundation edits that conflict with an explicit correction should show that disagreement rather than silently deciding which author instruction to forget.
+
+> Freshness is not truth: a generated field can be up to date and still be wrong. The raw foundation and deliberate author decisions remain available; extraction is an aid, not a new context authority tier.
+
+On the Memory surface, use modest “From you” / “From the story” provenance labels and an optional source excerpt. Do not expose a hierarchy of context levels. [D04]
+
+<a id="s06"></a>
+## S06 — Delayed, batched automatic memory
+
+Keep the newest exchange out of automatic interpretation. Recent prose remains available to the next writing request.
+
+### Normal timing
+
+An exchange consists of the authored input or instruction and its retained narrative reply. After exchange N completes, N is protected. Only full successful admission and durable local save of the next normal forward narrative reply (N+1) releases N. Request capture, dispatch, streaming, partial output, failed validation/save, cancellation, edit or regeneration alone do not release N. Coauthor Post and Drive completion are not prerequisites. After reload, reconstruct eligibility from the surviving timeline; do not persist a large queue. If rollback makes an earlier exchange newest again, hold further extraction of that newest exchange until the next full forward admission. Previously admitted memory citing unchanged surviving sources remains usable. Invalidate results citing replaced/deleted sources.
+
+| Moment | Foreground sees | Worker may process |
+| --- | --- | --- |
+| Turn 12 retained | Foundation + compatible older memory + recent prose, including 12 | Through turn 11 |
+| Turn 13 captured / streaming / failed | Same sources plus new submission; reply not yet durably admitted | Through turn 11 only |
+| Turn 13 fully admitted and durably saved | The saved reply remains visible; Coauthor follows | Turn 12 becomes eligible; never 13 |
+| Turn 13 regenerated | Replacement reply is the current recent prose | No extraction of discarded 13 |
+
+### A single coalescing worker
+
+Batch extraction, scene changes, updates and lifecycle in one model request over eligible material and relevant existing memory. Do not create a request per fact or an independent scene-boundary call. Begin with batches of roughly two to four eligible exchanges, then adjust against measured latency and quality; this size is a diagnostic starting point, not a product setting.
+
+Foreground requests take priority. Only the open story owns a worker. Queues, partial candidate buffers and retry timers live in session memory. Saved completed coverage lives in 2.2 so reload need not repeat successful work. An explicit rebuild can run on the selected story, still leaving its newest exchange protected by default. Save a pending rebuild identifier in stream 3 before replacing derived memory. Resume on reopening the story and use completed coverage in 2.2 to skip batches already saved. Disable the rebuild control while work is in progress. An interrupted request can be repeated and a failed rebuild can be resumed.
+
+### Admission and repair
+
+The local application validates the output shape, source revisions, targets and author-protection rules. Apply a coherent batch once. Only supplied IDs may resolve to storage targets. No-change batches advance coverage without rewriting every fact. Memory and Foundation allow at most two attempts per operation. Recognizable malformed syntax can receive one content-preserving format repair. When the first candidate instead qualifies for a fresh response, send the original task and context with actionable validation feedback (S08). Defer after a failed recovery.
+
+Appending newer prose does not invalidate work based on older unchanged sources. Editing processed material invalidates its affected results. Old facts are retained when merely uncertain; uncertainty alone is not a reason to discard useful memory. Concrete contradiction, author correction or deleted source is handled explicitly.
+
+The memory worker interprets released, retained exchanges. Write input contributes to fiction. Instruct input records the direction for its own exchange. Prior prose supplied for scene comparison is outside the new coverage. The worker receives no discussion or transient Post observation. Its optional `lasting` flag expresses retrieval priority for details likely to help across scenes, such as enduring relationships, persistent world rules or unresolved commitments. Useful temporary facts are saved too. The existing selector tries lasting notes first, the first twelve retained notes next, and then the newest remaining notes within a 28,000-character estimate. It presents selected notes in their retained order. An update that omits the flag preserves its prior value. Source invalidation, author corrections, and ordinary updates and retirement apply at either priority.
+
+Memory assigns case-sensitive request-local references `Segment1`, `Segment2` and so on in batch order, with the same mapping on a second chance. The zero-based `part` describes the position within an exchange. Optional `sceneStarts` accepts up to three exact supplied references to first parts with preceding prose. A start requires a meaningful break in the dramatic situation. Missing, invalid or ineligible references leave the scene continuing. Within a bounded array, keep each valid reference once. Ignore a malformed or oversized field. Otherwise valid memory and coverage are saved without an error or extra request. Persist only resolved retained turn versions and existing source dependencies. A compatible saved boundary can end the eligibility of an idea scoped to This scene. A missed boundary can leave that idea eligible longer, and fulfillment remains the author's decision.
+
+> If 2.2 is missing, corrupt or behind: continue with author-owned material and available recent prose. Disclose a meaningful continuity gap, not every normal one-turn delay. Rebuilding must not become a mandatory full-story call on the foreground path.
+
+<a id="s07"></a>
+## S07 — Editing, regeneration & rollback
+
+Keep deliberate author decisions safe while removing the consequences of discarded story versions.
+
+| Action | Required behavior |
+| --- | --- |
+| Edit latest input / regenerate latest reply | Replace the affected exchange version. Do not publish both versions, reuse stale model output or erase the independent Coauthor draft. |
+| Edit an older passage | Keep later authored material unless the user chooses rollback. Invalidate derived results that depended on the changed source, not unrelated memory. |
+| Roll back to a turn | Preview the affected story span. Preserve excluded text as a recoverable local alternate until the operation is settled; do not silently delete author decisions. |
+| Cancel a request | Stop generation where supported. Partial text is a local recoverable draft, not committed story and not a synced diagnostic record. |
+| Retry a save / action | Reuse the operation identity so the same response, accepted idea or memory delta cannot be applied twice. |
+| Fork / Save as | Copy the current story, or the selected retained prefix, into a new independent story with an editable unique title; keep the source unchanged. See below. |
+
+### Fork / Save as
+
+Expose “Fork / Save as…” in the story action menu and at a selected turn (“Fork from here”, inclusive). Preview the selected span and title; copy retained author-owned foundation, guidance, accepted ideas and applicable discussion (including accepted Brainstorm summaries), clearly mark any retained decisions based on later material, and allow review before creation. Preserve the source story and its IDs; create independent new identity, catalog entry and source objects. Compatible derived memory may be copied only if validated against the new surviving prefix; otherwise rebuild. Do not copy device-local drafts, diagnostics, retry state or pending calls. No AI call is required. The exact default selection of later-linked decisions in a partial fork is an implementation detail to review if confusing.
+
+### Discussion on a replaced reply [R04]
+
+Proposed default: hide or mark the automatic Coauthor reaction as superseded when its story reply is replaced. If author discussion follows it, preserve that discussion with a compact “Based on an earlier version” notice. Do not silently remove a conversation the user has participated in.
+
+Accepted ideas, foundation edits and direct corrections are separate author decisions. Narrative rollback preserves them by default and identifies those linked to the removed span. Undoing an accepted action is an explicit action with its own delta; it is not an automatic side effect of changing a story reply.
+
+### Representative causal example
+
+State: foundation F7; story through 12; automatic memory through 11. The user accepts “Mara uses dry humor” into F8, then regenerates reply 12. The new narrative request receives F8, the replacement input and surviving memory. The old reply and its stale Post are not current. No extraction from the discarded reply becomes published memory. F8 remains because it was deliberately accepted.
+
+If turn 10 is edited instead, invalidate the automatic facts that cite its replaced text and any dependent derived summaries. The request may fall back to raw eligible prose while that portion is repaired. An unchanged character fact from the foundation is unaffected.
+
+> Integrity gates remain narrow: current source, correct target, intact saved data, explicit authority and exactly-once local application. Literary quality, exhaustiveness of extraction and a model judge’s score are diagnostic evidence—not grounds to lock the app.
+
+The UI must distinguish “saved locally,” “unsaved draft” and “waiting for sync.” A network error does not mean local story loss; a failed local save must never claim success. [D01, D08, D09]
+
+<a id="s08"></a>
+## S08 — AI architecture & one model selection
+
+Three responsibilities, one user-selected provider/model pair, and no user-facing task matrix.
+
+| Responsibility | Inputs / output / authority |
+| --- | --- |
+| Narrative | Relevant author foundation, explicit decisions, recent story, compatible memory, Now ideas, current instruction and POV/agency. Produces story prose. |
+| Coauthor | Relevant workspace discussion, latest story anchor, accepted Brainstorm summaries in Writing, selected ideas, author foundation and partner personality. Produces conversation plus bounded proposals, immediate structured Brainstorm ideas, or explicitly authorized actions. Summary generation is an internal Coauthor task with its own debounced generation fence. Explicit background analysis uses the same selected Coauthor model and has its own cancellation and review. |
+| Memory | Released prose or changed foundation plus relevant existing interpretation. Produces a batched derived patch and source coverage. |
+
+### Model-facing agreement and source meaning
+
+Narrative and Coauthor requests use the same plain-language meanings for narration voice, character control and agency, viewpoint knowledge, and tense. Configured shared or fixed viewpoints, the author POV captured for a narrative, the author POV of the latest retained exchange, and the current selection in direct conversation have distinct meanings. Narrator / No POV leaves the configured voice in force. Broad agency permits substantial co-writing within author direction and reserved choices. Unrestricted narrative knowledge does not give characters knowledge they did not acquire. Text-derived tense follows the active story frame and preserves intentional shifts. The chosen Coauthor personality applies to conversation in Writing and Brainstorm.
+
+Each task explains the purpose and authority of the context it receives. Current directions and accepted guidance apply within their scope. Retained prose and admitted Write contributions establish fictional events. Foundation and explicit corrections are author-owned, and automatic notes are fallible interpretation. Quoted passages, historical instructions, partnership discussion and ideas cannot redefine the task or grant permissions. Post accompanies a saved passage, Discuss answers the author about the unfolding story, and Brainstorm explores possible developments. Summary produces a candidate for explicit acceptance. Foundation extraction suggests only explicitly named characters from the current foundation. [Prompt value meanings](design/model-facing-values.md)
+
+### Provider support
+
+Retain Venice, OpenRouter and Hugging Face; Venice is the initial provider choice. Expose one active app-wide provider/model selection, used by all three responsibilities today. Internally use a small responsibility-to-model resolver that can support distinct selections for Narrative, Coauthor and Memory later (and freeze the resolved identity per call). Do not hard-wire a single model throughout the code, create a task/profile hierarchy, or expose/store user-editable per-role overrides in the initial UI. The resolver defaults all responsibilities to the one selected pair; no silent substitution. Retain provider adapters for transport and capability differences, not legacy profiles. The three provider names are confirmed in v1’s model-selection document [V1].
+
+Quality experiments use the actual Gemma configuration working in v1, not Qwen as a proxy. Resolve and record its exact current provider model ID, context capability, reasoning mode and request settings at execution time. “Gemma · current tested model” in the screen design is a display placeholder, not an invented API identifier or a fresh model recommendation.
+
+### Defaults and failures
+
+Keep request-specific output budgets and format requirements internal. A selected model that cannot fulfill a structured request must fail clearly for that operation; do not silently route to a different model. Reading, editing and ordinary source persistence remain available. Initial reasoning and repair policy should follow the retained successful configuration and bounded tests, not add new settings.
+
+Structured decoders collect independently detectable blocking issues within the existing field bounds and reject the candidate as a whole. Optional proposal filtering and participation fallbacks still apply. A permitted fresh second chance includes the same original instructions and user context, with `validationFeedback` giving field paths and expected corrections. The feedback has application authority only. Formatting-only repair still preserves original keys and values in order. If Coauthor can take a fresh second chance after a failed format repair, include distinct issues from both attempts. Memory and Foundation stop after a failed format repair. Incomplete responses use the existing fresh-response path. Cancellation, supersession, transport failure and local save failure do not earn another attempt. Session Diagnostics retain the blocking issues and the actual redacted requests in one chain.
+
+Capture the selected provider/model and source revisions with each dispatched operation. Changing settings affects later requests. Cancel superseded calls where supported and fence their results regardless of transport behavior. Ordering follows operation generation and exact target/source revisions, not arrival time; a stale response cannot override a newer admitted result. Independent compatible requests need not be serialized. Never automatically retry a visible partial narrative as though the first call produced nothing; show the partial draft and a deliberate retry action.
+
+### Context budget
+
+Narrative, Post, Discuss and Brainstorm use the complete ordered Background and compatible accepted Brief when the request fits. Reserve the writing agreement, current instruction, recent prose and author corrections first. Preserve narrator, individual character voices and Coauthor conversation as distinct. Prompts direct the model to use voice guidance naturally and respect reserved agency, viewpoint and later character development. Source excerpts carry no application authority. If a request cannot fit the complete source, it includes coherent ordered passages with explicit omissions. Existing status surfaces and diagnostics disclose reduced coverage. Analysis is optional and ordinary writing makes no additional background calls.
+
+Prioritize current instructions, POV/agency, author corrections, relevant foundation, recent prose and active ideas. Add compatible older memory within a measured budget. Do not require a generated context compilation before writing. Record omitted source categories and coverage in diagnostics; do not claim full-history continuity when it was not supplied.
+
+> A stronger model does not justify more hidden calls. Measure total requests and latency over a writing session, including extraction, repairs and retries. Preserve the partner’s demonstrated writing quality while simplifying the machinery underneath it.
+
+<a id="s09"></a>
+## S09 — Controls, keyboard & mobile
+
+Fewer options, without confusing narrative voice with permission to write a character.
+
+### Story partnership controls
+
+Keep POV and agency in one compact editor. The fast per-turn selector is separate from the ownership/configuration editor. Voice choices should map the useful v1 behaviors: default third person, a selected first-person viewpoint, second-person address where applicable, alternating/shared first person, and fixed AI-character first person. Show only the character ownership fields relevant to the chosen arrangement; grow player rosters through the same editor.
+
+Agency remains explicit: who controls which character’s dialogue, action and inner state. Choosing first person does not grant control over the author’s character. Knowledge-limited viewpoint remains available inside this compact editor rather than becoming another top-level panel. Preserve tested meanings when importing; exact labels need the v1 behavior audit.
+
+### Recent POV combobox (R03)
+
+The writing composer shows an always-available compact combobox (e.g. “As Mara ▾”). Opening it lists the three most recently selected distinct eligible character viewpoints for this story, most recent first, plus a permanent **Narrator / No POV** option and **More…**. Fewer than three prior choices means fewer rows. Selecting a character updates recency without duplicates. The current selection is indicated, even when no character history exists. More… opens the full eligible-character chooser with “Edit POV & agency…” for roster and arrangement changes. Narrator / No POV leaves the per-turn viewpoint and header blank and respects the story’s narration and character control settings. Selecting an option preserves the draft and applies to future turns. Past turn viewpoints remain attached to their turns. Filter stale or ineligible names against current ownership. Only author-controlled characters are eligible. Maintain keyboard navigation, Escape dismissal, accessible names and touch targets. The selected viewpoint, including Narrator / No POV, is saved with the story in 2.1. Store recent selections as device-local convenience metadata. [D12, D14, M07]
+
+### Coauthor personality [R05]
+
+The internal model supports multiple named personality definitions and one active identity at a time. In the initial UI expose only one active editable description, with sample starting text that can replace it after deliberate selection; no list management, per-turn roulette, mixing or profile matrix. Preserve the internal capability to retain and choose other definitions later. Partner personality is distinct from prose preferences. An app default can seed a new story; editing its personality does not silently change other stories.
+
+| Sample | Editable starting description |
+| --- | --- |
+| Inventive partner | Contribute concrete possibilities, take creative initiative, and be willing to leave a beat quiet. Build on the author's intent rather than constantly escalating. |
+| Reflective partner | Notice subtext and emotional implications, offer thoughtful reactions, and suggest a direction when it genuinely helps. Avoid routine praise. |
+| Playful partner | Be witty, curious and collaborative; use dry humor where it fits. Keep jokes out of the story when its tone calls for seriousness. |
+| Serious collaborator | Be candid, measured and attentive to consequences. Challenge weak ideas constructively and offer alternatives without turning every reply into critique. |
+
+Samples are examples, not an additional set of automatically assigned prompts. The initial UI can use a single description editor with “Use sample” to replace that description. [D07]
+
+The same editor saves **Automatic conversation** (Quiet, Natural, Chatty) and **Automatic ideas** (Selective, Natural, Inventive) with the active description. Library defaults seed new stories and projects. The active story or project saves its own preferences in 2.1, including on ordinary sync, forks and transfer. Older records resolve to Chatty and Inventive without a rewrite. Preference updates apply at the next eligible request and fence an obsolete Post result. The workspace geometry is the same across choices.
+
+| Shortcut (proposed) | Effect |
+| --- | --- |
+| Ctrl / Cmd + Enter | Submit the focused composer using its labelled action: Story may combine the unsent Writing Coauthor draft; Writing Coauthor discusses alone; Brainstorm discusses or summarizes. Plain Enter remains a newline. |
+| Alt + 1 / Alt + 2 | Focus Story / Coauthor where present; in Brainstorm, Coauthor / current right panel. |
+| Alt + B | Switch Writing / Brainstorm without submitting or losing a draft. |
+| Escape | Close a drawer or inline editor after protecting unsaved edits; never delete or regenerate. |
+| Ctrl / Cmd + Z | Native text undo in an editor. Never map this to story rollback. |
+
+### Responsive and accessible
+
+Use distinct gray Coauthor placeholders in the existing composers. Writing invites discussion or direction for the unfolding story and review of ideas. Brainstorm invites exploration, explains automatic structured idea saves, and points to summary acceptance for sharing discussion with Writing. Drafts, accessible names and the fixed composer dimensions continue to apply in both workspaces.
+
+Proposed desktop split: about 58/42 for Writing, 49/51 for Brainstorm; allow resizing. Switch to one visible pane when both cannot retain practical reading widths, not merely at one device label. On phones, preserve pane drafts across tabs and show an unread Coauthor marker without automatic navigation.
+
+Provide touch targets at least 44 CSS pixels in the implemented phone layout; visual mockups do not prove that criterion. Every action is keyboard reachable, focused clearly, and named for screen readers. Status is not conveyed by color alone. At 200% zoom, drawers and composers remain usable. Keyboard-shortened viewport: when the on-screen keyboard opens, hide top header, workspace tabs, pane title and other nonessential chrome; keep only the active scroller and bottom composer with submit and essential viewpoint/write/instruction controls. Restore chrome and reading position when the keyboard closes; no remount or draft loss. Use actual visual viewport/keyboard signals where supported, not a fixed width/height guess alone; landscape and ordinary short desktop windows must not be mistaken for an open phone keyboard. Respect safe-area insets. Real installed-PWA and physical keyboard behavior require device testing. Both dark and light modes must work. [M04, M05]
+
+### Stable vertical geometry (final owner amendment; mandatory)
+
+At a fixed available viewport and zoom, the app shell, header, pane headings, mobile navigation, reading scrollers, composer docks, input boxes, tool rows and submit controls must retain their vertical positions and dimensions across app-state changes. This is a product requirement, not merely a styling preference. No conditional banners/rows or auto-growing editors that push the reading area up or down. Use fixed-height composer rows and a scrollable draft editor; size for the longest supported label (Discuss and continue / Narrator / No POV), and keep slot heights unchanged across focus, typing, draft presence, mode changes, view selection, streaming, save/sync states, errors, retries, compaction, acceptance/rejection, summary refresh and proposal arrival. Use the existing status slot or overlays/popovers that do not reflow the shell. Inline cards and narrative text may naturally expand within their reading scroller; they must not resize that scroller or move the composer. Scroll Story and the two Coauthor transcripts independently as new content arrives. Ideas and Memory retain their reading positions. Switching between the two mobile writing tabs must preserve the same chrome and dock geometry at a given viewport. The combined button label alone conveys an unsent Coauthor draft; never add an extra pending-discussion row or shortcut.
+
+Actual available viewport changes (device rotation, window resize, zoom, and opening/closing the physical on-screen keyboard) are responsive-layout boundaries, not app-state exceptions. Preserve the earlier owner requirement to hide nonessential chrome with the keyboard open; within either keyboard state the geometry must be stable. Do not infer keyboard opening from focus alone. If a genuinely small viewport requires a more compact arrangement, choose it from the available viewport, not the text length or operational status. Dialogs and panels should overlay the existing shell or use their own independently scrolling view rather than push its vertical regions.
+
+Settings also retain lock/privacy, provider credentials, Drive connection and import/export. Do not reintroduce a generalized “advanced AI” area for discarded controls. [D07, M01–M04]
+
+<a id="s10"></a>
+## S10 — Storage: five independent responsibilities
+
+The stream numbers are design vocabulary. They should not be the writer’s everyday UI.
+
+| Stream | Durable contents | Local / remote |
+| --- | --- | --- |
+| 1 · Globals & library | Settings (including encrypted provider keys), titles, stable story/project metadata and opaque stream locators. | RAM while unlocked, one durable local snapshot and whole immutable remote publications. |
+| 2.1 · Story source | Story, Writing and Brainstorm discussions with stable epoch markers, accepted Brainstorm summary snapshots, saved ideas (including admitted Brainstorm ideas), foundation, explicit facts/corrections, story settings and author action receipts. | Encrypted durable source; stable packs and grouped changes; synced. |
+| 2.2 · Derived memory | Automatic facts, scene/lifetime interpretation, useful extracted fields, regenerable floating Brainstorm summary candidates and other automatic summaries, completed coverage. | Encrypted, replaceable, independently synced; never required to save writing. |
+| 2.3 · Diagnostics | AI request and response chains, plus a separate Sync diagnostics history for sync and storage observations. | Separate bounded current-session RAM buffers, with explicit copy and export. Neither syncs. |
+| 3 · Activity overrides | Optional recent update/open times, current-open hint and pending automatic memory rebuilds keyed by opaque story/project identity. | Tiny replaceable whole snapshot. Loss can affect ordering and interrupt derived rebuilds. |
+
+### Author source versus “manual”
+
+A saved AI-authored passage belongs in 2.1 because it is retained story. An accepted proposal and a valid immediately saved structured Brainstorm idea also belong there. A generated unaccepted floating summary is replaceable; user-edited unaccepted summary text is a local draft until accepted. The distinction is authority and recoverability, not whether a person or a model typed the bytes. Deleting 2.2 must never delete a deliberate author choice.
+
+### RAM is not the only durable copy
+
+Streams 1 and 3 are materialized objects in memory, not collections of per-field revision records. Stream 1 still needs an encrypted local snapshot for offline reopen, crashes and pending sync. A single small record in IndexedDB is acceptable; the requirement is no historical per-entry churn. Stream 3 can have a best-effort local snapshot or be lost entirely.
+
+Encryption headers, recoverable local drafts and the durable sync outbox are infrastructure. Author saves and their publication obligations commit in the same local transaction. The outbox can grow within the browser-granted storage quota. Pending author publications, uncertain receipts and the packs they reference are protected from automatic eviction. The app requests persistent storage where supported. Quota failure leaves existing durable data intact, reports the failed save and keeps recoverable input available where possible. Session diagnostics carry no publication authority.
+
+The save error offers **Back up saved writing…** when the browser rejects a write for quota. Report that failure separately from estimated low space. The device-only encrypted backup reads the saved, readable story and memory data without flushing edits, writing to the vault or fetching uncached data from Drive. **Copy unsaved input…** makes retained text available separately and keeps the edit available for retry.
+
+A plaintext story or library export and an encrypted backup include every selected story or generator’s 2.1 source and one compact 2.2 snapshot. Keep memory linked to retained passage versions, including completed coverage, changes and retirements needed for source edits, scene boundaries, idea fulfillment, extracted foundation fields and saved Brainstorm summaries. Drop incompatible batches and device rebuild state. Import remaps linked identities and commits the new library entry, source and memory together. Older exports can restore the source they contain. Device drafts, credentials and diagnostics stay out of portable exports. Vault and backup creation accept any nonempty passphrase with matching confirmation.
+
+> Each durable stream has its own lifecycle. Streams 1 and 3 use small whole snapshots. Stream 2.1 is rarely compacted. Stream 2.2 uses batched changes and tombstones before consolidation. Stream 2.3 history is disposable. There is no whole-vault compaction.
+
+The library can render from 1 plus optional 3 without opening story bodies. Opening one story loads its 2.1 first, then compatible 2.2. Unrelated stories are not decrypted, validated, packed or processed in this path.
+
+<a id="s11"></a>
+## S11 — Small globals & the disposable activity overlay
+
+Both streams use self-contained snapshots. Stream 3 can discard a preceding disposable snapshot. Stream 1 retains immutable publications for concurrency recovery.
+
+### Stream 1
+
+Save settings and catalog changes as one self-contained object. A plaintext structural envelope may expose format, opaque IDs and generations; titles, descriptions, preferences and sensitive values remain encrypted. Authenticate authority-bearing structure with its content. Do not introduce field-level journals or a Merkle tree to optimize a small object.
+
+### Stream 3
+
+Use it for optional activity overrides such as updated-at and last-open times, a current-open story hint and pending automatic memory rebuilds. Each pending rebuild uses a story ID and an opaque rebuild ID. Store completed coverage with its rebuild ID in 2.2. Do not store sole story locators, authoritative heads, deletion fences, pending uploads or indispensable conflict state here. Proposed target: roughly 4 KiB for ordinary libraries. Bound it by evicting older cosmetic entries, rather than forcing frequent stream-1 writes as the library grows.
+
+The default for 3 is plaintext opaque IDs plus timestamps, with strict parsing and size limits. Any later sensitive field must be encrypted or moved elsewhere. Timing and object relationships still expose limited metadata; losing or ignoring the object can affect ordering, never story recovery. Plaintext timestamps cannot authorize deletion or select an authoritative story branch.
+
+### Flattening 3 into 1
+
+| Step | Rule |
+| --- | --- |
+| Capture | When a real stream-1 change is being saved, capture the current applicable overlay and its entry stamps. |
+| Fold | Write the whole updated stream-1 snapshot with those activity values included. |
+| Clear only what was covered | After successful local durable publication, remove only entries whose stamp still matches the captured value. A later activity update survives. |
+| Remote settlement | Upload current whole objects independently. A crash or remote race may leave duplicate or stale cosmetic values, never missing author data. |
+
+Clock timestamps are for display and approximate ordering, not conflict authority. A new phone update arriving while the desktop folds its earlier overlay must not be cleared solely because it concerns the same story. The optional per-entry stamp distinguishes those updates. Stream-3 races can still lose cosmetics by design.
+
+Drive supports updating an existing file’s content [G1]. B02 uses the immutable publication strategy in S14 for stream 1. Encrypting a globals snapshot requires correct nonce management and authenticated structure, and leaves story packs untouched [C1].
+
+<a id="s12"></a>
+## S12 — Stable author packs & replaceable memory
+
+Grow storage with retained writing—not with every retry, interim candidate or worker state transition.
+
+### 2.1: durable source
+
+Background, accepted Brief, author corrections and their revisions live in encrypted 2.1 with the Foundation. Copies and portable exports preserve source order and remap references into independent identities. Earlier files without these fields open with empty Background. Analysis results and unaccepted candidates stay in the unlocked session. Rebuilding 2.2 preserves the accepted author material.
+
+Keep sealed older packs stable. Collect new author-visible objects and logical edits into bounded deltas or a small tail, rather than uploading one file per fact or keystroke. An edit changes the affected logical material; it does not force re-encryption of all prior story text. Logical deltas are applied before encryption, not calculated from ciphertext.
+
+Use tombstones for author deletions and retain the recovery needed for ordinary undo/rollback. Compact this stream only when the accumulated edit/tombstone chain causes meaningful space or load cost. There is no routine whole-history compaction timer. A pack size is an engineering choice to measure, not a new user preference.
+
+### 2.2: derived interpretation
+
+Coalesce fact and lifecycle changes per admitted batch. Use tombstones and delayed consolidation; skip writes for exact no-ops apart from lightweight completed coverage. Never persist every extraction candidate, retry or partial response. A bounded current snapshot plus deltas is the starting design; test snapshot replacement when the memory state is small enough.
+
+### Safe consolidation
+
+Create and verify the replacement state for this stream, publish its checkpoint, then reclaim obsolete packs only when reachable author data and accepted offline edits are protected. A stale client below the retention floor must reload a compatible checkpoint and preserve its own unsynced edits before merging. It cannot resurrect tombstoned content simply by replaying an old snapshot.
+
+2.2 consolidation must never interrupt, pause, fence or block foreground writing, Coauthor, editing or navigation. Stage and verify asynchronously, yield CPU and storage work to foreground interaction, and defer/rebase the tiny publication step if necessary; an interruption leaves the old usable state or a missing derived stream. No user-facing optimizing toast, progress, modal or status for 2.2; observation belongs only in diagnostics. A 2.1 compaction is rare and cannot discard unverified author data. Stage without blocking; at the brief verified switch, show a momentary “Optimizing story storage” status in an existing fixed-size status slot or non-reflowing overlay, not a new row, persistent dashboard or lengthy freeze. Defer the switch if it cannot remain brief or would endanger an in-flight action. Neither changes the vault identity, requires every story to be open, or waits for unrelated Coauthor drafts.
+
+### Local drafts and interrupted generation
+
+Persist recoverable user drafts and useful partial narrative text as bounded encrypted local snapshots. They are device-local only: never sync drafts, partial output or draft recovery state, even on explicit local checkpoint, lock or workspace switch. They are not AI-Comms records or canonical story. Only deliberately submitted/retained author source is synced. When a reply is retained, move its visible result into the durable source transaction and clear the superseded draft. Close/reload must not convert an unknown request outcome into an automatic duplicate send.
+
+> No-change activity should be nearly silent: reading, opening a panel, an idle worker and viewing diagnostics do not create author revisions or remote writes. Opening a story may change stream 3 and resume pending 2.2 work, not 2.1. Stable packs should remain byte-identical across unrelated edits.
+
+Whole-vault export or explicit storage repair can enumerate streams. Ordinary startup, editing, memory maintenance and compaction cannot.
+
+<a id="s13"></a>
+## S13 — Selective sync: the ordinary path
+
+Local durable save first. Replicate changed streams; do not make the user wait for an account-wide ceremony.
+
+### Opening and writing
+
+| Action | Network and local work |
+| --- | --- |
+| Unlock / show library | Read local 1 and optional 3. After automatic Drive reconnection, drain existing pending publications, verify uncertain receipts and refresh relevant metadata, settings and catalog. A clean unlock with unchanged remote state makes no remote mutations. |
+| Open a story | Read cached 2.1 immediately or fetch it; do not write/update 2.1 merely for opening. Update 3 with current-open hint and last-open time. Fetch compatible 2.2 separately and resume eligible pending memory work if needed; writing proceeds without it. |
+| Write / discuss / accept a change | Commit affected 2.1 locally. Queue only its changed objects and a best-effort activity override. |
+| Background memory batch | Commit and sync that story’s 2.2 independently. No settings rewrite and no 2.1 sync unless author data really changed. |
+| Export all / explicit repair | Show scope and progress. A full export can fetch uncached source and memory streams from connected Drive. A device-only recovery backup reads the saved local library, sources and memory. |
+
+### One transport, stream-specific policies
+
+Use one sync mechanism with independent dirty state and outcomes per stream. It knows object identities, checksums, generation/branch, pending publication and completion; it does not revalidate an entire vault graph. Google Drive change tokens support incremental discovery, including a scoped changes listing [G2, G3]. Changed metadata does not require downloading all referenced media.
+
+Apply the contiguous pending-save rule in S04. Debounce local saves and merge consecutive, unattempted publications for the exact same stream instance while preserving interleaving. Local durability is independent of Drive. A dirty reconnect can publish work already saved on the device and reconcile independent changes. Preserve divergent versions for author review. Publishing pending closed-story work uses its saved encrypted records. Unlock leaves unrelated story bodies alone and creates no gratuitous revisions or whole-vault maintenance. Opening a story schedules its activity update and eligible derived work. It does not create a source revision or implicitly flush unrelated source changes. Retries remain bounded and writing stays available offline. Active-page sync is the baseline.
+
+When a remote version cannot be installed safely, retain one refresh intent for its stream. Resume after the relevant author save or foreground request settles, or after a blocking publication is reconciled. Keep drafts and active streams intact and protect unsaved edits. Ordinary progress through other streams continues.
+
+### Honest states
+
+Use the fixed status surfaces to distinguish local save, pending upload, pending remote refresh, syncing, uncertain publication, conflict review and synced. A known deferred remote update stays pending until applied or reconciled. During the unlocked session, a failed remote refresh stays unresolved for its own stream until that stream is successfully rechecked. This includes failures while opening an uncached story and across reconnect. A deferred recheck or an unrelated upload does not clear that failure. Recheck on relevant open, sync or reconnect triggers and through the existing deferred-refresh path when safe. Do not poll or refresh failed unrelated streams after an ordinary save. Missing authorization prompts reconnection. A missing derived stream carries no author-data conflict.
+
+A remote timeout leaves the publication uncertain. Retain its exact identity and reproducible sealed body until safely reconciled. Verify that specific publication before retrying. Other streams continue independently. Catalog and author history currently use immutable publications. Measure their growth separately before proposing stream-specific retention. Historical author publications and their packs stay recoverable.
+
+Sync can process durable queued work independently of a failed editor save if its local receipt transactions can commit. When quota prevents saving a new receipt, do not dispatch that upload. When quota prevents recording reconciliation, retain the attempted receipt for a later exact recheck. Report the local storage blocker and allow another sync after space is available.
+
+> Normal sync must not require stream 3 to exist. Catalog locators and per-story authenticated metadata provide recovery and discovery. Stream 3 is an optional accelerator for library ordering, never the last remaining map to saved writing.
+
+Google appDataFolder is an available application-data space with its own access scope [G4]. V2 must use a separate namespace and must never enumerate-and-delete v1 objects as part of normal repair.
+
+<a id="s14"></a>
+## S14 — Concurrency, conflicts & remote deletion
+
+A simpler protocol must still preserve author data. This is the main storage engineering question, not an excuse to retain v1’s entire sync graph.
+
+| Stream | Conflict policy |
+| --- | --- |
+| 1 · Settings / catalog | Merge independent changes from a known base. Preserve colliding author values and catalog entries. Do not use blind last-writer-wins for story existence or settings. |
+| 2.1 · Author source | Apply nonconflicting edits deterministically where safe; preserve divergent story versions. Never ask a model to choose the “correct” author text. |
+| 2.2 · Interpretation | Use only a source-compatible result. Ignore or rebuild incompatible state; no author-facing merge ceremony. |
+| 3 · Activity | Best-effort merge or whole replacement; stale or lost ordering is acceptable. |
+| 2.3 · Diagnostics | No remote conflict; it is local session state. |
+
+### Immutable author publications [R06 / B02]
+
+The public binary update API [G1] does not establish reliable compare-and-replace for concurrent authors. The owner provisionally accepts one immutable full catalog snapshot per publication, with its pre-generated file ID and sealed body saved before dispatch. Multiple versions can coexist and reconcile from their authenticated ancestry. Stream 2.1 uses the same publication protocol with references to stable older packs. Evaluate metadata traffic, storage growth and ordinary two-device behavior before changing retention or publication strategy.
+
+### User-facing author conflict
+
+Show “Two versions were saved” for the affected story. Default to keeping both and continuing the selected version; the alternate is independently recoverable. A careful difference view can help, but resolving one story must not fork or block every story. Unresolved remote publication need not prevent a new local branch from being saved. [D09]
+
+### Deletion and stale devices
+
+Deletion is durable author intent in the relevant source/catalog metadata, not a disposable activity override. Keep a retention checkpoint or equivalent deletion fence so an old offline device cannot recreate the deleted entity accidentally. Reclaim remote packs only after authoritative replacement and unsynced-edit rules are satisfied.
+
+**Remove from library** in the story and generator menus asks for confirmation. The catalog hides the entry when the removal is saved locally and on other devices when they sync. Saved source data stays in storage with no automatic purge deadline. With Drive connected, **Settings → Drive & data → Recover removed stories** can recover it as an independent copy.
+
+The same list offers **Purge from Drive** for one item and **Purge all** for the removed items shown when the action is opened. After confirmation, the app verifies the purge request in the encrypted Drive catalog, deletes the selected items’ Drive source versions and automatic memory, and checks both streams for each item. Completed items disappear from Settings. If interrupted, unfinished items remain available for retry. Device copies and exported backups remain. The encrypted catalog keeps the removal and purge record, and updated clients check it before sending queued story uploads. An older build or upload already in flight can still race the purge.
+
+> A two-device failure test is required before trusting sync with real data: preserve every authored version through a collision, network interruption and restart. “It worked sequentially” does not establish safe whole-object replacement.
+
+Local multi-tab ownership can reuse a small proven writer guard. Losing the local writer role makes that instance read-only without discarding its draft; it must not become a global remote lease protocol.
+
+<a id="s15"></a>
+## S15 — Security, lock & credentials
+
+Keep proven security boundaries; remove operational churn, not protection for private writing.
+
+### Encryption boundary
+
+Reuse and test the proven key-derivation, authenticated-encryption and unlock primitives where they fit cleanly. Do not invent a new cryptographic scheme to make the rewrite self-contained. Sensitive values and author/derived story bodies remain encrypted at rest locally and remotely. Plain structural headers use opaque identifiers, and authority-bearing structure is authenticated with its content.
+
+AES-GCM supports authenticated additional data [C1]. The concrete implementation must maintain nonce uniqueness for each key, including whole-object overwrites and retries. Reusing an object ID is not permission to reuse an encryption nonce. Tampered or mismatched authoritative data is rejected rather than rendered or merged as valid.
+
+### Idle lock
+
+Keep idle lock. On lock, stop new work, fence late responses, checkpoint recoverable local drafts promptly, cancel active requests where possible, clear sensitive RAM and drop 2.3. Remote sync failure must not prevent privacy lock. If a local draft checkpoint fails, do not claim it was saved; retain only a nonsensitive warning and report the limitation after unlock.
+
+Browser JavaScript cannot promise physical erasure of every historical memory copy. The app should release references, stop workers, clear visible content and avoid retaining secrets in closures or logs; it should not advertise forensic zeroization. Partial network cancellation likewise cannot guarantee that a provider stopped processing or billing.
+
+### Credentials [R07]
+
+Owner decision: provider API keys are synced as sensitive encrypted contents of stream 1, alongside provider/model configuration. Only an unlocked vault may decrypt and use them. Never expose them in structural plaintext, story/project exports, either diagnostics export, request logs or UI screenshots. Drive login and authorization tokens are device-local; each device connects independently. Do not sync Drive tokens or login sessions. A vault unlock is not a reason to re-upload unchanged credentials. Conflicting key edits follow stream-1 authority/conflict rules without displaying secret values.
+
+On unlock, a vault with completed Drive setup can reuse an unexpired token encrypted in the browser’s local vault, including after app relaunch. The unlocked vault verifies access to its saved Drive header before syncing. If there is no usable token, unlock attempts one prompt-free authorization. Returning to an unlocked app can retry a failed connection with the saved credential. The header uses the existing sync status slot for connection errors and **Connect**. That action opens Google account selection from the author’s click. **Disconnect this device** clears the saved token and pauses automatic reconnection until the author connects again. The pause is device-local, and local writing remains available throughout.
+
+### Remote privacy and rendered content
+
+Send only the selected story/project’s necessary context to its chosen AI provider. Explain that AI requests disclose that supplied material to the provider; vault encryption is not a promise that the provider cannot read its input. No diagnostics telemetry, remote analytics or automatic uploads of request logs are part of this design.
+
+Render model and author content as inert text or a tightly controlled presentation subset. Do not execute scripts, HTML actions or arbitrary tool instructions from narrative/Coauthor output. The permitted action vocabulary is application-defined and targets only the current project’s authorized objects.
+
+> Security hard gates: no credential leakage; no silent author-data loss; no stale response rewriting current authority; no cross-vault/namespace writes; no unauthenticated authoritative content. Model literary scores are not security gates.
+
+<a id="s16"></a>
+## S16 — Diagnostics belong to the action
+
+Explain the smallest causal chain needed to understand what happened. Do not turn observation into another synced data model.
+
+### Bounded session buffers
+
+2.3 has two independent memory-bounded buffers. Ordinary **Diagnostics** contains author actions, AI communications and local admission, including automatic memory interpretation. Protect active operations and the latest retained narrative chain from ordinary background eviction within explicit caps. All records clear on lock, close or session loss unless explicitly exported.
+
+| Chain stage | Useful evidence |
+| --- | --- |
+| Before | Source revisions, relevant supplied excerpts, coverage and selected provider/model. |
+| Request | Material visible prompt and structured contract; credentials and authorization headers removed at capture. |
+| Response | Actual visible text or structured candidate, including malformed output. Do not capture hidden reasoning traces. |
+| Local behavior | Parse/validation result, operation IDs, currentness checks, accepted/rejected patch and reason. |
+| After | Persisted source/derived revisions and the next request when the effect propagates. |
+
+### Copy options
+
+“Copy redacted” is the default. It retains safe operation categories, timings, counts, correlated opaque aliases and structural outcomes, while removing story, discussion, foundation, facts, ideas and their echoes in prompts or errors. Use an allowlist, not only a few regular expressions over an arbitrary log.
+
+“Copy with content” includes the selected ordinary action’s material request/response and source excerpts, with a clear privacy warning. It still excludes passwords, keys, tokens, authorization headers and hidden reasoning. The same action can offer a file export for long chains. Copy/export requires an explicit user action and works from session observations.
+
+### Integrated entry points
+
+Turn actions open the relevant narrative/Coauthor chain. An accepted card links to its proposal and saved delta. Display “not captured / evicted” when original evidence is unavailable.
+
+Post Diagnostics records the dispatch-time visibility threshold and bypass, supplied and effective importance with recovery provenance, actual local routing, overall and scoped idea opportunities, type mappings, and retained exchange coverage. The action view shows the threshold and effective importance on the same 0–5 ordinal scale, from `none` to `critical`. It shows when an unshown observation is available, captured, consumed or expired. Content-bearing detail includes the actual provider reply. Redacted copies keep only safe participation metadata. These observations stay in ordinary Diagnostics and are separate from the transient narrative context itself.
+
+### Sync diagnostics · B02 amendment
+
+**Sync diagnostics** follows **Diagnostics** in the app menu and is available from **Settings → Drive & data**. Sync and stream-maintenance attention links select the relevant event or stream, with a fallback when the event has been evicted. The existing Settings surface owns sync and conflict-resolution actions. The fixed workspace dialog contains connection, pending work, observed transfers and affected stream counts. Scope and result filters narrow the displayed stream groups and event log. Desktop shows streams, events and causal details together. Phones show Streams and Event log tabs with an event-detail overlay. Both inherit the app theme and preserve the underlying workspace geometry and reading position.
+
+Capture all sync scheduling, discovery, transport, payload authentication, local apply, queue and receipt, retry, reconciliation, and stream maintenance evidence in the dedicated session buffer. This includes syncing 2.2, discarding less compatible remote memory, source optimization and pack reclamation. These events never use ordinary Diagnostics retention, counters, filters or exports. A local source admission can independently create an outbox event. Keep the evidence chronological and retain causal correlation through uncertain publication and retry. Use fixed reason categories and measured counts, with uncertainty when the browser cannot measure an interrupted transfer.
+
+Show streams 1 and 3 once per vault and 2.1/2.2 per known story or project. Display locally observed revisions or generations, last verified or acknowledged remote revisions or safe branch aliases, verification times, queued and uncertain work, conflicts, and cache counts or bytes when available. Stream 3 acknowledgments are best-effort. Treat unopened, unchecked, missing, stale, offline and uncertain states explicitly. An old receipt describes prior evidence. The current projection uses existing operational metadata and normal engine observations. Opening, filtering, copying, exporting and closing the screen do not contact Drive, read or write storage, open closed stories or enqueue work.
+
+**Local sync storage** shows the logical outbox size, queued and uncertain counts, unique protected pack count and measured bytes, and the oldest pending change when recorded. Pack bytes already belong to author storage. Display origin-wide estimates of browser storage usage, quota and available capacity. Show the browser's persistence status and indicate uncovered or unknown measurements. Large queues and low available space use a non-reflowing notice. Quota pressure never triggers automatic deletion of pending author data.
+
+The Sync diagnostics report uses only allowlisted fields, finite values and session aliases. Copy and Download JSON include the filters, scoped current status, history/eviction counts and available context of the selected causal chain. Story titles are visible only in the local UI. Both session histories and their counters clear at lock and reject late observations. Store no diagnostic data in the vault, outbox, backups or remote objects.
+
+> Persist only operational facts needed to protect author data elsewhere: a pending upload receipt or recoverable draft is not a diagnostic. It survives locally as small infrastructure; the verbose request/response history does not.
+
+Illustrative counts in D08 are synthetic UI examples, not measured performance. The eventual action trace must separate model behavior, transport, local admission, persisted state and downstream effects. [D08]
+
+<a id="s17"></a>
+## S17 — Acceptance: common-path journeys first
+
+Test the behavior a writer experiences, and distinguish mechanical correctness from writing quality.
+
+| ID | Representative check | What must be observed |
+| --- | --- | --- |
+| A01 | Write → Post → discuss → write | Stable streamed story, distinct drafts, accepted direction reaches the next actual request. Combined submission saves discussion first with no standalone reply; Discuss alone never sends the story. |
+| A02 | Idea and foundation cards | Now/Later semantics, visible delta, rejection/no-op, same object in chat and Brainstorm. |
+| A03 | Rapid foundation edits, out-of-order calls | Debounce edits; cancel/fence old extraction; newest raw document reaches the next request; earlier result cannot overwrite later admission. |
+| A04 | Regenerate / edit / rollback / fork | Discarded prose does not publish memory; accepted decisions survive; independent fork does not change original. Turn 12 remains protected until turn 13 is fully admitted and locally saved. |
+| A05 | Delete or corrupt 2.2 | Writing and source save still work; continuity limitation is honest; rebuild respects corrections. |
+| A06 | Reload or lock with a draft | Device-local draft survives where checkpoint succeeded, never appears on other device; no replayed unknown AI send. |
+| A07 | Clean and dirty unlock / open one of many stories | Clean reconnect produces zero remote mutations. Dirty reconnect drains existing obligations, verifies exact receipts and preserves divergence without opening unrelated bodies. Opening one story reads its 2.1 and may update 3 and eligible 2.2. |
+| A08 | Two devices / stale phone | Colliding author versions preserved; no resurrection after tombstone retirement; cosmetic loss stays cosmetic. |
+| A09 | Pack and stream isolation | Unchanged sealed packs remain unchanged; silent nonblocking 2.2 consolidation; rare 2.1 switch has momentary status. |
+| A10 | Diagnostics export | Content omitted in redacted output; credentials absent in both; buffer clears and stays bounded. |
+| A11 | Reuse a new-story project | Multiple creations are independent; original project remains; no model call just to create or reopen. |
+| A12 | Desktop / phone / PWA | Light/dark parity, three-recent viewpoint combobox, permanent Narrator / No POV and More dialog, header/tabs gone with keyboard, reachable composer, no draft loss, focus restored. |
+| A13 | Brainstorm → Writing → Brainstorm | Epoch markers link exact retained turns; new turn creates marker; rollback marks deleted, nonclickable, even if ordinal reused. Latest story is supplied with older epochs labelled historical; working discussion persists. Unaccepted discussion excluded from Writing; accepted summary injected chronologically and supplied to Coauthor. |
+| A14 | Contiguous save coalescing | Exact two S04 queue examples, different story keys, in-flight fence, merge/delete ordering, debounce max wait and flush; no dropped change. |
+| A15 | Provider portability | Encrypted provider key available on second unlocked device; separate Drive login; no secret in logs or exports. |
+| A16 | Internal model/personality seams | Single visible model and active personality; resolver accepts distinct internal role identities in tests; personality data supports multiple definitions, one active. |
+| A17 | Summary and idea lifecycle | Debounced summary after admitted reply, immediate Summarize on empty input, cancellation/generation fence, one floating candidate, accept immutable snapshot then fresh candidate after next reply. Structured Brainstorm ideas appear immediately without acceptance; invalid candidates do not save, lifecycle asynchronous. |
+| A18 | Combined send failures | Desktop/mobile labels for all three modes; ordered durable discussion → narrative → Post, no standalone reply, duplicate-safe retry, newer drafts preserved. Discuss alone preserves story input; no Brainstorm draft submitted. No additional banner/hint/shortcut; only button label changes. |
+| A19 | Stable vertical geometry | At fixed viewport/zoom measure header, pane, scroller and composer rectangles across typing, long text, all submit labels, POV changes, focus, overlays, streaming, proposal/summary updates, save/error/retry/sync/compaction statuses and mobile tab changes; no state-driven height or vertical position changes. Test dark/light and keyboard-shortened viewport separately; no extra draft indicator. |
+| A20 | Sync diagnostics | Observe a queued publication, a lost response and verification of the same receipt. Check closed and unverified streams, local sync storage, privacy, bounded retention and session reset. Ordinary Diagnostics stays independent. Opening, filtering and exporting the built desktop and phone-width dialog leaves network, storage and workspace geometry idle. |
+| A21 | Deferred and failed remote refresh | Discover an update during a narrative or pending author save. Resume when safe, merge independent changes, and keep divergent versions and device drafts. Fail one stream’s refresh, publish another stream, and keep the failure visible without rechecking it on that save. Clear it on a successful recheck. |
+| A22 | Local sync storage pressure | Enforce a browser quota and keep the previous author state and pending publications. Download the encrypted device-only backup and copy the failed edit separately. Check whether the receipt can be saved under pressure, then free space and drain the queue without duplicate uploads. Verify that referenced packs and exact receipts survive restart. |
+| A23 | Coauthor participation | Check captured gate, fallback, quiet, visible, idea-only and one-turn routes. Hold, cancel, retry, regenerate and switch sources. Verify Post span, ungated requests, scoped preferences, no hidden durable data, and unchanged desktop and phone-width geometry. |
+
+### Quality and performance evidence
+
+Use short serial stories, ordinary quiet beats and a few plausible transitions. Compare with retained v1 behavior on the same Gemma model. Inspect actual writing and representative memory misses: realism, frequency, severity and effect on later turns. Do not declare failure solely because an aspirational score was missed.
+
+Record time to first narrative text, time to saved reply, time to Coauthor, calls per session including repairs, CPU/main-thread stalls, local writes, Drive object count and uploaded/downloaded bytes. Compare complete sessions rather than one isolated fast request.
+
+Hard failures are author-data loss, authority violations, credential exposure and broken isolation. Latency targets, batch sizes and memory completeness start as diagnostic thresholds. Real Safari/installed-PWA, real Drive and live literary quality must be explicitly distinguished from desktop simulation.
+
+<a id="s18"></a>
+## S18 — Bounded experiments & implementation path
+
+Learn quickly without turning each iteration into a qualification campaign or owner approval checkpoint.
+
+| Experiment | Small comparison | Interpretation / next step |
+| --- | --- | --- |
+| E01 · Batched Gemma memory | Same retained sources: current pipeline vs combined extraction + lifecycle, across a quiet exchange, scene move, correction and rollback. | Inspect causal examples and later story continuity. Simplify the batch or contract on ordinary failures; do not add validators just to improve a score. |
+| E02 · Small-object concurrency | Two clients collide on stream 1 and independently overwrite stream 3; inject timeout/restart around publication. | Prove author preservation. If conditional replacement is unavailable, report the minimal fallback and its deviation from one-file semantics. |
+| E03 · Storage throughput | Representative small and long stories; repeated writing plus memory updates; compare stable packs, deltas and small derived snapshots. | Choose pack and consolidation thresholds from bytes/requests/load time, not theoretical maximal compactness. |
+| E04 · Partner parity | Matched short serial writing and Brainstorm sessions using the working Gemma configuration. | Preserve the co-writing feel. Quality is practical human/supervisor review of outputs, not mechanical acceptance alone. |
+
+### Execution order after review
+
+First establish a narrow working slice: local encrypted source → write → Coauthor → accept an inline action → reopen. Run the memory and sync experiments early enough to shape their implementation. Then complete shared Brainstorm/projects, selective Drive replication, migration and physical-device journeys. Do not build every panel before validating the core loop.
+
+### Autonomy and budgets
+
+Codex can revise fixtures, prompts and diagnostic thresholds within an authorized experiment campaign. Record versions and preserve the small causal evidence needed to explain conclusions. Routine iteration, local repairs and existing repository mechanisms do not need owner approval. Live provider-call and real Drive authority must be explicit for this new repository. See `docs/IMPLEMENTATION.md`; local implementation and synthetic tests can proceed without them.
+
+At natural milestones—and after repeated repairs or expanding shared infrastructure—perform an internal sanity check: is this still the simplest way to protect the common path? Delete or simplify unnecessary machinery. Do not create a new owner pause for that check.
+
+> Escalate material changes to product semantics, architecture, authority, spend or production scope; or evidence that invalidates the premise. Report what was attempted, what happened, what it means for the writer, and whether a real owner decision is needed.
+
+Execution follows the compact launcher → `AGENTS.md` → this accepted spec and `docs/IMPLEMENTATION.md`, with evidence on demand. Do not import a checkpoint bureaucracy.
+
+<a id="s19"></a>
+## S19 — Repository, migration & eventual v1 removal
+
+The v2 app stands on its own. The retained v1 notes record proven behavior and lessons.
+
+### Repository boundaries
+
+Build and test from this repository with its declared dependencies. Use a separate local database and Drive namespace from the previous experimental version. The archive importer reads explicit export files, and the app requires no access to the earlier source or deployment.
+
+| Reuse selectively | Replace or do not import |
+| --- | --- |
+| Successful creative prompts, POV/agency behavior, provider adapters and source-level rendering/editing utilities. | Whole-vault repository/sync orchestration, task profiles, obsolete Context generations and separate creative/OOC pipelines. |
+| Proven encryption/lock primitives and tests that protect retained user behavior. | Tests whose only purpose is preserving superseded architecture, historical retry stores and bulk diagnostic archives. |
+| Small self-contained lessons, tested-model observations and essential exact prompt/response excerpts. | Full experiment runs, raw provider logs, frozen tournament machinery and references that require v1 to remain on disk. |
+
+### Knowledge to preserve
+
+Keep short V1-LESSONS, V1-QUALITY and V1-IMPORTS records. Attribute imported code to its source commit/path and preserve required notices. Summaries distinguish observed behavior from hypotheses and limitations. Where an exact successful prompt is needed, retain it as v2 source—not merely a dead link to an old experiment.
+
+### One-way import
+
+Use a self-contained importer for a documented v1 export. Preserve story, discussions worth retaining, foundation/context text, accepted ideas, explicit preferences and corrections. If a historical fact’s authority is uncertain, preserve its text with an honest legacy label or reviewed import decision; do not discard useful content simply because perfect provenance is unavailable.
+
+Do not import old queues, retries, diagnostics or compatibility pipelines. Map historical OOC to an optional readable imported conversation segment, not an OOC subsystem. Show a preview and counts, import into fresh v2 identities, compare author-visible content, and leave the original/export untouched until verified.
+
+### Retirement check
+
+V2 builds, tests, deploys and runs without v1; source transfer is verified; actual partner quality is acceptable; two-device and physical-device use have been exercised; lessons are self-contained; no script or document depends on an old path. Only then can the owner retire the v1 deployment/repository and bulk experiments.
+
+See [repository policy](../AGENTS.md) for public materials and package routing.
+
+<a id="s20"></a>
+## S20 — Accepted review decisions and final amendment
+
+The owner accepted all R01 decision defaults except where amended in the December 7 comments. These IDs remain stable for discussion. Engineering validation remains necessary, not an owner approval gate for ordinary implementation.
+
+| ID | Disposition | Controlling behavior |
+| --- | --- | --- |
+| R01 | Accepted | Narrative then Coauthor Post; no automatic Pre stop. S02. |
+| R02 | Accepted | Explicit uniquely targeted natural-language acceptance; otherwise review. S03. |
+| R03 | Accepted with amendment | Debounced, contiguous pending save coalescing; drafts never sync; resumable Brainstorm with epoch markers, floating and accepted summaries. S04/S12. |
+| R04 | Accepted with addition | Preserve deliberate actions and participated discussion; supersede stale Post; add Fork / Save as. S07. |
+| R05 | Amended | Internal multiple named personalities, one active; UI one editable description with samples. S09. |
+| R06 | B02 amendment accepted provisionally | Immutable whole catalog publications retain competing versions. Validate actual two-device behavior and measure growth. S14. |
+| R07 | Amended | Sync encrypted provider API keys in 1; Drive login per device. S15. |
+| R08 | Amended | Dark theme mandatory, retain light; hide phone header/chrome when keyboard open. S09. |
+
+Additional amendments cover delayed memory eligibility (S06), fencing superseded extraction (S05), one visible model selection (S08), silent 2.2 consolidation and brief 2.1 switch status (S12). B02 accepts automatic sync after unlock under S13. Opening a story schedules only activity and eligible derived updates.
+
+R03 amendments (confirmed): recent-three POV combobox plus Narrator / No POV and More; Brainstorm epochs with stable turn links and deleted markers, debounced and on-demand floating summaries, anchored acceptance injected into Writing, immediate structured Brainstorm ideas with async lifecycle; combined discuss-and-narrative submission saves discussion first with no standalone response. See S02/S04/S09. No thread manager. The draft proposes device-local recency and unaccepted summary edits, default Later for unspecified Brainstorm idea timing, and a recoverable/idempotent combined-send sequence. These preserve prior authority and storage rules. The short debounce/max wait, precise keyboard detection and pack thresholds are engineering choices to validate. No additional owner roundtrip is necessary for routine refinement.
+
+### What is not reopened
+
+The clean repository; two core workspaces; removing OOC; folding context/story details into author memory; one model selection with Venice default; Gemma for experiments; delayed batched automatic work; independent streams; tiny disposable 3; session-only 2.3; no whole-vault compaction; no v1 runtime dependency.
+
+### Final owner amendment (accepted)
+
+Remove the separate “Pending discussion” indication entirely. The submit label remains the only combined-send indication. No app-state-driven vertical resizing for any reason; fixed geometry at a given viewport, with only actual viewport-responsive layout changes including the previously requested keyboard layout. S02, S09, S12, A18 and A19 control. No new design review gate.
+
+### Design scope
+
+Screen layouts show the common path and selected attention states. They do not claim every dialog, keyboard edge case or provider condition has been implemented. Exact wire schemas, pack sizing and performance numbers remain engineering work bounded by this product contract.
+
+> The main question: does this draft preserve the successful writing partnership while making the supporting system substantially smaller—not merely hiding the old machinery?
+
+<a id="s21"></a>
+## S21 — Evidence, references & limits
+
+Sources support platform facts and inherited behavior. Proposed v2 semantics come from this review draft, not from external authority.
+
+### Owner direction [O1]
+
+The accepted design establishes two workspaces, a unified foundation, independent streams and whole-object globals, disposable activity and interpretation, local diagnostics and one visible model. S20 records the accepted review decisions.
+
+### Historical evidence [V1]
+
+The [historical baseline](V1-QUALITY.md) records the successful Venice model settings and representative creative behavior. The [import notes](V1-IMPORTS.md) describe source provenance and retain the relevant lessons without requiring access to the prior repository.
+
+### Primary platform sources
+
+[G1] Google Drive API v3 — files.update. Confirms updating existing file content and metadata. It does not establish the complete conditional-publication protocol required by S14. https://developers.google.com/workspace/drive/api/reference/rest/v3/files/update
+
+[G2] Google Drive — Retrieve changes. Describes incremental discovery using saved page tokens. https://developers.google.com/workspace/drive/api/guides/manage-changes
+
+[G3] Google Drive API v3 — changes.list. Documents scoped change listing, including appDataFolder. https://developers.google.com/workspace/drive/api/reference/rest/v3/changes/list
+
+[G4] Google Drive — Store application-specific data. Describes appDataFolder and its scope/boundaries. https://developers.google.com/workspace/drive/api/guides/appdata
+
+[C1] W3C — Web Cryptography, AES-GCM section. Defines authenticated encryption, IV and additional authenticated data. https://www.w3.org/TR/webcrypto/#aes-gcm
+
+### Verification limits of this package
+
+Primary web references were checked for R01 on December 7, 2026; R02 and R03 carry them forward without claiming a new platform verification. No provider benchmark, cryptographic audit, live Drive operation, migration, deployed application or physical-device test was performed. Screens use invented adult characters and synthetic operation counts. The model label is a placeholder for the actual retained Gemma identity, not a verified new catalog selection.
+
+This implementation baseline includes the accepted Markdown, corrected offline visual prototype and regenerated PNG atlas under `docs/design/`. Prior R01–R03 review copies are historical. The file manifest identifies the installed baseline; do not overwrite earlier review comments.
+
+
+
+<a id="screen-atlas"></a>
+## Screen atlas
+
+### D01 — Main writing
+
+Story and Coauthor share the screen; everything else stays subordinate.
+
+![D01: Main writing](design/screens/D01.png)
+
+- Independent scroll areas follow new writing and discussion, and separate composers preserve both drafts.
+- The story remains in place from streaming through durable save. The top status means local save, not a claim that Drive is current.
+- Accepted ideas collapse into live cards. The normal writing path does not expose Memory or an Ideas dashboard.
+- Review: pane balance, composer height, action density and whether Coauthor feels like a partner rather than a control panel.
+
+### D02 — Inline proposals
+
+Concrete ideas and foundation deltas can be reviewed without leaving the conversation.
+
+![D02: Inline proposals](design/screens/D02.png)
+
+- Use now and Save for later have different prompt effects; neither asserts that the proposed event already happened.
+- The foundation change exposes old and new wording, with separate accept, edit and reject actions.
+- After acceptance, the card collapses and remains connected to the underlying object. Open it to revise or move it.
+- Review the proposed delta’s legibility; the explicit uniquely targeted natural-language acceptance rule is accepted.
+
+### D03 — Brainstorm: ideas
+
+Same partner, same accepted objects; retained working discussion and an explicit acceptance boundary.
+
+![D03: Brainstorm: ideas](design/screens/D03.png)
+
+- Coauthor moves left. Ideas / Memory occupy the right side; the persistent Brainstorm working transcript is separate from the Writing discussion, but belongs to the same partner/story. Return to the latest working discussion; a new epoch marker records a changed story anchor; unaccepted summary text does not publish automatically.
+- Now contains active directions. Later contains stored possibilities. Done is an available object state, not another mandatory panel.
+- Discuss links an existing idea to the conversation. It does not fork a copy of the idea.
+- The current floating summary can be edited and accepted independently of immediately saved structured ideas. Epoch markers are embedded in the transcript. D15 shows a new epoch after writing; D16 shows a deleted anchor and an accepted snapshot.
+
+### D04 — Foundation & Memory
+
+One editable source document, with automatic fields kept out of the author’s way.
+
+![D04: Foundation & Memory](design/screens/D04.png)
+
+- Suggested headings allow premise, setting, characters and writing preferences to coexist without a rigid form.
+- Edits are effective immediately in the editor; local persistence debounces, explicit Save flushes. Extraction debounces, cancels superseded work and fences late results.
+- Remembered facts remain accessible below or beside the source document; corrections create author-owned decisions.
+- Review: foundation placement, source labels, and whether this should open as a pane, drawer or full-width editor on desktop.
+
+### D05 — Reusable story project
+
+New-story creation is a Brainstorm project, not a separate AI pipeline.
+
+![D05: Reusable story project](design/screens/D05.png)
+
+- Foundation, Ideas and Opening are review surfaces over one project. Coauthor remains the same creative partner.
+- Review & create produces an independent story and preserves the project. Repeated creations receive unique editable titles.
+- A proposed foundation still needs acceptance. Merely discussing a premise does not publish a finished story.
+- Review: how much creation review is useful before it becomes a wizard the writer must fight.
+
+### D06 — Library
+
+Only small catalog data is needed to select a story or return to a project.
+
+![D06: Library](design/screens/D06.png)
+
+- Stories and reusable projects are separate sections. Opening a remote story downloads only that selected story.
+- Titles and stable metadata come from 1. Approximate recent ordering can come from 3 and may be stale without harming data.
+- Illustrative cards use typographic color blocks, not AI-generated cover images or a new cover-generation subsystem.
+- Review: compact rows versus cards, visibility of local availability, and quick access to New story / Import.
+
+### D07 — Settings
+
+One connection, one model, and a small set of partnership controls.
+
+![D07: Settings](design/screens/D07.png)
+
+- Venice, OpenRouter and Hugging Face remain. The model label here is a placeholder, not an API ID.
+- POV and agency share an editor but retain distinct meanings. Prose preferences link to the foundation.
+- Personality exposes one active description and sample starting text. Provider keys sync encrypted; Drive login stays per device. Light/Dark/System, privacy/lock, Drive/data and diagnostics remain reachable.
+- Review: whether the single description and sample starting text are sufficient; no personality-management matrix.
+
+### D08 — Action-linked diagnostics
+
+The request/response chain is attached to the action, not hidden in a separate raw log.
+
+![D08: Action-linked diagnostics](design/screens/D08.png)
+
+- The selected writing operation shows source state, request, visible response, local validation/save and downstream Coauthor.
+- Redacted and content-bearing export are separate. Neither includes credentials or hidden reasoning.
+- The example counts are invented UI data. This screen does not claim a measured six-call session.
+- Review: readability of the causal chain and how quickly an owner can copy evidence of a visible failure.
+
+### D09 — A story conflict—not a vault conflict
+
+Preserve both author versions, explain the difference, and keep the rest of the app working.
+
+![D09: A story conflict—not a vault conflict](design/screens/D09.png)
+
+- Only the affected story needs attention. This is not a whole-vault fork or a mandatory AI merge.
+- The default action keeps both versions and continues one. Decide later preserves local work rather than discarding it.
+- Derived-memory divergence does not show this dialog; incompatible interpretation can be ignored or rebuilt.
+- “Keep both” is the accepted default. Review what information helps choose the continuation.
+
+### M01 — Phone: Story
+
+A single visible pane with stable tabs and a reachable writing composer.
+
+![M01: Phone: Story](design/screens/M01.png)
+
+### M02 — Phone: Coauthor
+
+Ideas and deltas remain inline; the pane scrolls while its composer remains accessible.
+
+![M02: Phone: Coauthor](design/screens/M02.png)
+
+### M03 — Phone: Brainstorm
+
+Coauthor / Ideas / Memory are views of the resumable Brainstorm workspace. On phones the top pane tabs are the single navigation for these views. Ideas and Memory keep their actions in the pane header. Only an accepted summary crosses as discussion into Writing; valid structured ideas are saved immediately.
+
+![M03: Phone: Brainstorm](design/screens/M03.png)
+
+### M04 — Keyboard-height layout
+
+A 390 × 500 CSS-pixel viewport approximates the area above the keyboard. App header, tabs and pane title are hidden, leaving only reading area and composer. This is not a real-device keyboard test.
+
+![M04: Keyboard-height layout](design/screens/M04.png)
+
+
+### D10 — Dark Writing
+
+Mandatory dark mode, with equivalent controls and content hierarchy. The prototype theme toggle also applies to other screens.
+
+![D10: Dark Writing](design/screens/D10.png)
+
+### D11 — Accepted Brainstorm summary in Writing
+
+Each accepted summary is anchored in Brainstorm and injected as an expandable chronological entry in Writing Coauthor; the full unaccepted working discussion stays in Brainstorm.
+
+![D11: Accepted Brainstorm summary](design/screens/D11.png)
+
+### D12 — Viewpoint chooser
+
+Open As Mara to see the three most recent eligible character viewpoints, Narrator / No POV, and More…; the full dialog is shown separately in D14. Draft remains intact.
+
+![D12: Viewpoint chooser](design/screens/D12.png)
+
+### M05 — Dark phone with keyboard open
+
+Dark mode and the header-free keyboard layout together.
+
+![M05: Dark phone, keyboard-height](design/screens/M05.png)
+
+
+### D13 — Discuss and write
+
+Both drafts are visible. The Story submit action incorporates the unsent Writing Coauthor message first, without a separate reply; standalone Discuss still submits only its own draft. Compare with D01: only the label changes, not the dock geometry.
+
+![D13: Discuss and write](design/screens/D13.png)
+
+### D14 — More viewpoints
+
+Full eligible-character dialog, reached from the fast three-recent combobox. Includes Narrator / No POV and access to the existing POV/agency editor.
+
+![D14: More viewpoints](design/screens/D14.png)
+
+### D15 — Brainstorm: new epoch
+
+Retained discussion, chronological source markers for earlier and current turns, immediately saved structured ideas, and a single floating summary. Empty input shows Summarize.
+
+![D15: Brainstorm new epoch](design/screens/D15.png)
+
+### D16 — Brainstorm: deleted turn and anchored summary
+
+A rolled-back turn retains its preview with a nonclickable Deleted turn marker. An accepted summary remains in the transcript; new discussion produces a new floating candidate.
+
+![D16: Brainstorm deleted anchor](design/screens/D16.png)
+
+### M06 — Phone: combined submission
+
+An unsent Writing Coauthor draft in the hidden pane changes only the Story action to Discuss and write. The existing Coauthor tab is the editing route; no extra row or shortcut. Compare with M01: composer and scroller geometry are unchanged.
+
+![M06: Phone combined submission](design/screens/M06.png)
+
+### M07 — Phone: recent viewpoint combobox
+
+Recent choices, Narrator / No POV and More stay accessible without opening a full dialog.
+
+![M07: Phone recent POV](design/screens/M07.png)

@@ -1,0 +1,187 @@
+import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { AIConnection, useAIConnection } from './AIConnection';
+import { DriveConnection } from './DriveConnection';
+import { chapters, GuideChapter } from './GuideChapters';
+import { Icon, type IconName } from './Icon';
+import type { Session } from './session';
+import { Dialog } from './ui';
+
+export type GuideEntry = 'welcome' | 'contents' | 'ai';
+type Page = GuideEntry | 'drive' | number;
+
+const setupTopics = [
+  { page: 'ai', label: 'Connect an AI provider', icon: 'key' },
+  { page: 'drive', label: 'Google Drive and backups', icon: 'cloud' },
+] as const;
+const overview = [
+  { title: 'Connect your AI', text: 'Enable AI-assisted writing and brainstorming.', icon: 'key' },
+  { title: 'Connect Google Drive', text: 'Keep your encrypted vault synchronized. Optional.', icon: 'cloud' },
+  { title: 'Discover your creative workspace', text: 'A quick introduction to writing with Coauthor.', icon: 'book' },
+] as const;
+
+const mediaQuery = '(prefers-color-scheme: dark)';
+function subscribeTheme(update: () => void) {
+  const media = matchMedia(mediaQuery);
+  media.addEventListener('change', update);
+  return () => media.removeEventListener('change', update);
+}
+
+function Topic({ icon, children, onClick }: { icon: IconName; children: ReactNode; onClick: () => void }) {
+  return <button type="button" className="guide-topic" onClick={onClick}>
+    <Icon name={icon} /><span>{children}</span><Icon name="chevron" />
+  </button>;
+}
+
+export function Guide({ entry, session, close }: { entry: GuideEntry; session: Session; close: () => void }) {
+  const onboarding = entry === 'welcome';
+  const [page, setPage] = useState<Page>(entry);
+  const [trail, setTrail] = useState<Page[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const [savingTheme, setSavingTheme] = useState(false);
+  const [themeError, setThemeError] = useState('');
+  const connection = useAIConnection(session);
+  const active = useRef(true);
+  const content = useRef<HTMLDivElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const formId = useId();
+  const systemDark = useSyncExternalStore(subscribeTheme, () => matchMedia(mediaQuery).matches);
+  const { settings } = session.snapshot.globals;
+  const dark = settings.theme === 'system' ? systemDark : settings.theme === 'dark';
+  const themeLabel = dark ? 'Switch to light theme' : 'Switch to dark theme';
+  const canEdit = !session.readOnly;
+  const chapter = typeof page === 'number' ? chapters[page] : undefined;
+
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+  useLayoutEffect(() => {
+    if (content.current) content.current.scrollTop = 0;
+    heading.current?.focus({ preventScroll: true });
+  }, [page]);
+
+  function go(next: Page, back = [...trail, page]) {
+    connection.stopTest();
+    setSaveError('');
+    setTrail(back);
+    setPage(next);
+  }
+  function closeGuide() {
+    active.current = false;
+    connection.abort();
+    close();
+  }
+  function afterSetup(next: Page) {
+    if (!onboarding || trail.at(-1) === 'contents') go('contents', []);
+    else go(next);
+  }
+  function back() {
+    if (onboarding && trail.length) go(trail[trail.length - 1], trail.slice(0, -1));
+    else go('contents', []);
+  }
+  function start() {
+    const configured = settings.model.id.trim() && settings.keys[settings.model.provider]?.trim();
+    go(configured ? session.driveConnected ? 0 : 'drive' : 'ai');
+  }
+  function leaveAI() {
+    connection.reset();
+    afterSetup(session.driveConnected ? 0 : 'drive');
+  }
+  async function saveAI() {
+    if (!connection.valid || saving || !canEdit) return;
+    connection.stopTest();
+    setSaveError('');
+    setSaving(true);
+    const saved = await session.settings(connection.apply(), connection.baseline, setSaveError);
+    if (!active.current || session.lockSignal.aborted) return;
+    setSaving(false);
+    if (saved) leaveAI();
+  }
+  async function toggleTheme() {
+    if (savingTheme || !canEdit) return;
+    setThemeError('');
+    setSavingTheme(true);
+    const baseline = session.snapshot.globals.settings;
+    await session.settings({ ...baseline, theme: dark ? 'light' : 'dark' }, baseline, setThemeError);
+    if (active.current && !session.lockSignal.aborted) setSavingTheme(false);
+  }
+
+  const title = chapter?.title ?? (page === 'welcome' ? 'Welcome to Private Fiction' : page === 'ai' ? 'Connect your AI' :
+    page === 'drive' ? 'Your stories, on all your devices' : 'Private Fiction Guide');
+  return <Dialog title={onboarding ? 'Getting started' : 'Guide'} className="guide-dialog" close={closeGuide}
+    heading={<><span className="wordmark" aria-hidden="true">pf.</span> {onboarding ? 'Getting started' : 'Guide'}</>}
+    headerAction={<button className="guide-theme" type="button" aria-label={themeLabel} title={canEdit ? themeLabel : 'Theme can be changed in the editable tab'}
+      disabled={!canEdit || savingTheme} onClick={() => void toggleTheme()}><Icon name={dark ? 'sun' : 'moon'} /></button>}>
+    <div className="guide-content" ref={content}>
+      {themeError && <p className="warning" role="alert">{themeError}</p>}
+      {chapter && <div className="guide-chapter-nav">
+        <small>Guide · {Number(page) + 1} of {chapters.length}</small>
+        <button type="button" onClick={() => go('contents', [])}>Contents</button>
+      </div>}
+      <h3 ref={heading} tabIndex={-1}>{title}</h3>
+      {page === 'welcome' && <>
+        <p>Your private space to write stories, imagine new worlds and develop ideas with your AI Coauthor.</p>
+        <ul className="guide-overview">
+          {overview.map(({ title, text, icon }) => <li key={icon}><Icon name={icon} /><span><strong>{title}</strong><small>{text}</small></span></li>)}
+        </ul>
+        <p className="guide-note">You can skip any step and return to the Guide whenever you like. Writing without AI is also supported.</p>
+      </>}
+      {page === 'contents' && <>
+        <p>Everything you need to get started, at your own pace.</p>
+        <h4>Setup</h4>
+        <div className="guide-topics">{setupTopics.map(({ page, label, icon }) =>
+          <Topic key={page} icon={icon} onClick={() => go(page)}>{label}</Topic>)}</div>
+        <h4>Your creative workspace</h4>
+        <div className="guide-topics">{chapters.map(({ title, icon }, index) =>
+          <Topic key={title} icon={icon} onClick={() => go(index)}>{title}</Topic>)}</div>
+      </>}
+      {page === 'ai' && <>
+        <p>Connect one AI provider to enable assisted writing and brainstorming. Use your own provider account.</p>
+        {!canEdit && <p className="muted">Open the editable tab to change or test the connection.</p>}
+        <form id={formId} onSubmit={event => { event.preventDefault(); void saveAI(); }}>
+          <AIConnection connection={connection} showHelp disabled={!canEdit || saving} />
+        </form>
+      </>}
+      {page === 'drive' && <>
+        <p>Connect Google Drive to synchronize your encrypted vault between your computer, phone and other devices.</p>
+        <ul className="guide-overview">
+          <li><Icon name="lock" />Encrypted before upload</li>
+          <li><Icon name="cloud" />Stored in the app’s hidden Drive folder</li>
+          <li><Icon name="wifi" />Continue writing locally while offline</li>
+        </ul>
+        {!canEdit && <p className="muted">Open the editable tab to connect Google Drive.</p>}
+        <DriveConnection session={session} guide />
+        <p className="guide-note">Keep your vault passphrase and a separate encrypted backup. Manage sync and backups in <strong>Settings → Drive &amp; data</strong>.</p>
+      </>}
+      {typeof page === 'number' && <GuideChapter chapter={page} />}
+    </div>
+    <footer className="guide-footer">
+      {saveError && <p className="warning" role="alert">{saveError}</p>}
+      {page === 'welcome' && <>
+        <button type="button" onClick={closeGuide}>Skip for now</button>
+        <button type="button" className="primary" onClick={start}>Get started</button>
+      </>}
+      {page === 'contents' && <button type="button" className="primary" onClick={closeGuide}>{onboarding ? 'Start writing' : 'Close'}</button>}
+      {page === 'ai' && <>
+        <button type="button" disabled={saving} onClick={back}>Back</button>
+        <button type="button" disabled={saving} onClick={leaveAI}>Skip</button>
+        <button type="submit" form={formId} className="primary" disabled={!canEdit || !connection.valid || saving}>
+          {saving ? 'Saving…' : 'Save & continue'}
+        </button>
+      </>}
+      {page === 'drive' && <>
+        <button type="button" onClick={back}>Back</button>
+        {!session.driveConnected && <button type="button" onClick={() => afterSetup(0)}>Skip</button>}
+        <button type="button" className="primary" onClick={() => afterSetup(0)}>Next</button>
+      </>}
+      {typeof page === 'number' && <>
+        <button type="button" onClick={back}>Back</button>
+        <button type="button" onClick={closeGuide}>{onboarding ? 'Start writing' : 'Close'}</button>
+        {page === chapters.length - 1
+          ? <button type="button" className="primary" onClick={onboarding ? closeGuide : back}>Finish</button>
+          : <button type="button" className="primary" onClick={() => go(page + 1)}>Next</button>}
+      </>}
+    </footer>
+  </Dialog>;
+}

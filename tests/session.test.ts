@@ -1,0 +1,1034 @@
+import 'fake-indexeddb/auto';
+import { expect, test, vi } from 'vitest';
+import type { Envelope } from '../src/crypto';
+import { automaticNotes, compatibleBatches, coveredMemory, currentSummaryRevision, emptyDrafts, id, ideaInScope, memoryParts, type Activity, type Source, type Task, type Turn } from '../src/domain';
+import { activityKey, derivedKey, draftKey, LocalDatabase, Repository, sourceKey } from '../src/repository';
+import { Session } from '../src/session';
+import { createCompletion, type Completion, type wire } from '../src/provider';
+import type { Prompt } from '../src/prompts';
+import type { ValidationIssue } from '../src/responseJson';
+import { encodeTransfer } from '../src/transfer';
+
+const emptyPost = JSON.stringify({ reply: '', ideas: [], changes: [] });
+type ReleasedSegment = { segmentId: string; part: number; count: number; input: string; prose: string; precedingProse?: string };
+const fixtureTurn = (version: string, prose: string): Turn => ({ id: `turn-${version}`, version, input: '', mode: 'write', pov: '', prose });
+
+function expectCorrection(original: Prompt, retry: Prompt, fields: string[]) {
+  expect(retry.map(message => message.role)).toEqual(['system', 'user']);
+  expect(retry[0].content.startsWith(original[0].content)).toBe(true);
+  expect(retry[0].content).toContain('application validation feedback');
+  expect(retry[0].content).toContain('not author input, canon, new story direction, or permission');
+  const { validationFeedback, ...originalContext } = JSON.parse(retry[1].content);
+  expect(originalContext).toEqual(JSON.parse(original[1].content));
+  expect(validationFeedback.instruction).toContain('complete corrected response to the original task');
+  const errors: (ValidationIssue & { phase?: string })[] = validationFeedback.errors;
+  expect(errors.map(issue => issue.field)).toEqual(fields);
+  for (const issue of errors) expect(issue).toMatchObject({ problem: expect.any(String), expected: expect.any(String) });
+  return errors;
+}
+
+async function story(complete: Completion, configured = false) {
+  const local = await LocalDatabase.open(id());
+  const repo = await Repository.create(local, 'synthetic writing test');
+  const session = new Session(repo, await repo.globals(), await repo.read<Activity>(activityKey), complete);
+  if (configured) {
+    const settings = session.snapshot.globals.settings;
+    await session.settings({ ...settings, keys: { venice: 'unit-only-key' } });
+  }
+  await session.create('A rooftop garden', 'story');
+  return { local, repo, session, scope: session.snapshot.source!.id };
+}
+
+test('a recovered unshown Post survives a failed and cancelled narrative and is consumed only on durable admission', async () => {
+  const observation = 'The cup between them is more revealing than either answer.';
+  const requests: { task: Task; input: Record<string, unknown> }[] = [];
+  let postCount = 0;
+  let narrativeCount = 0;
+  let finishPost!: (text: string) => void;
+  let finishCancelled!: (text: string) => void;
+  const { local, repo, scope, session } = await story(async ({ task, messages }) => {
+    requests.push({ task, input: JSON.parse(messages[1].content) });
+    if (task === 'post') return ++postCount === 1 ? new Promise(resolve => { finishPost = resolve; }) : '{"reply":""}';
+    const call = ++narrativeCount;
+    if (call === 2) throw new Error('Synthetic network failure');
+    if (call === 3) return new Promise(resolve => { finishCancelled = resolve; });
+    return `A different retained passage ${call}.`;
+  });
+  await session.changeSource(source => ({ ...source, partnership: { ...source.partnership, participation: { conversation: 'quiet', ideas: 'selective' } } }));
+  await session.changeSource(source => ({ ...source, writing: [{ id: 'opening-talk', kind: 'partner', text: 'Keep the cup on the table.', at: Date.now(),
+    anchor: { version: null, ordinal: 0, preview: '' } }] }));
+  await session.sendNarrative();
+  await vi.waitFor(() => expect(finishPost).toBeDefined());
+  const first = session.snapshot.source!.turns[0];
+  const trace = () => session.diagnostics.list().find(trace => trace.task === 'post' && trace.chain === first.operation)!;
+  const revision = (await local.get<Envelope>(sourceKey(scope)))?.revision;
+  finishPost(JSON.stringify({ reply: observation, importance: null }));
+  await vi.waitFor(() => expect(session.postStatus(first)).toBe('admitted'));
+  expect(trace().post).toMatchObject({ gate: { threshold: 'critical' }, observation: 'available',
+    reply: { importance: 'interesting', provenance: 'defaulted/missing', route: 'unshown' } });
+  expect((await local.get<Envelope>(sourceKey(scope)))?.revision).toBe(revision);
+  expect(session.snapshot.source!.writing).toHaveLength(1);
+  session.retryPost(first);
+  expect(postCount).toBe(1);
+  expect(session.diagnostics.copy(first.operation!, false)).not.toContain(observation);
+  expect(session.diagnostics.copy(first.operation!, true)).toContain(observation);
+  await session.sendNarrative();
+  expect(session.snapshot.source!.turns).toHaveLength(1);
+  const cancelled = session.sendNarrative(true);
+  await vi.waitFor(() => expect(finishCancelled).toBeDefined());
+  session.cancel();
+  finishCancelled('Cancelled and never saved.');
+  await cancelled;
+  expect(trace().post?.observation).toBe('captured');
+  await session.sendNarrative(true);
+  expect(trace().post?.observation).toBe('consumed');
+  await vi.waitFor(() => expect(postCount).toBe(2));
+  await session.sendNarrative(false, session.snapshot.source!.turns[1]);
+  await vi.waitFor(() => expect(postCount).toBe(3));
+  expect(requests.filter(request => request.task === 'narrative').map(item => item.input.optionalCreativeObservation))
+    .toEqual([undefined, observation, observation, observation, undefined]);
+  expect(JSON.stringify(requests.filter(request => request.task !== 'narrative'))).not.toContain(observation);
+  expect(encodeTransfer({ source: await repo.source(scope) })).not.toContain(observation);
+  expect(JSON.stringify(await repo.drafts(scope))).not.toContain(observation);
+  await session.lock();
+  local.db.close();
+});
+
+test('an old Post cannot attach after narrative capture or publish against an obsolete mode', async () => {
+  const posts: ((text: string) => void)[] = [];
+  const inputs: Record<string, unknown>[] = [];
+  const { local, session } = await story(async ({ task, messages }) => {
+    if (task === 'post') return new Promise(resolve => posts.push(resolve));
+    inputs.push(JSON.parse(messages[1].content));
+    if (inputs.length === 2) throw new Error('A failed continuation.');
+    return 'A retained exchange.';
+  });
+  await session.changeSource(source => ({ ...source, partnership: { ...source.partnership, participation: { conversation: 'quiet', ideas: 'selective' } } }));
+  await session.sendNarrative();
+  await vi.waitFor(() => expect(posts).toHaveLength(1));
+  await session.sendNarrative();
+  posts[0]('{"reply":"A belated reaction.","importance":"worthwhile"}');
+  await vi.waitFor(() => expect(session.busy('post')).toBe(false));
+  expect(session.diagnostics.list().find(trace => trace.task === 'post')?.post).toMatchObject({ observation: 'expired',
+    reply: { route: 'discarded', reason: 'next narrative already captured' } });
+  await session.sendNarrative(true);
+  expect(inputs[2].optionalCreativeObservation).toBeUndefined();
+  await vi.waitFor(() => expect(posts).toHaveLength(2));
+  await session.changeSource(source => ({ ...source, partnership: { ...source.partnership, participation: { conversation: 'chatty', ideas: 'inventive' } } }));
+  posts[1]('{"reply":"A critical but obsolete response.","importance":"critical"}');
+  await vi.waitFor(() => expect(session.busy('post')).toBe(false));
+  expect(session.diagnostics.list().find(trace => trace.task === 'post')).toMatchObject({ outcome: 'cancelled or superseded', post: { gate: { threshold: 'interesting' } } });
+  expect(session.snapshot.source?.writing).toEqual([]);
+  await session.lock();
+  local.db.close();
+});
+
+test('scoped settings survive creation, fork and encrypted reopen while an unshown reply expires', async () => {
+  const requests: { task: Task; input: Record<string, unknown> }[] = [];
+  const { local, session, scope } = await story(async ({ task, messages }) => {
+    requests.push({ task, input: JSON.parse(messages[1].content) });
+    return task === 'post' ? '{"reply":"An unshown reply for its original story.","importance":"worthwhile"}' : 'A retained passage.';
+  });
+  const defaults = { conversation: 'quiet', ideas: 'selective' } as const;
+  expect(session.snapshot.source?.partnership.participation).toBeUndefined();
+  await session.settings({ ...session.snapshot.globals.settings, participation: defaults });
+  expect(session.snapshot.source?.partnership.participation).toBeUndefined();
+  await session.create('A second story', 'story');
+  expect(session.snapshot.source?.partnership.participation).toEqual(defaults);
+  const original = session.snapshot.source!.id;
+  await session.sendNarrative();
+  await vi.waitFor(() => expect(session.diagnostics.list().find(trace => trace.task === 'post')?.post?.observation).toBe('available'));
+  await session.copy('A fork', 'story');
+  expect(session.snapshot.source?.id).not.toBe(original);
+  expect(session.snapshot.source?.partnership.participation).toEqual(defaults);
+  expect(session.diagnostics.list().find(trace => trace.task === 'post')?.post?.observation).toBe('expired');
+  await session.open(session.snapshot.globals.entries.find(entry => entry.id === original));
+  await session.sendNarrative();
+  expect(requests.filter(request => request.task === 'narrative').at(-1)?.input.optionalCreativeObservation).toBeUndefined();
+  await session.lock();
+  const restored = await Repository.unlock(local, 'synthetic writing test');
+  expect((await restored.globals()).settings.participation).toEqual(defaults);
+  expect((await restored.source(scope)).partnership.participation).toBeUndefined();
+  expect((await restored.source(original)).partnership.participation).toEqual(defaults);
+  expect((await restored.source(original)).writing).toEqual([]);
+  restored.clear();
+  local.db.close();
+});
+
+test('direct conversation and ideas are ungated, and idea-only cards keep their independent authority', async () => {
+  const requests: { task: Task; system: string; data: Record<string, unknown> }[] = [];
+  let n = 0;
+  const { local, session } = await story(async ({ task, messages }) => {
+    requests.push({ task, system: messages[0].content, data: JSON.parse(messages[1].content) });
+    if (task === 'narrative') return 'Nila moved the empty cup.';
+    if (task === 'discuss') return '{"reply":"Here is my direct answer.","importance":"none"}';
+    if (task === 'brainstorm') return '{"reply":"Here is a possibility.","importance":"trivial","ideas":[{"text":"She takes the cup home.","type":"texture"}]}';
+    if (++n === 1) return '{"reply":"I would leave the cup there.","importance":"trivial","ideas":[{"text":"Touch the cup when nervous.","type":"texture","scope":"large","importance":"critical"}]}';
+    return '{"reply":"Even a quiet idea helps.","importance":"trivial","ideas":[{"text":"Rain on the cup.","type":"small"}]}';
+  });
+  await session.changeSource(source => ({ ...source, partnership: { ...source.partnership, participation: { conversation: 'quiet', ideas: 'selective' } } }));
+  session.draft('writing', 'I’d love your honest take on the pause. Could I get two options for the ending?');
+  await session.sendNarrative();
+  await vi.waitFor(() => expect(session.snapshot.source?.writing.at(-1)?.text).toBe('I would leave the cup there.'));
+  expect(requests.map(request => request.task)).toEqual(['narrative', 'post']);
+  expect(requests[1].system).toContain('the automatic conversation threshold is bypassed');
+  expect(requests[1].system).toContain('The author directly requested ideas');
+  const linked = session.snapshot.source!.writing[0].text;
+  expect(requests[0].data.currentDiscussion).toBe(linked);
+  expect(requests[1].data.currentAuthor).toBe(linked);
+  expect(session.diagnostics.list().find(trace => trace.task === 'post')?.post).toMatchObject({
+    gate: { solicitation: { conversation: true, ideas: true } }, reply: { route: 'visible' },
+  });
+  const first = session.snapshot.source!.writing.at(-1)!.proposals![0];
+  expect(first).toMatchObject({ ideaType: 'texture' });
+  expect(first).not.toHaveProperty('scope');
+  await session.decide(first, 'accepted', 'later');
+  expect(session.snapshot.source?.ideas[0]).toMatchObject({ state: 'later', ideaType: 'texture' });
+  session.draft('writing', 'Can you keep him outside this turn?');
+  await session.sendNarrative();
+  await vi.waitFor(() => expect(session.snapshot.source?.writing.at(-1)?.proposals?.[0].text).toBe('Rain on the cup.'));
+  expect(session.snapshot.source?.writing.at(-1)?.text).toBe('');
+  expect(session.diagnostics.list().find(trace => trace.task === 'post')?.post).toMatchObject({
+    gate: { threshold: 'critical', solicitation: { conversation: false, ideas: false } },
+    reply: { route: 'discarded' }, ideas: [{ provenance: 'invalid', scope: 'unclassified' }],
+  });
+  await session.discuss('writing', undefined, undefined, 'Tell me how you would handle the cup.');
+  expect(session.snapshot.source?.writing.at(-1)?.text).toBe('Here is my direct answer.');
+  await session.discuss('brainstorm', undefined, undefined, 'Develop the cup motif.');
+  expect(session.snapshot.source?.brainstorm.at(-1)?.text).toBe('Here is a possibility.');
+  const brainstormIdea = session.snapshot.source?.ideas.at(-1);
+  expect(brainstormIdea).toMatchObject({ text: 'She takes the cup home.', ideaType: 'texture', state: 'later' });
+  await session.discuss('writing', brainstormIdea?.id, undefined, 'Let’s talk about the saved cup idea.');
+  expect(requests.at(-1)?.data.selectedIdea).toMatchObject({ text: 'She takes the cup home.', state: 'later', eligibleNow: false });
+  expect(JSON.stringify(requests.at(-1)?.data)).not.toMatch(/Develop the cup motif|Here is a possibility/);
+  expect(requests.filter(request => request.task === 'discuss' || request.task === 'brainstorm').every(request => !request.system.includes('Automatic conversation:'))).toBe(true);
+  await session.lock();
+  local.db.close();
+});
+
+test('an idea-only Post can be edited in Later and discussed using its exact saved target', async () => {
+  const text = 'She keeps the cup as a reminder.';
+  const edited = 'She keeps the chipped cup in her desk.';
+  const inputs: { task: Task; data: Record<string, unknown> }[] = [];
+  let target = '';
+  let proposalId = '';
+  const { local, repo, scope, session } = await story(async ({ task, messages }) => {
+    inputs.push({ task, data: JSON.parse(messages[1].content) });
+    if (task === 'narrative') return 'The station clock ticked.';
+    if (task === 'post') return target ? emptyPost : JSON.stringify({ reply: '', ideas: [{ text, type: 'emotional-glimmer' }] });
+    return JSON.stringify({ reply: 'The chip might catch her attention.', ideas: [
+      { target: proposalId, text: 'Attempt a revision using a proposal ID.' }, { target, text: 'She touches the chip.' },
+    ] });
+  });
+  await session.changeSource(source => ({ ...source, partnership: { ...source.partnership, characters: [{ name: 'Lena', owner: 'author' }] } }));
+  await repo.update(draftKey(scope), [{ apply: () => ({ ...emptyDrafts(), pov: 'Lena' }) }]);
+  await session.open(session.snapshot.globals.entries[0]);
+  await session.sendNarrative();
+  await vi.waitFor(() => expect(session.snapshot.source?.writing.at(-1)).toMatchObject({ text: '', proposals: [{ text }] }));
+  const presented = session.snapshot.source!.writing.at(-1)!.proposals![0];
+  proposalId = presented.id;
+  await session.decide(presented, 'accepted', 'later');
+  const idea = session.snapshot.source!.ideas[0];
+  target = idea.id;
+  await session.updateIdea({ ...idea, text: edited });
+  await session.pov('');
+  await session.sendNarrative();
+  await vi.waitFor(() => expect(inputs.filter(call => call.task === 'post')).toHaveLength(2));
+  await session.discuss('writing', target, undefined, 'What should she notice about that cup?');
+  const evidence = { proposalId, text, disposition: 'accepted', currentIdea: { id: target, text: edited, state: 'later', eligibleNow: false } };
+  expect(inputs.filter(call => call.task === 'post').at(-1)?.data.recentPresentedIdeas).toMatchObject([evidence]);
+  expect(inputs.at(-1)?.data).toMatchObject({ recentPresentedIdeas: [evidence], selectedIdea: { id: target, text: edited },
+    currentAuthorViewpoint: expect.stringContaining('Narrator / No POV') });
+  expect(inputs.filter(call => call.task === 'narrative').map(call => call.data.authorViewpoint)).toEqual([
+    { selectedCharacter: 'Lena' }, expect.stringContaining('Narrator / No POV'),
+  ]);
+  expect(inputs.filter(call => call.task === 'narrative').at(-1)?.data).toMatchObject({ activeIdeas: [] });
+  expect(JSON.stringify(inputs.filter(call => call.task === 'narrative'))).not.toContain(edited);
+  expect(session.snapshot.source?.writing.at(-1)?.proposals).toMatchObject([{ target, text: 'She touches the chip.' }]);
+  expect(session.snapshot.source?.ideas[0]).toMatchObject({ id: target, text: edited, state: 'later' });
+  await session.lock();
+  local.db.close();
+});
+
+test('combined local failure leaves both drafts and dispatches zero requests', async () => {
+  const complete: Completion = vi.fn(async () => 'A reply.');
+  const { local, repo, session } = await story(complete);
+  const commit = local.commit.bind(local);
+  let blocked = true;
+  vi.spyOn(local, 'commit').mockImplementation((records, expected, guard, remove) => {
+    if (blocked && records.some(([key]) => key === sourceKey(session.snapshot.source!.id))) {
+      blocked = false;
+      return Promise.reject(new Error('Synthetic quota failure'));
+    }
+    return commit(records, expected, guard, remove);
+  });
+  session.draft('story', 'The rooftop door opened.');
+  session.draft('writing', 'Leave the visitor unnamed.');
+  await session.sendNarrative();
+  expect(complete).not.toHaveBeenCalled();
+  expect(session.snapshot.drafts).toMatchObject({ writing: 'Leave the visitor unnamed.', story: 'The rooftop door opened.' });
+  expect((await repo.source(session.snapshot.source!.id)).writing).toEqual([]);
+  await session.lock();
+  local.db.close();
+});
+
+test('cancelled narrative cannot publish when provider ignores abort, newest draft survives', async () => {
+  let first: ((reply: string) => void) | undefined;
+  let second: ((reply: string) => void) | undefined;
+  const pending: Completion = async ({ task, onText }) => {
+    if (task === 'post') return emptyPost;
+    onText?.('A partial line.');
+    return new Promise(resolve => { if (!first) first = resolve; else second = resolve; });
+  };
+  const { local, session } = await story(pending);
+  session.draft('story', 'The first line.');
+  const one = session.sendNarrative();
+  await vi.waitFor(() => expect(first).toBeDefined());
+  session.cancel();
+  session.draft('story', 'The second line.');
+  const two = session.sendNarrative();
+  await vi.waitFor(() => expect(second).toBeDefined());
+  session.draft('story', 'The third line is still a draft.');
+  first!('Cancelled text.');
+  await one;
+  expect(session.snapshot.stream?.text).toBe('A partial line.');
+  second!('The retained replacement.');
+  await two;
+  expect(session.snapshot.source?.turns.map(turn => turn.prose)).toEqual(['The retained replacement.']);
+  expect(session.snapshot.drafts.story).toBe('The third line is still a draft.');
+  await session.lock();
+  local.db.close();
+});
+
+test('memory release follows only a durable forward narrative and accepts no-op coverage', async () => {
+  const tasks: Task[] = [];
+  let allow = true;
+  const complete: Completion = async ({ task }) => {
+    tasks.push(task);
+    if (task === 'post') return emptyPost;
+    if (task === 'memory') return '{"notes":[]}';
+    if (task === 'narrative' && !allow) throw new Error('Synthetic transport failure');
+    return 'A ribbon of fog drifted down the hall.';
+  };
+  const { local, session } = await story(complete, true);
+  await session.sendNarrative();
+  const first = session.snapshot.source!.turns[0];
+  expect(session.snapshot.source?.released).toEqual([]);
+  allow = false;
+  await session.sendNarrative();
+  expect(session.snapshot.source?.turns).toHaveLength(1);
+  expect(session.snapshot.source?.released).toEqual([]);
+  expect(tasks).not.toContain('memory');
+  allow = true;
+  await session.sendNarrative(true);
+  expect(session.snapshot.source?.turns).toHaveLength(2);
+  expect(session.snapshot.source?.released).toEqual([first.version]);
+  await vi.waitFor(() => expect(session.snapshot.derived.batches).toEqual([{ sources: [first.version], notes: [] }]), { timeout: 3500 });
+  const second = session.snapshot.source!.turns[1];
+  await session.sendNarrative(false, second);
+  expect(session.snapshot.source?.turns[1].version).not.toBe(second.version);
+  expect(session.snapshot.source?.released).toEqual([first.version]);
+  await session.rollback(first.version);
+  expect(session.snapshot.drafts.alternate?.length).toBe(1);
+  expect(session.snapshot.source?.turns).toHaveLength(1);
+  expect(session.snapshot.derived.batches[0].sources).toEqual([first.version]);
+  await session.lock();
+  local.db.close();
+});
+
+test('foundation cancellation and missing memory allow the newest raw foundation to reach writing', async () => {
+  const prompts: string[] = [];
+  const pending: ((reply: string) => void)[] = [];
+  const complete: Completion = async ({ task, messages }) => {
+    if (task === 'post') return emptyPost;
+    if (task === 'foundation') return new Promise(resolve => pending.push(resolve));
+    prompts.push(messages[1].content);
+    return 'The lift arrived empty.';
+  };
+  const { local, session } = await story(complete, true);
+  session.foundation('First foundation');
+  await session.saveFoundation();
+  await vi.waitFor(() => expect(pending).toHaveLength(1), { timeout: 3500 });
+  session.foundation('An intermediate revision');
+  session.foundation('A lift in the coal tower.');
+  await session.saveFoundation();
+  await new Promise(resolve => setTimeout(resolve, 1250));
+  expect(pending).toHaveLength(1);
+  await vi.waitFor(() => expect(pending).toHaveLength(2), { timeout: 3500 });
+  pending[1]('{"characters":["Nila"]}');
+  await vi.waitFor(() => expect(session.snapshot.derived.fields?.characters).toEqual(['Nila']));
+  pending[0]('{"characters":["Old character"]}');
+  await session.sendNarrative();
+  expect(prompts[0]).toContain('A lift in the coal tower.');
+  expect(prompts[0]).not.toContain('First foundation');
+  expect(session.snapshot.derived.fields?.characters).toEqual(['Nila']);
+  await session.lock();
+  local.db.close();
+});
+
+test('corrupt derived bytes do not block source reopen or narration', async () => {
+  const complete: Completion = async ({ task }) => task === 'post' ? emptyPost : 'An empty platform waited.';
+  const { local, repo, scope, session } = await story(complete);
+  await session.sendNarrative();
+  const key = `2.2/${scope}`;
+  await repo.update(key, [{ apply: () => ({ batches: [{ sources: [], notes: ['Synthetic note'] }] }) }]);
+  const damaged = (await local.get<import('../src/crypto').Envelope>(key))!;
+  new Uint8Array(damaged.data)[0] ^= 1;
+  await local.commit([[key, damaged]], [[key, damaged.revision]]);
+  await session.lock();
+  const reader = await Repository.unlock(local, 'synthetic writing test');
+  const globals = await reader.globals();
+  const active = new Session(reader, globals, await reader.read<Activity>(activityKey), complete);
+  await active.open(globals.entries[0]);
+  await vi.waitFor(() => expect(active.snapshot.damaged).toBe(true));
+  expect(active.snapshot.derived.batches).toEqual([]);
+  await active.sendNarrative();
+  expect((await reader.source(scope)).turns).toHaveLength(2);
+  await active.lock();
+  local.db.close();
+});
+
+test('reading positions stay in the session without scheduling writes or UI renders', async () => {
+  const { local, repo, session } = await story(async () => 'Unused reply.');
+  await session.flush();
+  const update = vi.spyOn(repo, 'update');
+  const render = vi.fn();
+  const unsubscribe = session.subscribe(render);
+  for (let index = 1; index <= 30; index++) session.setReadingPosition('story', index * 12);
+  expect(session.readingPosition('story')).toBe(360);
+  expect(session.snapshot.saving).toBe(false);
+  expect(render).not.toHaveBeenCalled();
+  await session.flush();
+  expect(update).not.toHaveBeenCalled();
+  expect(render).not.toHaveBeenCalled();
+  unsubscribe();
+  await session.lock();
+  local.db.close();
+});
+
+test('idea timelines affect narrative requests while fixed viewpoint and tense stay explicit', async () => {
+  const packets: { system: string; ideas: string[]; fixed: string }[] = [];
+  const { local, repo, scope, session } = await story(async ({ task, messages }) => {
+    if (task === 'post') return emptyPost;
+    const input = JSON.parse(messages[1].content);
+    if (task === 'memory') {
+      const boundary = input.releasedExchanges.find((exchange: ReleasedSegment) => exchange.precedingProse?.includes('empty plaza'));
+      return JSON.stringify({ notes: [], sceneStarts: boundary ? [boundary.segmentId] : [] });
+    }
+    packets.push({ system: input.narrativeAgreement.tense, ideas: input.activeIdeas, fixed: input.narrativeAgreement.fixedAIViewpoint });
+    return 'The wind lowered across the roof.';
+  }, true);
+  await session.changeSource(source => ({ ...source, partnership: { ...source.partnership, voice: 'alternating-fixed', tense: 'past',
+    fixedViewpoint: 'Mara', characters: [{ name: 'Mara', owner: 'coauthor' }] } }));
+  await session.appendPassage('The bells rang across the empty plaza.');
+  for (const [duration, text] of [['few-turns', 'For three turns'], ['scene', 'In the current scene'], ['permanent', 'Always']] as const) {
+    await session.updateIdea({ id: id(), text, state: 'now', duration, updated: Date.now() });
+  }
+  await session.sendNarrative();
+  await session.sendNarrative();
+  const firstGenerated = session.snapshot.source!.turns[1];
+  await vi.waitFor(() => expect(session.snapshot.derived.batches.flatMap(batch => batch.sceneStarts ?? [])).toContain(firstGenerated.version), { timeout: 3500 });
+  const predecessor = session.snapshot.source!.turns[0];
+  expect((await repo.derived(scope)).value.batches).toContainEqual(expect.objectContaining({
+    sceneStarts: [firstGenerated.version], dependencies: expect.arrayContaining([predecessor.version]),
+  }));
+  await session.sendNarrative();
+  await session.sendNarrative();
+  expect(packets.map(packet => packet.ideas)).toEqual([
+    ['For three turns', 'In the current scene', 'Always'], ['For three turns', 'In the current scene', 'Always'], ['For three turns', 'Always'], ['Always'],
+  ]);
+  expect(packets[0].system).toContain('Narrate in past tense as the primary frame.');
+  expect(packets[0].fixed).toBe('Mara');
+  expect(session.snapshot.source?.ideas).toHaveLength(3);
+  await session.editTurn(predecessor.version, '', 'The square was filled with dancers.');
+  const { source, derived } = session.snapshot;
+  const sceneIdea = source!.ideas.find(idea => idea.duration === 'scene')!;
+  expect(sceneIdea).toMatchObject({ state: 'now', startsAfter: predecessor.id });
+  expect(compatibleBatches(source!, derived).flatMap(batch => batch.sceneStarts ?? [])).not.toContain(firstGenerated.version);
+  expect(ideaInScope(sceneIdea, source!, derived)).toBe(true);
+  await session.lock();
+  local.db.close();
+});
+
+test('buffers every queued device write until the stream ends', async () => {
+  let finish!: (text: string) => void;
+  const { local, repo, scope, session } = await story(async ({ task, onText }) => {
+    if (task === 'post') return emptyPost;
+    onText?.('A partial line.');
+    return new Promise(resolve => { finish = resolve; });
+  });
+  session.draft('story', 'Open the hatch.');
+  const writing = session.sendNarrative();
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  const commits = vi.spyOn(local, 'commit');
+  session.draft('story', 'Next draft during the stream.');
+  const edit = session.changeSource(source => ({ ...source, facts: [{ id: id(), text: 'The hatch is brass.' }] }));
+  const flush = session.flush();
+  await new Promise(resolve => setTimeout(resolve, 625));
+  expect(session.snapshot.stream?.text).toBe('A partial line.');
+  expect(commits).not.toHaveBeenCalled();
+  expect(session.snapshot.saving).toBe(false);
+  expect((await repo.drafts(scope)).story).toBe('Open the hatch.');
+  expect((await repo.drafts(scope)).partial).toBe('');
+  finish('The hatch opened.');
+  await Promise.all([writing, edit, flush]);
+  expect((await repo.drafts(scope)).story).toBe('Next draft during the stream.');
+  expect((await repo.source(scope)).turns[0].prose).toBe('The hatch opened.');
+  expect((await repo.source(scope)).facts[0].text).toBe('The hatch is brass.');
+  await session.lock();
+  local.db.close();
+});
+
+test('rebuild resumes from durable coverage and preserves corrections and the newest generated exchange', async () => {
+  const exchanges: string[] = [];
+  let finishInterrupted: ((reply: string) => void) | undefined;
+  const complete: Completion = async ({ task, messages }) => {
+    if (task === 'post') return emptyPost;
+    if (task === 'memory') {
+      exchanges.push(...JSON.parse(messages[1].content).releasedExchanges.map((turn: { prose: string }) => turn.prose));
+      return '{"notes":["The bridge crosses a canal."]}';
+    }
+    if (task === 'foundation' && !finishInterrupted) return new Promise(resolve => { finishInterrupted = resolve; });
+    if (task === 'foundation') return '{"characters":["Mara"]}';
+    return 'The watchman shut the lantern.';
+  };
+  const { local, repo, session, scope } = await story(complete, true);
+  await session.sendNarrative();
+  const generated = session.snapshot.source!.turns[0];
+  await session.editTurn(generated.version, '', 'The watchman lowered the lantern.');
+  const pasted = 'Mara stopped on the bridge across the canal. '.repeat(170) + 'The water covered both stairs.';
+  await session.appendPassage(pasted);
+  await session.changeSource(source => ({ ...source, foundation: 'Mara guards the bridge.', facts: [{ id: id(), text: 'The canal is tidal.' }] }));
+  expect(session.snapshot.source?.released).toEqual([]);
+  const oldVersion = session.snapshot.source!.turns[1].version;
+  await repo.update(derivedKey(scope), [{ apply: () => ({ batches: [{ sources: [oldVersion], notes: ['Old extraction'] }] }) }]);
+  const update = repo.update.bind(repo);
+  let rejectReset = true;
+  vi.spyOn(repo, 'update').mockImplementation((key, operations) => {
+    if (key === derivedKey(scope) && rejectReset) {
+      rejectReset = false;
+      return Promise.reject(new Error('Synthetic reset failure'));
+    }
+    return update(key, operations);
+  });
+  await session.rebuild();
+  const rebuildId = (await repo.read<Activity>(activityKey)).memoryRebuilds?.[scope];
+  expect(rebuildId).toBeTruthy();
+  await vi.waitFor(() => expect(session.rebuildCanResume).toBe(true), { timeout: 5000 });
+  expect(exchanges).toEqual([]);
+  session.resumeRebuild();
+  await vi.waitFor(() => expect(finishInterrupted).toBeDefined(), { timeout: 6000 });
+  expect(session.rebuilding).toBe(true);
+  expect((await repo.derived(scope)).value).toMatchObject({ rebuildId, batches: [{ notes: ['The bridge crosses a canal.'] }] });
+  await session.rename('A rebuilt garden');
+  await session.lock();
+  finishInterrupted!('{"characters":["Superseded result"]}');
+
+  const reader = await Repository.unlock(local, 'synthetic writing test');
+  const globals = await reader.globals();
+  const activity = await reader.read<Activity>(activityKey);
+  expect(activity.memoryRebuilds?.[scope]).toBe(rebuildId);
+  const reopened = new Session(reader, globals, activity, complete);
+  await reopened.open(globals.entries[0]);
+  expect(reopened.rebuilding).toBe(true);
+  await vi.waitFor(() => expect(reopened.rebuilding).toBe(false), { timeout: 6000 });
+  expect(reopened.snapshot.derived).toMatchObject({
+    batches: [{ notes: ['The bridge crosses a canal.'] }], fields: { characters: ['Mara'] },
+  });
+  expect((await reader.read<Activity>(activityKey)).memoryRebuilds?.[scope]).toBeUndefined();
+  expect(exchanges).toEqual([pasted]);
+  expect(reopened.snapshot.source?.facts[0].text).toBe('The canal is tidal.');
+  await reopened.lock();
+  local.db.close();
+});
+
+test('Coauthor repairs formatting and can get one fresh reply in the same diagnostic batch', async () => {
+  const responses = [
+    '{"reply":"Check the gate." "ideas":[]}',
+    '{"reply":"Invented instruction.","ideas":[]}',
+    '```json\n{"text":"It\'s the \'old\' gate."}```',
+    "<|tool_call|>```json5\n{result:{reply:'Two lines.\nKeep both.',ideas:[],},}\n```<|eot_id|>",
+    '{"reply":"Use the old route." "ideas":[]}',
+    '{"reply":"Use the old route.","ideas":[]}',
+  ];
+  const complete = vi.fn<Completion>(async () => responses.shift()!);
+  const { local, session } = await story(complete);
+  session.draft('writing', 'What should we investigate?');
+  await session.discuss('writing');
+  const trace = session.diagnostics.list().slice().reverse();
+  expect(new Set(trace.map(attempt => attempt.chain)).size).toBe(1);
+  expect(trace.map(attempt => [attempt.attempt, attempt.outcome])).toEqual([
+    [undefined, 'reply rejected'], ['format repair', 'reply rejected'], ['second chance', 'admitted'],
+  ]);
+  expect(trace[1].detail).toContain('changed the original content');
+  const feedback = expectCorrection(complete.mock.calls[0][0].messages, complete.mock.calls[2][0].messages, ['response', 'response']);
+  expect(feedback).toMatchObject([
+    { phase: 'initial response', problem: expect.stringContaining('could not be parsed') },
+    { phase: 'format repair', problem: expect.stringContaining('changed the original content') },
+  ]);
+  expect(complete.mock.calls[2][0].messages[1].content).not.toMatch(/Check the gate|Invented instruction/);
+  expect(session.snapshot.source?.writing.map(message => message.text)).toEqual(['What should we investigate?', "It's the 'old' gate."]);
+  session.draft('writing', 'Any other observations?');
+  await session.discuss('writing');
+  expect(complete).toHaveBeenCalledTimes(4);
+  expect(session.snapshot.source?.writing.at(-1)?.text).toBe('Two lines.\nKeep both.');
+  session.draft('writing', 'Which route?');
+  await session.discuss('writing');
+  expect(complete).toHaveBeenCalledTimes(6);
+  expect(session.snapshot.source?.writing.at(-1)?.text).toBe('Use the old route.');
+  expect(session.diagnostics.list()[0]).toMatchObject({ attempt: 'format repair', outcome: 'admitted' });
+  await session.lock();
+  local.db.close();
+});
+
+test.each(['venice', 'openrouter', 'huggingface'] as const)('%s sends a corrective Coauthor packet with all envelope errors', async provider => {
+  const secret = 'synthetic-configured-provider-key';
+  let attempts = 0;
+  const fetcher = vi.fn<typeof fetch>(async () => {
+    const content = ++attempts === 1
+      ? `<think>Internal reasoning fixture</think>${JSON.stringify({ reply: ' ', ideas: secret, changes: [{}, {}, {}] })}`
+      : JSON.stringify({ reply: 'Leave the gate closed for now.', ideas: [null], changes: [{ kind: 'fact', text: 'The gate has a latch.' }] });
+    return Response.json({ choices: [{ message: { content }, finish_reason: 'stop' }] });
+  });
+  const { local, session } = await story(createCompletion(fetcher));
+  await session.settings({ ...session.snapshot.globals.settings, model: { provider, id: 'synthetic-model' }, keys: { [provider]: secret } });
+  session.draft('writing', `What about the gate? ${secret}`);
+  await session.discuss('writing');
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  const [original, retry] = fetcher.mock.calls.map(([, options]) => JSON.parse(options!.body as string) as ReturnType<typeof wire>);
+  expect(retry).toEqual({ ...original, messages: retry.messages });
+  expect(retry).toMatchObject({ model: 'synthetic-model', stream: false, max_tokens: 8192 });
+  expectCorrection(original.messages, retry.messages, ['reply', 'ideas', 'changes']);
+  expect(JSON.stringify(retry)).not.toMatch(/synthetic-configured-provider-key|Internal reasoning fixture/);
+  const [admitted, rejected] = session.diagnostics.list();
+  expect(admitted).toMatchObject({ attempt: 'second chance', outcome: 'admitted', chain: rejected.chain,
+    request: { ...retry, messages: [retry.messages[0], { role: 'user', content: JSON.parse(retry.messages[1].content) }] } });
+  expect(rejected).toMatchObject({ outcome: 'reply rejected' });
+  expect(rejected.detail?.split('\n').map(line => line.split(':')[0])).toEqual(['reply', 'ideas', 'changes']);
+  expect(session.diagnostics.copy(rejected.chain, true)).not.toMatch(/synthetic-configured-provider-key|Internal reasoning fixture/);
+  expect(session.snapshot.source?.writing.at(-1)).toMatchObject({ text: 'Leave the gate closed for now.', proposals: [{ kind: 'fact', text: 'The gate has a latch.' }] });
+  expect(session.snapshot.source?.facts).toEqual([]);
+  await session.lock();
+  local.db.close();
+});
+
+test.each(['incomplete', 'transport failure', 'cancelled'] as const)('keeps response recovery bounded after %s', async failure => {
+  let finish!: () => void;
+  const fetcher = vi.fn<typeof fetch>(async () => {
+    if (failure === 'transport failure') return new Response(null, { status: 503 });
+    if (fetcher.mock.calls.length === 2) return Response.json({ choices: [{ message: { content: '{"reply":"Use the gate."}' }, finish_reason: 'stop' }] });
+    if (failure === 'cancelled') await new Promise<void>(resolve => { finish = resolve; });
+    return Response.json({ choices: [{ message: { content: '{"reply":"Use the gate."' }, finish_reason: 'length' }] });
+  });
+  const { local, session } = await story(createCompletion(fetcher), true);
+  session.draft('writing', 'Which route?');
+  const discussion = session.discuss('writing');
+  if (failure === 'cancelled') {
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    session.cancel('discuss');
+    finish();
+  }
+  await discussion;
+  expect(fetcher).toHaveBeenCalledTimes(failure === 'incomplete' ? 2 : 1);
+  if (failure === 'incomplete') {
+    const [original, retry] = fetcher.mock.calls.map(([, options]) => JSON.parse(options!.body as string) as ReturnType<typeof wire>);
+    const feedback = expectCorrection(original.messages, retry.messages, ['response']);
+    expect(feedback[0].problem).toBe('Provider response was incomplete.');
+    expect(session.snapshot.source?.writing.map(message => message.text)).toEqual(['Which route?', 'Use the gate.']);
+  } else {
+    expect(session.diagnostics.list()[0].outcome).toBe(failure === 'cancelled' ? 'cancelled or superseded' : 'transport failure');
+    expect(session.snapshot.source?.writing.map(message => message.text)).toEqual(['Which route?']);
+  }
+  await session.lock();
+  local.db.close();
+});
+
+test('Foundation and Summary report the failing fields then save only the corrected candidate', async () => {
+  const foundation = vi.fn(async () => foundation.mock.calls.length === 1
+    ? JSON.stringify({ characters: ['', 'Mara', { name: 'Orla' }, 'x'.repeat(101)] }) : '{"characters":["Mara","Orla"]}');
+  const summary = vi.fn(async () => summary.mock.calls.length === 1 ? '{"text":false}' : '{"text":"Consider the ferry at dawn."}');
+  const complete = vi.fn<Completion>(async ({ task }) => task === 'foundation' ? foundation() : summary());
+  const { local, session } = await story(complete, true);
+  session.foundation('Mara and Orla share a boat.');
+  await session.saveFoundation();
+  await vi.waitFor(() => expect(session.diagnostics.list()[0]?.outcome).toBe('admitted'), { timeout: 4600 });
+  expect(session.snapshot.derived.fields?.characters).toEqual(['Mara', 'Orla']);
+  expect(complete.mock.calls.map(([call]) => call.task)).toEqual(['foundation', 'foundation']);
+  expectCorrection(complete.mock.calls[0][0].messages, complete.mock.calls[1][0].messages, ['characters[0]', 'characters[2]', 'characters[3]']);
+  await session.summarize();
+  expect(complete.mock.calls.map(([call]) => call.task)).toEqual(['foundation', 'foundation', 'summary', 'summary']);
+  expectCorrection(complete.mock.calls[2][0].messages, complete.mock.calls[3][0].messages, ['text']);
+  expect(session.snapshot.derived.summary?.text).toBe('Consider the ferry at dawn.');
+  expect(session.snapshot.source?.brainstorm).toEqual([]);
+  await session.lock();
+  local.db.close();
+}, 7000);
+
+test('a completed idea needs author acceptance even in Brainstorm and stays out of the next prompt', async () => {
+  const idea = { id: id(), text: 'Bring Mara to the ferry.', state: 'now' as const, updated: Date.now() };
+  const { local, session } = await story(async ({ task, messages }) => {
+    if (task === 'narrative') {
+      expect(JSON.parse(messages[1].content).activeIdeas).toEqual([]);
+      return 'The ferry left the harbor.';
+    }
+    if (task === 'post') return emptyPost;
+    return JSON.stringify({ text: 'Mara reached the ferry.', ideas: [{ target: idea.id, state: 'done' }] });
+  });
+  await session.updateIdea(idea);
+  await session.discuss('brainstorm', undefined, undefined, 'Mara is aboard. What next?');
+  const proposal = session.snapshot.source!.brainstorm.at(-1)!.proposals![0];
+  expect(proposal).toMatchObject({ state: 'done', target: idea.id, text: idea.text });
+  expect(session.snapshot.source!.ideas[0].state).toBe('now');
+  await session.decide(proposal, 'accepted');
+  expect(session.snapshot.source!.ideas[0].state).toBe('done');
+  await session.sendNarrative();
+  expect(session.snapshot.source!.turns).toHaveLength(1);
+  await session.lock();
+  local.db.close();
+});
+
+test('new Coauthor ideas default to a few turns and updates preserve the author’s timeline', async () => {
+  const lasting = { id: id(), text: 'Keep Nila a surveyor.', state: 'later' as const, duration: 'permanent' as const, updated: Date.now() };
+  const { local, session } = await story(async ({ task, messages }) => {
+    const system = messages[0].content;
+    for (const kind of ['foundation', 'fact', 'next']) expect(system).toContain(`"kind":"${kind}"`);
+    expect(system).not.toContain('"kind":"opening"');
+    if (task === 'discuss') return JSON.stringify({ reply: 'We can make the delay count.', ideas: [{ text: 'Miss the next ferry.' }],
+      changes: [{ kind: 'next', text: 'Hold on the dock for the next reply.' }, { kind: 'opening', text: 'A new opening.' }] });
+    return JSON.stringify({ reply: 'There’s an alternative route.', ideas: [
+      { text: 'Check the south pier.', target: null }, { text: 'Keep Nila a working surveyor.', target: lasting.id },
+    ] });
+  });
+  await session.updateIdea(lasting);
+  await session.discuss('writing', undefined, undefined, 'How should we pace the crossing?');
+  const proposals = session.snapshot.source!.writing.at(-1)!.proposals!;
+  expect(proposals.map(proposal => proposal.kind)).toEqual(['idea', 'next']);
+  await session.decide(proposals[0], 'accepted', 'now');
+  await session.discuss('brainstorm', undefined, undefined, 'Could she take a different route?');
+  expect(session.snapshot.source?.ideas).toMatchObject([
+    { id: lasting.id, text: 'Keep Nila a working surveyor.', duration: 'permanent' },
+    { text: 'Miss the next ferry.', state: 'now', duration: 'few-turns' },
+    { text: 'Check the south pier.', state: 'later', duration: 'few-turns' },
+  ]);
+  await session.lock();
+  local.db.close();
+});
+
+test('a failed deferred author save blocks summary, narrative, export and fork until it is retried', async () => {
+  const complete: Completion = vi.fn(async () => 'No completion needed.');
+  const { local, repo, session, scope } = await story(complete);
+  const commit = local.commit.bind(local);
+  let fail = true;
+  vi.spyOn(local, 'commit').mockImplementation((...args) => {
+    if (fail && args[0].some(([key]) => key === sourceKey(scope))) {
+      fail = false;
+      return Promise.reject(new Error('Synthetic local write failed'));
+    }
+    return commit(...args);
+  });
+  const edit = session.changeSource(source => ({ ...source, facts: [{ id: id(), text: 'The canal is tidal.' }] }), false);
+  await session.summarize();
+  expect(await edit).toBe(false);
+  expect((await repo.source(scope)).facts).toEqual([]);
+  await session.sendNarrative();
+  await expect(session.exportStories()).rejects.toThrow('unsaved edit');
+  expect(await session.copy('Fork', 'story')).toBe(false);
+  expect(complete).not.toHaveBeenCalled();
+  await session.retryEdit();
+  expect((await session.exportStories())[0].source.facts[0].text).toBe('The canal is tidal.');
+  expect(await session.copy('Fork', 'story')).toBe(true);
+  expect(session.snapshot.source?.facts[0].text).toBe('The canal is tidal.');
+  await session.lock();
+  local.db.close();
+});
+
+test('full extraction batches update, retire and retain old facts with source and scene dependencies', async () => {
+  const requests: { memory: { id: string; text: string }[]; releasedExchanges: ReleasedSegment[] }[] = [];
+  const complete: Completion = async ({ task, messages }) => {
+    if (task === 'post') return emptyPost;
+    if (task === 'summary') return '{"text":"Retain the old lock as a possible clue."}';
+    if (task !== 'memory') return 'The newest reply must stay protected.';
+    const packet = JSON.parse(messages[1].content) as typeof requests[number];
+    requests.push(packet);
+    const prose = packet.releasedExchanges.map(exchange => exchange.prose).join('');
+    if (prose.includes('Opening facts.')) return JSON.stringify({ notes: [
+      { text: 'Mara has a brass key.', lasting: true }, { text: 'The gate has a padlock.' }, { text: 'Mara stands watch.', lasting: true },
+      ...Array.from({ length: 9 }, (_, i) => ({ text: `Opening detail ${i + 1}.` })),
+    ] });
+    if (prose.includes('Middle facts')) return JSON.stringify({ notes: Array.from({ length: 16 }, (_, i) => ({ text: `Middle detail ${i}.` })) });
+    const ferry = packet.releasedExchanges.find(exchange => exchange.prose.includes('The ferry arrives'));
+    if (prose.includes('End of the long passage.')) return JSON.stringify({
+      updates: [{ target: packet.memory.find(note => note.text === 'Mara has a brass key.')?.id, text: 'Orla now has the brass key.' },
+        { target: packet.memory.find(note => note.text === 'Mara stands watch.')?.id, text: 'Mara stood watch until dawn.', lasting: false }],
+      retire: [packet.memory.find(note => note.text === 'The gate has a padlock.')?.id],
+      sceneStarts: ferry ? [ferry.segmentId] : [],
+    });
+    if (ferry) return JSON.stringify({ sceneStarts: [ferry.segmentId] });
+    return '{"notes":[]}';
+  };
+  const { local, session, repo } = await story(complete, true);
+  const started = performance.now();
+  const before = { ...repo.statistics };
+  const long = 'Mara waited. '.repeat(1500) + ' End of the long passage.';
+  await session.appendPassage('Opening facts.' + ' An opening observation.'.repeat(100));
+  await session.appendPassage('Middle facts.' + ' Mara settles in.'.repeat(1045));
+  await session.appendPassage(long);
+  await session.appendPassage('The ferry arrives at the separate landing.');
+  await session.sendNarrative();
+  await vi.waitFor(() => expect(session.snapshot.derived.batches.some(batch => batch.sceneStarts?.length)).toBe(true), { timeout: 9500 });
+  const { source, derived } = session.snapshot as typeof session.snapshot & { source: Source };
+  expect(memoryParts(source.turns[2])).toHaveLength(2);
+  expect(coveredMemory(source, derived).size).toBe(5);
+  const first = requests.flatMap(packet => packet.releasedExchanges).filter(exchange => long.includes(exchange.prose) && exchange.prose !== '');
+  expect(first.map(exchange => exchange.prose).join('')).toBe(long);
+  expect(requests.every(packet => packet.releasedExchanges.every(exchange => !exchange.prose.includes('newest reply')))).toBe(true);
+  const notes = automaticNotes(source, derived);
+  expect(notes.map(note => note.text)).toContain('Orla now has the brass key.');
+  expect(notes.find(note => note.text === 'Orla now has the brass key.')?.lasting).toBe(true);
+  expect(notes.find(note => note.text === 'Mara stood watch until dawn.')?.lasting).toBe(false);
+  expect(notes.map(note => note.text)).not.toContain('The gate has a padlock.');
+  expect(notes).toHaveLength(27);
+  await session.summarize();
+  expect(session.snapshot.derived.summary?.text).toContain('possible clue');
+  const revision = session.snapshot.derived.summary!.revision;
+  await session.acceptSummary();
+  const accepted = session.snapshot.source!.brainstorm.at(-1);
+  await session.editTurn(source.turns[2].version, '', 'Mara held the spare key.');
+  const edited = session.snapshot.source!;
+  expect(currentSummaryRevision(edited, session.snapshot.derived)).not.toBe(revision);
+  expect(edited.brainstorm.at(-1)).toEqual(accepted);
+  expect(automaticNotes(edited, session.snapshot.derived).map(note => note.text)).toEqual(expect.arrayContaining(['Mara has a brass key.', 'The gate has a padlock.', 'Middle detail 3.']));
+  console.info('Memory long-passage journey', { attempts: requests.length, coverage: coveredMemory(source, derived).size,
+    automaticFacts: notes.length, bytes: repo.statistics.bytes - before.bytes, commits: repo.statistics.commits - before.commits,
+    elapsedMs: Math.round(performance.now() - started) });
+  await session.lock();
+  local.db.close();
+});
+
+test.each([
+  ['numeric zero', [0], true, false],
+  ['numeric one', [1], true, false],
+  ['unknown and wrong-case IDs', ['Scene1', 'Segment999', 'segment1'], true, false],
+  ['non-array field', 'Segment1', true, false],
+  ['oversized field', ['Segment1', 'Segment1', 0, null], true, false],
+  ['missing preceding prose', ['Segment1'], false, false],
+  ['omitted field', undefined, true, false],
+  ['empty field', [], true, false],
+  ['valid mixed with invalid references', ['Segment1', 0, {}], true, true],
+] as const)('Memory admits valid notes with %s in sceneStarts', async (_label, markers, withPredecessor, boundary) => {
+  const preceding = fixtureTurn('gallery-version', 'Mara lingered in the gallery.');
+  const released = fixtureTurn('guest-version', 'She watched the last guest leave.');
+  const newest = fixtureTurn('newest-version', 'She stayed until the lights dimmed.');
+  const note = 'Mara watched the last guest leave.';
+  const complete = vi.fn<Completion>(async () => JSON.stringify({ notes: [{ text: note }], sceneStarts: markers }));
+  const { local, session, repo, scope } = await story(complete, true);
+  await session.changeSource(source => ({ ...source, turns: [...(withPredecessor ? [preceding] : []), released, newest], released: [released.version] }));
+  await vi.waitFor(() => expect(session.diagnostics.list()[0]?.outcome).toBe('admitted'), { timeout: 3000 });
+  expect(complete).toHaveBeenCalledTimes(1);
+  const [request] = complete.mock.calls[0];
+  expect(request.task).toBe('memory');
+  const segments = JSON.parse(request.messages[1].content).releasedExchanges;
+  expect(segments).toEqual([{ segmentId: 'Segment1', part: 0, count: 1, mode: 'write', input: '', prose: released.prose,
+    ...(withPredecessor && { precedingProse: preceding.prose }) }]);
+  const { value: saved } = await repo.derived(scope);
+  expect(saved.batches).toHaveLength(1);
+  expect(saved.batches[0].sceneStarts).toEqual(boundary ? [released.version] : undefined);
+  expect(saved.batches[0].dependencies).toEqual(withPredecessor ? [preceding.version] : undefined);
+  expect(coveredMemory(session.snapshot.source!, saved)).toEqual(new Set([`${released.version}/0`]));
+  expect(automaticNotes(session.snapshot.source!, saved).map(item => item.text)).toEqual([note]);
+  expect(session.snapshot.error).toBe('');
+  await session.lock();
+  local.db.close();
+});
+
+test.each(['corrected', 'still invalid', 'format repair rejected'] as const)('Memory saves only an admitted batch when the next candidate is %s', async outcome => {
+  const priorAnchor = fixtureTurn('afternoon-version', 'Mara stood in the gallery that afternoon.');
+  const preceding = fixtureTurn('earlier-version', 'Mara watched the gate at dusk.');
+  const split = fixtureTurn('split-version', 'Mara waited by the water. '.repeat(700) + 'The distant lamps flickered.');
+  const released = fixtureTurn('dawn-version', 'At dawn, Orla took the key at the ferry landing.');
+  const newest = fixtureTurn('protected-version', 'The ferry entered the mist.');
+  const idea = { id: 'take-ferry', text: 'Cross the channel by ferry.', state: 'now' as const, updated: 1 };
+  const keyId = `${preceding.version}/0`;
+  const invalid = JSON.stringify({ notes: [{ text: 'Do not admit this first candidate.' }, { text: ' ' }],
+    updates: [{ text: 4, target: 'unknown' }, { text: '', target: keyId }], retire: [keyId], fulfilled: ['unknown-idea'], sceneStarts: [0] });
+  const corrected = JSON.stringify({ notes: [{ text: 'The ferry reached the landing at dawn.' }],
+    updates: [{ target: keyId, text: 'Orla has the key.' }], retire: [`${preceding.version}/1`],
+    fulfilled: [idea.id, idea.id], sceneStarts: ['Segment3', 'Segment2', 'Segment2'] });
+  const responses = outcome === 'format repair rejected'
+    ? ['{"notes":[{"text":"Keep these words."}] "updates":[]}', '{"notes":[{"text":"Changed words."}],"updates":[]}']
+    : [invalid, outcome === 'corrected' ? corrected : '{"notes":{},"updates":false,"retire":{},"fulfilled":true}'];
+  const complete = vi.fn<Completion>(async () => responses.shift()!);
+  const { local, repo, session, scope } = await story(complete, true);
+  await session.changeSource(source => ({ ...source, turns: [priorAnchor, preceding, released, split, newest],
+    released: [preceding.version, split.version, released.version], ideas: [idea] }));
+  const prior = { sources: [preceding.version], notes: ['Mara has the key.', 'The previous ferry has not arrived.'],
+    dependencies: [priorAnchor.version], sceneStarts: [preceding.version] };
+  await repo.update(derivedKey(scope), [{ apply: () => ({ batches: [prior] }) }]);
+  await session.open(session.snapshot.globals.entries.find(entry => entry.id === scope));
+  await vi.waitFor(() => {
+    expect(session.busy('memory')).toBe(false);
+    expect(session.diagnostics.list()[0]?.outcome).toBe(outcome === 'corrected' ? 'admitted' : 'reply rejected');
+  }, { timeout: 3500 });
+  expect(complete).toHaveBeenCalledTimes(2);
+  const [initial, retry] = complete.mock.calls.map(([call]) => call.messages);
+  const segments: ReleasedSegment[] = JSON.parse(initial[1].content).releasedExchanges;
+  expect(segments.map(({ segmentId, part, count, precedingProse }) => [segmentId, part, count, Boolean(precedingProse)])).toEqual([
+    ['Segment1', 0, 1, true], ['Segment2', 0, 2, true], ['Segment3', 1, 2, false],
+  ]);
+  const [latest, original] = session.diagnostics.list();
+  expect(latest.chain).toBe(original.chain);
+  expect(original.outcome).toBe('reply rejected');
+  if (outcome === 'format repair rejected') {
+    expect(latest).toMatchObject({ attempt: 'format repair', detail: expect.stringContaining('changed the original content') });
+    expect(JSON.parse(retry[1].content)).toHaveProperty('malformed');
+  } else {
+    const fields = ['notes[1].text', 'updates[0].text', 'updates[0].target', 'updates[1].text', 'retire[0]', 'fulfilled[0]'];
+    const feedback = expectCorrection(initial, retry, fields);
+    expect(original.detail?.split('\n').map(line => line.split(':')[0])).toEqual(fields);
+    expect(feedback[4].problem).toContain('Duplicate');
+    expect(latest.attempt).toBe('second chance');
+    expect(retry[1].content).not.toContain('Do not admit this first candidate.');
+  }
+  const { value: saved } = await repo.derived(scope);
+  const source = session.snapshot.source!;
+  if (outcome === 'corrected') {
+    expect(saved.batches).toHaveLength(2);
+    expect(saved.batches[1]).toMatchObject({ sceneStarts: [split.version], dependencies: [preceding.version, released.version, priorAnchor.version],
+      fulfilled: [{ id: idea.id, text: idea.text }] });
+    expect(automaticNotes(source, saved).map(note => note.text)).toEqual(['Orla has the key.', 'The ferry reached the landing at dawn.']);
+    expect(coveredMemory(source, saved)).toEqual(new Set([`${preceding.version}/0`, `${split.version}/0`, `${split.version}/1`, `${released.version}/0`]));
+    expect(source.ideas).toEqual([idea]);
+    await session.rollback(released.version);
+    expect(compatibleBatches(session.snapshot.source!, session.snapshot.derived)).toEqual([prior]);
+  } else {
+    expect(saved.batches).toEqual([prior]);
+    expect(coveredMemory(source, saved)).toEqual(new Set([`${preceding.version}/0`]));
+    if (outcome === 'still invalid') expect(latest.detail?.split('\n').map(line => line.split(':')[0])).toEqual(['notes', 'updates', 'retire', 'fulfilled']);
+  }
+  await session.lock();
+  local.db.close();
+});
+
+test('Memory superseded by an edit cannot retry or admit against the old predecessor', async () => {
+  let finish!: (response: string) => void;
+  const complete = vi.fn<Completion>(async () => new Promise(resolve => { finish = resolve; }));
+  const preceding = fixtureTurn('preceding-version', 'Mara waited at the gallery.');
+  const released = fixtureTurn('released-version', 'At dawn, she walked to the landing.');
+  const { local, repo, session, scope } = await story(complete, true);
+  await session.changeSource(source => ({ ...source, turns: [preceding, released, fixtureTurn('newest-version', 'The ferry was in sight.')],
+    released: [released.version] }));
+  await vi.waitFor(() => expect(finish).toBeDefined(), { timeout: 3000 });
+  await session.editTurn(preceding.version, '', 'Mara waited at the landing all night.');
+  finish('{"notes":[{"text":""}],"sceneStarts":["Segment1"]}');
+  await vi.waitFor(() => expect(session.busy('memory')).toBe(false));
+  expect(complete).toHaveBeenCalledTimes(1);
+  expect(session.diagnostics.list()[0].outcome).toBe('cancelled or superseded');
+  expect((await repo.derived(scope)).value.batches).toEqual([]);
+  await session.lock();
+  local.db.close();
+});
+
+test('a floating summary is stale after an older supplied passage changes, and an acceptance survives later edits', async () => {
+  const { local, session } = await story(async ({ task, messages }) => {
+    expect(task).toBe('summary');
+    const context = JSON.parse(messages[1].content);
+    expect(context.recent).toHaveLength(2);
+    return '{"text":"The caretaker could leave the entrance open."}';
+  });
+  await session.appendPassage('The earlier passage had an open entrance.');
+  await session.appendPassage('The later passage left the caretaker upstairs.');
+  const before = session.snapshot.source!.turns[0].version;
+  await session.summarize();
+  const pending = session.snapshot.derived.summary!;
+  expect(currentSummaryRevision(session.snapshot.source!, session.snapshot.derived)).toBe(pending.revision);
+  await session.editTurn(before, '', 'The earlier passage now has a closed entrance.');
+  expect(session.snapshot.source!.turns.at(-1)?.prose).toBe('The later passage left the caretaker upstairs.');
+  expect(currentSummaryRevision(session.snapshot.source!, session.snapshot.derived)).not.toBe(pending.revision);
+  await session.acceptSummary();
+  expect(session.snapshot.source!.brainstorm).toHaveLength(0);
+  await session.summarize();
+  await session.acceptSummary();
+  const accepted = session.snapshot.source!.brainstorm[0];
+  await session.editTurn(session.snapshot.source!.turns[0].version, '', 'The original entrance was sealed.');
+  expect(session.snapshot.source!.writing[0]).toEqual(accepted);
+  expect(session.snapshot.source!.brainstorm[0]).toEqual(accepted);
+  await session.lock();
+  local.db.close();
+});
+
+test('settings edited from an older view preserve independent values and flag same-field changes', async () => {
+  const { local, session } = await story(async () => '');
+  const baseline = session.snapshot.globals.settings;
+  expect(await session.settings({ ...baseline, theme: 'light' }, baseline)).toBe(true);
+  expect(await session.settings({ ...baseline, idleMinutes: 5 }, baseline)).toBe(true);
+  expect(session.snapshot.globals.settings).toMatchObject({ theme: 'light', idleMinutes: 5 });
+  expect(await session.settings({ ...baseline, theme: 'dark' }, baseline)).toBe(false);
+  expect(session.snapshot.globals.settings.theme).toBe('light');
+  await session.lock();
+  local.db.close();
+});
+
+test('a changed background fences a late analysis and accepted supplements use guarded author receipts', async () => {
+  const { backgroundBasis, newBackgroundPart } = await import('../src/background');
+  const { local, repo, session, scope } = await story(async ({ task, messages }) => {
+    if (task === 'background-analysis') {
+      stages++;
+      if (stages === 1) return new Promise<string>(resolve => { finish = resolve; });
+      throw new Error('A superseded run should not dispatch another stage');
+    }
+    const user = JSON.parse(messages[1].content);
+    if (task === 'brainstorm' && user.currentAuthor?.startsWith('Supplement')) return JSON.stringify({
+      reply: 'I can record that as an author supplement.',
+      changes: [{ kind: 'background-supplement', text: 'Two signatures transfer the seal.' }],
+    });
+    if (task === 'brainstorm') return JSON.stringify({
+      reply: 'The source correction changes the earlier rule.',
+      changes: [{ kind: 'background-replace', target: 'Source1', before: 'cost one sound', text: 'cost two sounds' }],
+    });
+    return '{"text":"The author refined the world rule."}';
+  }, true);
+  let stages = 0;
+  let finish!: (result: string) => void;
+  const part = newBackgroundPart('Fixture filename', 'The mirrors cost one sound.', 'paste');
+  try {
+    await session.addBackground(scope, [part]);
+    const analysis = session.analyzeBackground('A private regeneration instruction');
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    await session.changeBackground(scope, backgroundBasis(session.snapshot.source!).parts,
+      list => list.map(item => ({ ...item, title: 'Renamed original', revision: id() })));
+    finish('{"focus":["world"]}');
+    await analysis;
+    expect(stages).toBe(1);
+    expect(session.snapshot.backgroundCandidate).toBeUndefined();
+    expect((await repo.source(scope)).backgroundBrief).toBeUndefined();
+    const analysisTrace = session.diagnostics.list().find(item => item.task === 'background-analysis')!;
+    expect(session.diagnostics.copy(analysisTrace.chain, false)).not.toMatch(/Fixture filename|cost one sound|private regeneration instruction/);
+    expect(session.diagnostics.copy(analysisTrace.chain, true)).toContain('A private regeneration instruction');
+    expect(analysisTrace.outcome).toBe('cancelled or superseded');
+
+    await session.discuss('brainstorm', undefined, undefined, 'Supplement the historical background.');
+    const supplement = session.snapshot.source!.brainstorm.at(-1)!.proposals![0];
+    expect(supplement.kind).toBe('background-supplement');
+    expect(session.snapshot.source!.background).toHaveLength(1);
+    await session.decide(supplement, 'accepted');
+    expect(session.snapshot.source!.background?.at(-1)).toMatchObject({ text: 'Two signatures transfer the seal.', origin: 'supplement' });
+    await session.undo(session.snapshot.source!.receipts.at(-1)!);
+    expect(session.snapshot.source!.background).toHaveLength(1);
+
+    await session.discuss('brainstorm', undefined, undefined, 'Correct the recorded cost.');
+    const proposal = session.snapshot.source!.brainstorm.at(-1)!.proposals![0];
+    expect(proposal.kind).toBe('background-replace');
+    await session.decide(proposal, 'accepted');
+    expect(session.snapshot.source!.background![0].text).toBe('The mirrors cost two sounds.');
+    await session.undo(session.snapshot.source!.receipts.at(-1)!);
+    expect(session.snapshot.source!.background![0].text).toBe(part.text);
+    await session.changeBackground(scope, backgroundBasis(session.snapshot.source!).parts,
+      list => list.map(item => ({ ...item, text: 'The mirrors already cost two sounds.', revision: id() })));
+    await session.decide(proposal, 'accepted');
+    expect((await repo.source(scope)).background![0].text).toBe('The mirrors already cost two sounds.');
+    expect(session.snapshot.error).toContain('background or brief changed');
+  } finally {
+    await session.lock();
+    local.db.close();
+  }
+});

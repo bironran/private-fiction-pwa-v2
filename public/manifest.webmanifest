@@ -1,0 +1,30 @@
+{
+  "id": "/",
+  "name": "Private Fiction v2",
+  "short_name": "Private Fiction",
+  "description": "Write offline in an encrypted vault and develop your stories with Coauthor.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8f7f3",
+  "theme_color": "#235b54",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ],
+  "screenshots": [
+    {
+      "src": "/screenshots/writing-desktop.png",
+      "sizes": "1280x800",
+      "type": "image/png",
+      "form_factor": "wide",
+      "label": "Writing workspace with a story and Coauthor conversation side by side"
+    },
+    {
+      "src": "/screenshots/writing-mobile.png",
+      "sizes": "390x780",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "Story pane and writing controls on a phone"
+    }
+  ]
+}

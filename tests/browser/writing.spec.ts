@@ -1,0 +1,887 @@
+import { readFile } from 'node:fs/promises';
+import { expect, test, type Locator, type Page } from '@playwright/test';
+
+const passphrase = 'local synthetic passphrase';
+const syntheticKey = 'synthetic-never-remote-key';
+
+type Call = { task: string; user: Record<string, unknown> };
+async function fakeProvider(page: Page) {
+  const calls: Call[] = [];
+  let failNarrative = false;
+  await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/, async route => {
+    if (!route.request().url().startsWith('https://api.venice.ai/api/v1/chat/completions')) return route.abort();
+    const { messages, stream } = route.request().postDataJSON() as { messages: { content: string }[]; stream: boolean };
+    const system = messages[0].content;
+    const user = JSON.parse(messages[1].content);
+    const task = stream ? 'narrative' : system.startsWith('Interpret the supplied') ? 'memory' : system.startsWith('Extract only') ? 'foundation' :
+      system.startsWith('Summarize this') ? 'summary' : system.includes('After writing') ? 'post' : system.includes('Develop the story together') ? 'brainstorm' : 'discuss';
+    calls.push({ task, user });
+    if (stream) {
+      if (failNarrative) {
+        failNarrative = false;
+        return route.fulfill({ status: 503, body: 'Synthetic failure' });
+      }
+      const text = 'The signal flickered once. Orla folded the map under her elbow.';
+      return route.fulfill({ contentType: 'text/event-stream', body: [
+        `data: ${JSON.stringify({ choices: [{ delta: { content: text.slice(0, 27) } }] })}\n\n`,
+        `data: ${JSON.stringify({ choices: [{ delta: { content: text.slice(27) }, finish_reason: 'stop' }] })}\n\n`,
+        'data: [DONE]\n\n',
+      ].join('') });
+    }
+    const content = task === 'post' ? { reply: 'I want the radio to go quiet before she answers.', ideas: [{ text: 'Wait through one silent beat.' }], changes: [] }
+      : task === 'brainstorm' ? { text: 'We could give the brass key a previous owner.', ideas: [{ possibility: 'The brass key once belonged to a pilot.', target: null }] }
+        : task === 'summary' ? { text: 'Keep the key as an unresolved possibility.' }
+          : task === 'memory' ? { notes: ['Orla folded the map.'] } : task === 'foundation' ? { characters: ['Orla'] }
+            : { reply: 'A quiet arrival would make room for her answer.', ideas: [], changes: [] };
+    return route.fulfill({ json: { choices: [{ message: { content: JSON.stringify(content), reasoning_content: 'hidden-synthetic' }, finish_reason: 'stop' }] } });
+  });
+  return { calls, failNext: () => { failNarrative = true; } };
+}
+
+async function setup(page: Page, title: string, model = true) {
+  await page.goto('/');
+  await page.getByLabel('Vault passphrase').fill(passphrase);
+  await page.getByLabel('Confirm passphrase').fill(passphrase);
+  await page.getByRole('button', { name: 'Create vault' }).click();
+  await page.getByRole('button', { name: 'Skip for now' }).click();
+  await expect(page.getByRole('heading', { name: 'Library' })).toBeVisible();
+  if (model) {
+    await page.getByLabel('App menu').click();
+    await page.getByRole('button', { name: 'Settings' }).click();
+    await page.getByLabel('API key', { exact: true }).fill(syntheticKey);
+    await page.getByRole('button', { name: 'Save settings' }).click();
+  }
+  await page.getByRole('button', { name: 'New story' }).click();
+  await page.getByLabel('Title', { exact: true }).fill(title);
+  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await expect(page.getByLabel('Story draft')).toBeVisible();
+}
+
+function geometry(page: Page, selector = '') {
+  return page.evaluate(scope => {
+    const fixed = ['.app-header', '.mobile-panes', ...['.pane-heading', '.reading', '.composer', '.composer-tools', '.composer-input', '.submit']
+      .map(name => scope ? scope + ' ' + name : name)];
+    return fixed.flatMap(name => Array.from(document.querySelectorAll(name), element => {
+      const rect = element.getBoundingClientRect();
+      return [rect.y, rect.height];
+    }));
+  }, selector);
+}
+
+for (const format of ['Export story', 'Export library', 'Export encrypted backup…']) test(`${format} restores saved ideas and automatic Memory under the Hosting CSP`, async ({ page, browser }) => {
+  const encrypted = format === 'Export encrypted backup…';
+  const firebase = JSON.parse(await readFile(new URL('../../firebase.json', import.meta.url), 'utf8')) as typeof import('../../firebase.json');
+  const csp = firebase.hosting.headers[0].headers.find(header => header.key === 'Content-Security-Policy')!.value;
+  const watchPolicy = async (page: Page) => {
+    const violations: string[] = [];
+    await page.exposeFunction('notePolicyViolation', (directive: string) => { violations.push(directive); });
+    await page.addInitScript(() => document.addEventListener('securitypolicyviolation', event => {
+      void (window as unknown as { notePolicyViolation: (directive: string) => Promise<void> }).notePolicyViolation(event.violatedDirective);
+    }));
+    await page.route('http://127.0.0.1:4197/', async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': csp } });
+    });
+    return violations;
+  };
+  const unnamed = (page: Page) => page.locator(':is(input, textarea, select):is(:not([id]), [id=""]):is(:not([name]), [name=""])');
+  const openMemory = async (page: Page) => {
+    await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm' }).click();
+    await page.getByRole('button', { name: 'Memory', exact: true }).click();
+  };
+
+  const violations = await watchPolicy(page);
+  await fakeProvider(page);
+  await setup(page, 'The keeper’s map');
+  await page.getByRole('button', { name: 'Add passage' }).click();
+  await page.getByLabel('Passage', { exact: true }).fill('Orla folded the map on the bridge.');
+  await page.getByRole('button', { name: 'Save passage' }).click();
+  await page.getByLabel('Story draft').fill('A draft that stays here.');
+  await expect(unnamed(page)).toHaveCount(0);
+  await openMemory(page);
+  await page.getByRole('button', { name: 'Rebuild automatic memory', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Rebuild automatic memory?' }).getByRole('button', { name: 'Rebuild automatic memory' }).click();
+  await expect(page.getByRole('textbox', { name: 'From the story' })).toHaveValue('Orla folded the map.');
+  await page.getByLabel('Brainstorm draft').fill('Where did the brass key come from?');
+  await page.getByLabel('Brainstorm draft').press('Control+Enter');
+  await page.getByRole('button', { name: 'Ideas', exact: true }).click();
+  const idea = 'The brass key once belonged to a pilot.';
+  await expect(page.getByRole('region', { name: 'Ideas' }).getByText(idea, { exact: true })).toBeVisible();
+  await expect(page.getByLabel('Review Brainstorm summary')).toHaveValue('Keep the key as an unresolved possibility.');
+  await page.getByLabel('App menu').click();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  await settings.getByRole('button', { name: 'Drive & data' }).click();
+  if (encrypted) {
+    await settings.getByRole('button', { name: format, exact: true }).click();
+    await settings.getByLabel('Backup passphrase', { exact: true }).fill('b');
+    await settings.getByLabel('Confirm backup passphrase').fill('b');
+  }
+  await expect(unnamed(page)).toHaveCount(0);
+  const downloading = page.waitForEvent('download');
+  await settings.getByRole('button', { name: encrypted ? 'Download encrypted backup' : format, exact: true }).click();
+  const download = await downloading;
+  const buffer = await readFile((await download.path())!);
+  if (!encrypted) {
+    const json = buffer.toString('utf8');
+    const exported = JSON.parse(json);
+    const story = format === 'Export story' ? exported.story : exported.stories[0];
+    expect(story.ideas).toMatchObject([{ text: idea }]);
+    expect(story.memory.batches[0].notes).toContain('Orla folded the map.');
+    expect(json).not.toContain(syntheticKey);
+    expect(json).not.toContain('A draft that stays here.');
+  }
+
+  const clean = await browser.newContext({ serviceWorkers: 'block' });
+  try {
+    const recovery = await clean.newPage();
+    const importViolations = await watchPolicy(recovery);
+    const model = await fakeProvider(recovery);
+    const opened = await recovery.goto(page.url());
+    expect(opened?.headers()['content-security-policy']).toBe(csp);
+    await expect(unnamed(recovery)).toHaveCount(0);
+    await recovery.getByLabel('Vault passphrase').fill('v');
+    await recovery.getByLabel('Confirm passphrase').fill('v');
+    await recovery.getByRole('button', { name: 'Create vault' }).click();
+    await recovery.getByRole('button', { name: 'Skip for now' }).click();
+    await recovery.getByRole('button', { name: 'Import', exact: true }).click();
+    const importer = recovery.getByRole('dialog', { name: 'Import story' });
+    await importer.getByLabel('Story archive').setInputFiles({ name: download.suggestedFilename(), mimeType: encrypted ? 'application/octet-stream' : 'application/json', buffer });
+    if (encrypted) {
+      await importer.getByLabel('Backup passphrase').fill('b');
+      await importer.getByRole('button', { name: 'Open encrypted backup' }).click();
+    }
+    await expect(unnamed(recovery)).toHaveCount(0);
+    await importer.getByRole('button', { name: 'Import story', exact: true }).click();
+    await expect(recovery.getByText('Orla folded the map on the bridge.', { exact: true })).toBeVisible();
+    await expect(recovery.getByLabel('Story draft')).toHaveValue('');
+    await recovery.reload();
+    await recovery.getByLabel('Vault passphrase').fill('v');
+    await recovery.getByRole('button', { name: 'Unlock', exact: true }).click();
+    await recovery.getByRole('button', { name: 'The keeper’s map', exact: true }).click();
+    await openMemory(recovery);
+    await expect(recovery.getByRole('textbox', { name: 'From the story' })).toHaveValue('Orla folded the map.');
+    await expect(recovery.getByLabel('Review Brainstorm summary')).toHaveValue('Keep the key as an unresolved possibility.');
+    await recovery.getByRole('button', { name: 'Ideas', exact: true }).click();
+    await expect(recovery.getByRole('region', { name: 'Ideas' }).getByText(idea, { exact: true })).toBeVisible();
+    await expect(unnamed(recovery)).toHaveCount(0);
+    expect(model.calls).toEqual([]);
+    expect(violations).toEqual([]);
+    expect(importViolations).toEqual([]);
+  } finally { await clean.close(); }
+});
+
+test('automatic participation keeps the workspace fixed and explains unshown replies in turn diagnostics', async ({ page }, testInfo) => {
+  const provider = await fakeProvider(page);
+  const observation = 'The dry match matters because she only left him one.';
+  const postInputs: Record<string, unknown>[] = [];
+  await page.route('https://api.venice.ai/api/v1/chat/completions', route => {
+    const request = route.request().postDataJSON();
+    if (!request.messages[0].content.includes('After writing')) return route.fallback();
+    postInputs.push(JSON.parse(request.messages[1].content));
+    const reply = postInputs.length === 1 ? { reply: observation, importance: 'worthwhile', ideas: [{ text: 'She leaves one dry match.', type: 'emotional-glimmer' }] } : { reply: '' };
+    return route.fulfill({ json: { choices: [{ message: { content: JSON.stringify(reply) }, finish_reason: 'stop' }] } });
+  });
+  const personality = async () => {
+    await page.getByLabel('App menu').click();
+    await page.getByRole('button', { name: 'Settings' }).click();
+    await page.getByRole('button', { name: 'Edit Coauthor personality' }).click();
+    return page.getByRole('dialog', { name: 'Coauthor personality' });
+  };
+  await page.emulateMedia({ colorScheme: 'light' });
+  await setup(page, 'The dry match');
+  const fixed = await geometry(page);
+  const editing = await personality();
+  await expect(editing.getByLabel('Automatic conversation')).toHaveValue('chatty');
+  await expect(editing.getByLabel('Automatic ideas')).toHaveValue('inventive');
+  await editing.getByLabel('Automatic conversation').selectOption('quiet');
+  await editing.getByLabel('Automatic ideas').selectOption('selective');
+  await editing.screenshot({ path: testInfo.outputPath('participation-light.png') });
+  await editing.getByRole('button', { name: 'Save personality' }).click();
+  await expect(editing).toBeHidden();
+  const story = page.getByTestId('story-pane');
+  const coauthor = page.getByTestId('coauthor-pane');
+  await expect(page.getByLabel('Writing Coauthor draft')).toHaveAttribute('placeholder', /Discuss the story.*Review ideas here/);
+  await page.screenshot({ path: testInfo.outputPath('writing-placeholder-light.png') });
+  await story.getByRole('button', { name: 'Continue', exact: true }).click();
+  await expect(coauthor.getByText('She leaves one dry match.', { exact: true })).toBeVisible();
+  await expect(coauthor.getByText(observation, { exact: true })).toHaveCount(0);
+  await expect(coauthor.locator('.message-heading')).toHaveCount(0);
+  expect(await geometry(page)).toEqual(fixed);
+  await story.getByLabel('Actions for turn 1').click();
+  await story.getByRole('button', { name: 'Diagnostics', exact: true }).click();
+  const diagnostics = page.getByRole('dialog', { name: 'Action diagnostics' });
+  await expect(diagnostics.getByText('Visibility threshold · interesting (3/5)', { exact: true })).toBeVisible();
+  await expect(diagnostics.getByText('Importance · worthwhile (2/5) · supplied · unshown', { exact: true })).toBeVisible();
+  await expect(diagnostics.getByText('Unshown observation — available')).toBeVisible();
+  await expect(diagnostics.getByText('Idea types · emotional-glimmer → small')).toBeVisible();
+  await diagnostics.screenshot({ path: testInfo.outputPath('participation-diagnostics.png') });
+  await diagnostics.getByText(/^Provider response/).last().click();
+  await expect(diagnostics.getByText(observation, { exact: false })).toBeVisible();
+  await diagnostics.getByRole('button', { name: 'Close dialog' }).click();
+  await coauthor.getByRole('button', { name: 'Dismiss', exact: true }).click();
+  await expect(coauthor.getByText('Proposal dismissed', { exact: true })).toBeVisible();
+  await story.getByRole('button', { name: 'Continue', exact: true }).click();
+  await expect(story.locator('.turn')).toHaveCount(2);
+  await expect.poll(() => postInputs.length).toBe(2);
+  const narrative = provider.calls.filter(call => call.task === 'narrative')[1].user;
+  expect(narrative.optionalCreativeObservation).toBe(observation);
+  expect(narrative.activeIdeas).toEqual([]);
+  expect(JSON.stringify(narrative)).not.toContain('She leaves one dry match.');
+  expect(postInputs[1].recentPresentedIdeas).toEqual([{ proposalId: expect.any(String), text: 'She leaves one dry match.', disposition: 'dismissed' }]);
+  expect(postInputs[1].writingDiscussion).toEqual([]);
+  expect(JSON.stringify(postInputs[1])).not.toContain(observation);
+  expect(await geometry(page)).toEqual(fixed);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  const mobile = await geometry(page, '.mobile-active');
+  const mobileEditing = await personality();
+  await expect(mobileEditing.getByLabel('Automatic conversation')).toHaveValue('quiet');
+  await expect(mobileEditing.getByLabel('Automatic ideas')).toHaveValue('selective');
+  await mobileEditing.screenshot({ path: testInfo.outputPath('participation-dark-phone.png') });
+  await mobileEditing.getByRole('button', { name: 'Close dialog' }).click();
+  expect(await geometry(page, '.mobile-active')).toEqual(mobile);
+});
+
+test('a truncated narrative stays recoverable and exposes the failed attempt in diagnostics', async ({ page }) => {
+  await fakeProvider(page);
+  let truncate = true;
+  const partial = 'The radio hissed. Synthetic unfinished output 亀 []';
+  await page.route('https://api.venice.ai/api/v1/chat/completions', route => {
+    if (!truncate || !route.request().postDataJSON().stream) return route.fallback();
+    truncate = false;
+    const frame = JSON.stringify({ choices: [{ delta: { content: partial }, finish_reason: 'length' }] });
+    return route.fulfill({ contentType: 'text/event-stream', body: `data: ${frame}\n\ndata: [DONE]\n\n` });
+  });
+  await setup(page, 'Interrupted passage');
+  const story = page.getByTestId('story-pane');
+  await story.getByLabel('Story draft').fill('Orla tuned the radio.');
+  await story.getByRole('button', { name: 'Write', exact: true }).last().click();
+  await expect(story.getByText('Recovered partial reply', { exact: true })).toBeVisible();
+  await expect(story.locator('.turn')).toHaveCount(0);
+  await page.getByRole('button', { name: 'View diagnostics' }).click();
+  const diagnostics = page.getByRole('dialog', { name: 'Diagnostics' });
+  await diagnostics.getByText(/^Provider response/).click();
+  await expect(diagnostics.getByText(partial, { exact: true })).toBeVisible();
+  await diagnostics.getByRole('button', { name: 'Close dialog' }).click();
+  await story.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(story.locator('.turn')).toHaveCount(1);
+  await expect(story.getByText('The signal flickered once. Orla folded the map under her elbow.')).toBeVisible();
+  await expect(story.getByText('Recovered partial reply', { exact: true })).toHaveCount(0);
+});
+
+test('failed Post and its retry stay with the retained writing turn', async ({ page }) => {
+  let attempts = 0;
+  await fakeProvider(page);
+  await page.route('https://api.venice.ai/api/v1/chat/completions', route => {
+    const { messages } = route.request().postDataJSON();
+    if (!messages[0].content.includes('After writing')) return route.fallback();
+    const content = (++attempts <= 2 || attempts >= 4) ? '{"reply":42}' : JSON.stringify({ text: 'Let the station go quiet.', ideas: [{ possibility: 'Wait for the second signal.', target: null }] });
+    return route.fulfill({ json: { choices: [{ message: { content }, finish_reason: 'stop' }] } });
+  });
+  await setup(page, 'Radio silence');
+  const story = page.getByTestId('story-pane');
+  await story.getByLabel('Story draft').fill('Orla raised the antenna.');
+  await story.getByRole('button', { name: 'Write', exact: true }).last().click();
+  const alert = page.getByRole('alert');
+  await expect(alert).toContainText('invalid proposal envelope');
+  await alert.getByRole('button', { name: 'View diagnostics' }).click();
+  const diagnostics = page.getByRole('dialog', { name: 'Action diagnostics' });
+  const timeline = diagnostics.getByLabel('Action timeline');
+  await expect(timeline).toContainText('narrative admitted');
+  await expect(timeline).toContainText('reply rejected');
+  await expect(timeline.getByRole('heading', { name: 'Coauthor reaction · Second chance' })).toBeVisible();
+  await timeline.getByText('Request ·', { exact: false }).first().click();
+  await expect(timeline.locator('details[open] pre').first()).toContainText('"content": {');
+  await timeline.getByText('Provider response', { exact: false }).last().click();
+  await expect(timeline.getByText('{"reply":42}', { exact: true }).last()).toBeVisible();
+  await diagnostics.getByRole('button', { name: 'Close dialog' }).click();
+  await page.getByTestId('coauthor-pane').getByRole('button', { name: 'Retry Coauthor reaction' }).click();
+  await expect(page.getByText('Let the station go quiet.')).toBeVisible();
+  await expect(page.getByText('Wait for the second signal.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Save for later' })).toBeVisible();
+  await expect(story.getByText('Orla raised the antenna.', { exact: true })).toHaveCount(1);
+  await page.getByRole('button', { name: 'Discussion diagnostics' }).click();
+  await expect(timeline.getByRole('heading', { name: 'Coauthor reaction · Retry' })).toBeVisible();
+  await expect(timeline).toContainText('post saved');
+  expect(attempts).toBe(3);
+  await diagnostics.getByRole('button', { name: 'Close dialog' }).click();
+  await story.getByLabel('Story draft').fill('Orla waited for the second signal.');
+  await story.getByRole('button', { name: 'Write', exact: true }).last().click();
+  const conversation = page.getByTestId('coauthor-pane');
+  await expect(conversation.getByRole('button', { name: 'Retry Coauthor reaction' })).toBeVisible();
+  await conversation.getByLabel('Writing Coauthor draft').fill('What other options do we have?');
+  await conversation.getByRole('button', { name: 'Discuss', exact: true }).click();
+  await expect(conversation.getByText('A quiet arrival would make room for her answer.')).toBeVisible();
+  const note = conversation.locator('p.reaction-note');
+  await expect(note).toHaveText('Coauthor’s reaction to Turn 2 failed. The passage is saved.');
+  await expect(conversation.getByRole('button', { name: 'Retry Coauthor reaction' })).toHaveCount(0);
+  await expect(conversation.getByRole('button', { name: 'Reaction diagnostics' })).toHaveCount(0);
+  expect(await note.evaluate(marker => marker.nextElementSibling?.textContent)).toContain('What other options do we have?');
+});
+
+test('a generator can review foundation and opening changes and save an independent duplicate', async ({ page }) => {
+  const fake = await fakeProvider(page);
+  await page.route('https://api.venice.ai/api/v1/chat/completions', route => {
+    const { messages } = route.request().postDataJSON();
+    const context = JSON.parse(messages[1].content);
+    if (context.currentAuthor !== 'Suggest story foundations and opening.') return route.fallback();
+    expect(context.openingDraft).toBe('Mara reached the dock before sunrise.');
+    expect(messages[0].content).toContain('"kind":"opening"');
+    expect(messages[0].content).not.toContain('"kind":"next"');
+    const content = JSON.stringify({ text: "We can start with the 'morning' crossing.", changes: [
+      { kind: 'foundation', text: 'The ferry only runs before sunrise.' }, { kind: 'opening', text: 'Mara heard the ferry before she could see it.' },
+    ] });
+    return route.fulfill({ json: { choices: [{ message: { content }, finish_reason: 'stop' }] } });
+  });
+  await setup(page, 'Scratch story');
+  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'New story' }).click();
+  await page.getByLabel('Title', { exact: true }).fill('Island project');
+  await page.getByLabel('Start with').selectOption('project');
+  await page.getByLabel('Existing text').fill('Mara reached the dock before sunrise.');
+  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await page.getByRole('button', { name: 'Suggest story foundations and opening' }).click();
+  await expect(page.getByRole('button', { name: 'Use as project opening' })).toBeVisible();
+  await page.getByRole('button', { name: 'Memory', exact: true }).click();
+  await expect(page.getByLabel('Foundation', { exact: true })).toHaveValue('');
+  await expect(page.getByLabel('Opening', { exact: true })).toHaveValue('Mara reached the dock before sunrise.');
+  await page.getByRole('button', { name: 'Accept memory change' }).click();
+  await page.getByRole('button', { name: 'Use as project opening' }).click();
+  await expect(page.getByLabel('Foundation', { exact: true })).toHaveValue('The ferry only runs before sunrise.');
+  await expect(page.getByLabel('Opening', { exact: true })).toHaveValue('Mara heard the ferry before she could see it.');
+  await page.getByLabel('Brainstorm draft').fill('Unsaved directions belong to the source generator.');
+  await page.getByLabel('App menu').click();
+  await page.getByRole('button', { name: 'Save as / Duplicate…' }).click();
+  const duplicate = page.getByRole('dialog', { name: 'Duplicate story generator' });
+  await expect(duplicate.getByLabel('Title')).toHaveValue('Island project 2');
+  await duplicate.getByRole('button', { name: 'Duplicate generator' }).click();
+  await expect(page.locator('.app-title')).toHaveText('Island project 2');
+  await expect(page.getByText("We can start with the 'morning' crossing.", { exact: true })).toBeVisible();
+  await expect(page.getByLabel('Brainstorm draft')).toHaveValue('');
+  await expect(page.getByLabel('Foundation', { exact: true })).toHaveValue('The ferry only runs before sunrise.');
+  await expect(page.getByLabel('Opening', { exact: true })).toHaveValue('Mara heard the ferry before she could see it.');
+  const acceptedFoundation = page.locator('.compact-card').filter({ hasText: 'The ferry only runs before sunrise.' });
+  await acceptedFoundation.locator('summary').click();
+  await acceptedFoundation.getByRole('button', { name: 'Undo acceptance' }).click();
+  await expect(page.getByLabel('Foundation', { exact: true })).toHaveValue('');
+  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'Island project', exact: true }).click();
+  await expect(page.getByLabel('Foundation', { exact: true })).toHaveValue('The ferry only runs before sunrise.');
+  await expect(page.getByLabel('Brainstorm draft')).toHaveValue('Unsaved directions belong to the source generator.');
+  expect(fake.calls.every(call => ['summary', 'foundation'].includes(call.task))).toBe(true);
+});
+
+test('story and generator removal requires confirmation and persists across unlock', async ({ page }) => {
+  const fake = await fakeProvider(page);
+  await setup(page, 'The old pier', false);
+  const appMenu = page.getByLabel('App menu');
+  const menuActions = page.locator('.app-menu').getByRole('button');
+  const removeAction = page.getByRole('button', { name: 'Remove from library', exact: true });
+  const confirmation = page.getByRole('dialog', { name: 'Remove from library?' });
+
+  await appMenu.click();
+  const storyActions = await menuActions.allTextContents();
+  expect(storyActions.slice(storyActions.indexOf('Sync diagnostics'))).toEqual(['Sync diagnostics', 'Remove from library', 'Lock vault']);
+  await removeAction.click();
+  await expect(confirmation.getByText(/The old pier/)).toBeVisible();
+  await expect(confirmation.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await confirmation.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByLabel('Story draft')).toBeVisible();
+
+  await appMenu.click();
+  await page.getByRole('button', { name: 'Create story generator', exact: true }).click();
+  const create = page.getByRole('dialog', { name: 'Create story generator' });
+  await create.getByLabel('Title', { exact: true }).fill('Pier generator');
+  await create.getByRole('button', { name: 'Create story generator', exact: true }).click();
+  await expect(page.locator('.app-title')).toHaveText('Pier generator');
+  await appMenu.click();
+  const generatorActions = await menuActions.allTextContents();
+  expect(generatorActions.slice(generatorActions.indexOf('Sync diagnostics'))).toEqual(['Sync diagnostics', 'Remove from library', 'Lock vault']);
+  await removeAction.click();
+  await expect(confirmation.getByText(/Pier generator/)).toBeVisible();
+  await confirmation.getByRole('button', { name: 'Remove', exact: true }).click();
+  await expect(confirmation).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Pier generator', exact: true })).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'The old pier', exact: true }).click();
+  await appMenu.click();
+  await removeAction.click();
+  await confirmation.getByRole('button', { name: 'Remove', exact: true }).click();
+  await expect(confirmation).toBeHidden();
+  await expect(page.getByText('Your library is empty.')).toBeVisible();
+  await page.reload();
+  await page.getByLabel('Vault passphrase').fill(passphrase);
+  await page.getByRole('button', { name: 'Unlock', exact: true }).click();
+  await expect(page.getByText('Your library is empty.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Pier generator', exact: true })).toHaveCount(0);
+  expect(fake.calls).toEqual([]);
+});
+
+test('desktop writes, accepts, combines, recovers and reopens encrypted', async ({ page }) => {
+  const fake = await fakeProvider(page);
+  await setup(page, 'The salt map');
+  const story = page.getByLabel('Story draft');
+  const partner = page.getByLabel('Writing Coauthor draft');
+  const storyArea = page.getByTestId('story-pane');
+  const initialGeometry = await geometry(page);
+  await story.fill('I unfolded the chart.');
+  await storyArea.getByRole('button', { name: 'Write', exact: true }).last().click();
+  await expect(page.getByText('The signal flickered once.', { exact: false })).toBeVisible();
+  await page.getByRole('button', { name: 'Use now', exact: true }).click();
+  await expect(page.getByText('Now · Wait through one silent beat.')).toBeVisible();
+  expect(await geometry(page)).toEqual(initialGeometry);
+  await story.fill('I waited beside the chart.');
+  await partner.fill('Give the room a moment.');
+  await partner.press('Control+Enter');
+  await expect(page.getByText('A quiet arrival would make room for her answer.')).toBeVisible();
+  await expect(story).toHaveValue('I waited beside the chart.');
+  await partner.fill('Keep Orla near the radio.');
+  fake.failNext();
+  await storyArea.getByRole('button', { name: 'Discuss and write' }).click();
+  await expect(page.getByRole('alert')).toContainText('503');
+  expect(await geometry(page)).toEqual(initialGeometry);
+  await expect(story).toHaveValue('I waited beside the chart.');
+  await expect(partner).toHaveValue('');
+  await expect(page.getByText('Keep Orla near the radio.', { exact: true })).toHaveCount(1);
+  await storyArea.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(story).toHaveValue('');
+  await expect(page.getByText('I waited beside the chart.', { exact: true })).toBeVisible();
+  expect(await geometry(page)).toEqual(initialGeometry);
+  const foreground = fake.calls.filter(call => ['narrative', 'post', 'discuss'].includes(call.task));
+  await expect.poll(() => fake.calls.filter(call => ['narrative', 'post', 'discuss'].includes(call.task)).map(call => call.task)).toEqual([
+    'narrative', 'post', 'discuss', 'narrative', 'narrative', 'post',
+  ]);
+  const retry = fake.calls.filter(call => call.task === 'narrative').at(-1)!;
+  expect(retry.user.currentDiscussion).toBe('Keep Orla near the radio.');
+  expect(retry.user.activeIdeas).toEqual(['Wait through one silent beat.']);
+  expect(foreground[0].user.currentAuthorContribution).toBe('I unfolded the chart.');
+
+  await story.fill('An unsent local line.');
+  await page.getByLabel('App menu').click();
+  await page.getByRole('button', { name: 'Lock vault' }).click();
+  await expect(page.getByRole('heading', { name: 'Private Fiction' })).toBeVisible();
+  const stored = await page.evaluate(() => new Promise<string>((resolve, reject) => {
+    const request = indexedDB.open('private-fiction-v2-local');
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      const result = db.transaction('records').objectStore('records').getAll();
+      result.onsuccess = () => { resolve(JSON.stringify(result.result)); db.close(); };
+      result.onerror = () => reject(result.error);
+    };
+  }));
+  expect(stored).not.toContain('An unsent local line.');
+  expect(stored).not.toContain('The salt map');
+  expect(stored).not.toContain(syntheticKey);
+  await page.reload();
+  await page.getByLabel('Vault passphrase').fill(passphrase);
+  await page.getByRole('button', { name: 'Unlock' }).click();
+  await page.getByRole('button', { name: 'The salt map' }).click();
+  await expect(story).toHaveValue('An unsent local line.');
+  await expect(page.getByText('The signal flickered once.', { exact: false })).toHaveCount(2);
+});
+
+test('Brainstorm retains epochs, immediate ideas and immutable summary across workspaces', async ({ page }, testInfo) => {
+  const fake = await fakeProvider(page);
+  await setup(page, 'Harbor weather');
+  const story = page.getByLabel('Story draft');
+  await story.fill('We waited by the harbor.');
+  await page.getByTestId('story-pane').getByRole('button', { name: 'Write', exact: true }).last().click();
+  await expect(story).toHaveValue('');
+  await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm' }).click();
+  await expect(page.getByLabel('Brainstorm draft')).toHaveAttribute('placeholder', /Ideas save automatically.*Accept a summary for Writing/);
+  await page.screenshot({ path: testInfo.outputPath('brainstorm-placeholder-light.png') });
+  await page.getByLabel('Brainstorm draft').fill('Where did the brass key come from?');
+  await page.getByLabel('Brainstorm draft').press('Control+Enter');
+  await expect(page.getByRole('button', { name: /^Turn 1:/ })).toBeVisible();
+  await expect(page.getByText('The brass key once belonged to a pilot.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Ideas' }).getByText('Next few turns', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('Review Brainstorm summary')).toHaveValue('Keep the key as an unresolved possibility.');
+  await page.getByLabel('Review Brainstorm summary').fill('The key may be useful later.');
+  await page.getByRole('button', { name: 'Accept summary' }).click();
+  await expect(page.getByText('Accepted Brainstorm summary')).toBeVisible();
+  await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Writing' }).click();
+  await expect(page.getByText('Accepted Brainstorm summary')).toBeVisible();
+  await page.getByLabel('Writing Coauthor draft').fill('What should we do in this scene?');
+  await page.getByLabel('Writing Coauthor draft').press('Control+Enter');
+  await expect.poll(() => fake.calls.filter(call => call.task === 'discuss').length).toBe(1);
+  const discuss = JSON.stringify(fake.calls.findLast(call => call.task === 'discuss')?.user);
+  expect(discuss).toContain('The key may be useful later.');
+  expect(discuss).not.toContain('Where did the brass key come from?');
+});
+
+test('tests a key, resumes a rebuild after reload, and displays current foundation extraction', async ({ page }) => {
+  const fake = await fakeProvider(page);
+  let startScanner: (() => void) | undefined;
+  await page.route('https://api.venice.ai/api/v1/chat/completions', async route => {
+    if (route.request().postDataJSON().messages[0].content.startsWith('Interpret the supplied') && !startScanner) {
+      await new Promise<void>(resolve => { startScanner = resolve; });
+      return route.abort();
+    }
+    return route.fallback();
+  });
+  const requests: string[] = [];
+  await page.route('https://api.venice.ai/api/v1/chat/completions', route => {
+    const request = route.request();
+    const body = request.postDataJSON();
+    if (!body?.messages?.[0]?.content.startsWith('This is a connection test.')) return route.fallback();
+    expect(request.method()).toBe('POST');
+    expect(body).toMatchObject({ stream: false, max_tokens: 128 });
+    expect(body.messages).toEqual([{ role: 'user', content: 'This is a connection test.\nReturn only this JSON object:\n{"status":"ok"}' }]);
+    const authorization = request.headers()['authorization'];
+    requests.push(authorization);
+    return authorization === `Bearer ${syntheticKey}`
+      ? route.fulfill({ json: { choices: [{ message: { content: '{"status":"ok"}' }, finish_reason: 'stop' }] } })
+      : route.fulfill({ status: 401 });
+  });
+  await setup(page, 'A canal crossing', false);
+  await page.getByLabel('App menu').click();
+  await page.getByRole('button', { name: 'Settings' }).click();
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  const testKey = settings.getByRole('button', { name: 'Test', exact: true });
+  await expect(testKey).toBeDisabled();
+  await settings.getByLabel('API key', { exact: true }).fill('synthetic-rejected');
+  await testKey.click();
+  await expect(settings.getByRole('status', { name: 'AI connection test result' })).toContainText('rejected this key');
+  await settings.getByLabel('API key', { exact: true }).fill(syntheticKey);
+  await testKey.click();
+  await expect(settings.getByRole('status', { name: 'AI connection test result' })).toHaveText('Connection and JSON response verified.');
+  await settings.getByRole('button', { name: 'Save settings' }).click();
+  await page.getByLabel('App menu').click();
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await expect(settings.getByRole('button', { name: 'Configured · Replace' })).toBeVisible();
+  await testKey.click();
+  await expect(settings.getByRole('status', { name: 'AI connection test result' })).toHaveText('Connection and JSON response verified.');
+  await settings.getByRole('button', { name: 'Close dialog' }).click();
+  expect(requests).toEqual(['Bearer synthetic-rejected', `Bearer ${syntheticKey}`, `Bearer ${syntheticKey}`]);
+  expect(fake.calls).toHaveLength(0);
+
+  await page.getByRole('button', { name: 'Add passage', exact: true }).click();
+  const passage = page.getByRole('dialog', { name: 'Add passage' });
+  await passage.locator('textarea').fill('Orla folded the map on the bridge.');
+  await passage.getByRole('button', { name: 'Save passage' }).click();
+  async function openMemory() {
+    await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm' }).click();
+    await page.getByRole('button', { name: 'Memory', exact: true }).click();
+  }
+  await openMemory();
+  const confirm = page.getByRole('dialog', { name: 'Rebuild automatic memory?' });
+  await page.getByRole('button', { name: 'Rebuild automatic memory' }).click();
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole('button', { name: 'Cancel' }).click();
+  expect(fake.calls).toHaveLength(0);
+  await page.getByRole('button', { name: 'Rebuild automatic memory' }).click();
+  await confirm.getByRole('button', { name: 'Rebuild automatic memory' }).click();
+  const inProgress = page.getByRole('button', { name: 'Automatic memory rebuild in progress…' });
+  await expect(inProgress).toBeDisabled();
+  await expect.poll(() => Boolean(startScanner)).toBe(true);
+  await page.reload();
+  startScanner!();
+  await page.getByLabel('Vault passphrase').fill(passphrase);
+  await page.getByRole('button', { name: 'Unlock' }).click();
+  await page.getByRole('button', { name: 'A canal crossing' }).click();
+  await openMemory();
+  await expect(inProgress).toBeDisabled();
+  await expect(page.getByRole('textbox', { name: 'From the story' })).toHaveValue('Orla folded the map.');
+  await expect(page.getByRole('button', { name: 'Rebuild automatic memory' })).toBeEnabled();
+  expect(fake.calls.map(call => call.task)).toEqual(['memory']);
+  expect(fake.calls[0].user.releasedExchanges).toMatchObject([{ prose: 'Orla folded the map on the bridge.' }]);
+
+  const extracted = page.getByRole('dialog', { name: 'Extracted foundation information' });
+  const showExtracted = page.getByRole('button', { name: 'Show extracted information' });
+  await page.getByRole('textbox', { name: 'Foundation', exact: true }).fill('Orla works as a surveyor near the canal.');
+  await showExtracted.click();
+  await expect(extracted.getByRole('listitem')).toHaveText('Orla');
+  await extracted.getByRole('button', { name: 'Close dialog' }).click();
+  await page.getByRole('textbox', { name: 'Foundation', exact: true }).fill('Nila works as a surveyor near the canal.');
+  await showExtracted.click();
+  await expect(extracted.getByRole('listitem')).toHaveCount(0);
+});
+
+test('opens and follows the three transcripts at the bottom while Ideas and Memory stay put', async ({ page }) => {
+  await fakeProvider(page);
+  await setup(page, 'Scroll positions');
+  const reading = page.getByTestId('story-pane').locator('.reading');
+  const conversation = page.getByTestId('coauthor-pane').locator('.reading');
+  const materials = page.locator('.material-reading');
+  const workspaces = page.getByRole('navigation', { name: 'Workspaces' });
+  const paragraph = 'Orla stopped and made another note.\n\n'.repeat(36);
+  const top = (pane: Locator) => pane.evaluate(node => { node.scrollTop = 0; });
+  async function atBottom(pane: Locator) {
+    await expect.poll(() => pane.evaluate(node => node.scrollTop > 0 && node.scrollHeight - node.clientHeight - node.scrollTop <= 1)).toBe(true);
+  }
+  async function addPassage(text: string) {
+    await page.getByRole('button', { name: 'Add passage' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Add passage' });
+    await dialog.locator('textarea').fill(text);
+    await dialog.getByRole('button', { name: 'Save passage' }).click();
+    await expect(dialog).toBeHidden();
+  }
+  async function discuss(label: string, text: string) {
+    const draft = page.getByLabel(label);
+    await draft.fill(text);
+    await draft.press('Control+Enter');
+    await expect(draft).toHaveValue('');
+  }
+  await addPassage(paragraph);
+  await top(reading);
+  await addPassage('The last note.');
+  await atBottom(reading);
+
+  await discuss('Writing Coauthor draft', paragraph);
+  const writingReply = conversation.getByText('A quiet arrival would make room for her answer.');
+  await expect(writingReply).toHaveCount(1);
+  await top(conversation);
+  await discuss('Writing Coauthor draft', 'What happens next?');
+  await expect(writingReply).toHaveCount(2);
+  await atBottom(conversation);
+
+  await workspaces.getByRole('button', { name: 'Brainstorm' }).click();
+  await page.getByRole('button', { name: 'Add idea' }).click();
+  const addIdea = page.getByRole('dialog', { name: 'Add idea' });
+  await addIdea.getByRole('textbox', { name: 'Idea' }).fill(paragraph);
+  await addIdea.getByRole('button', { name: 'Save idea' }).click();
+  await expect(addIdea).toBeHidden();
+  await discuss('Brainstorm draft', paragraph);
+  await expect(page.getByLabel('Review Brainstorm summary')).toBeVisible();
+  await top(conversation);
+  await top(materials);
+  await discuss('Brainstorm draft', 'What else can the key open?');
+  await expect(materials.getByText('The brass key once belonged to a pilot.')).toHaveCount(2);
+  await atBottom(conversation);
+  await expect.poll(() => materials.evaluate(node => node.scrollTop)).toBe(0);
+
+  await page.getByRole('button', { name: 'Memory', exact: true }).click();
+  const fact = page.getByRole('textbox', { name: 'Add a remembered detail' });
+  for (const name of ['The bridge is iron.', 'The canal is tidal.', 'The lock opens south.']) {
+    await fact.fill(name);
+    await page.getByRole('button', { name: 'Add detail' }).click();
+  }
+  await fact.fill('The map is folded.');
+  await top(materials);
+  await fact.evaluate(node => (node as HTMLTextAreaElement).form!.requestSubmit());
+  await expect(page.getByRole('textbox', { name: 'Remembered detail', exact: true }).last()).toHaveValue('The map is folded.');
+  await expect.poll(() => materials.evaluate(node => node.scrollTop)).toBe(0);
+
+  await workspaces.getByRole('button', { name: 'Writing' }).click();
+  await atBottom(reading);
+  await atBottom(conversation);
+  await top(conversation);
+  await workspaces.getByRole('button', { name: 'Brainstorm' }).click();
+  await atBottom(conversation);
+});
+
+test.describe('phone', () => {
+test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+
+test('the phone composer follows a panned keyboard viewport', async ({ page }, testInfo) => {
+  const provider = await fakeProvider(page);
+  await setup(page, 'Keyboard notebook', false);
+  await page.getByRole('button', { name: 'Add passage' }).tap();
+  const passage = page.getByRole('dialog', { name: 'Add passage' });
+  await passage.getByRole('textbox').fill('Orla kept the lamp lit by the window.\n\n'.repeat(50));
+  await passage.getByRole('button', { name: 'Save passage' }).tap();
+  const story = page.getByTestId('story-pane');
+  await expect(story.locator('.prose')).toContainText('Orla kept the lamp lit');
+
+  const setVisualViewport = (height: number, offsetTop: number, event: 'resize' | 'scroll') => page.evaluate(({ height, offsetTop, event }) => {
+    const viewport = visualViewport!;
+    Object.defineProperties(viewport, {
+      height: { configurable: true, value: height },
+      offsetTop: { configurable: true, value: offsetTop },
+    });
+    viewport.dispatchEvent(new Event(event));
+  }, { height, offsetTop, event });
+  const dockPosition = () => story.evaluate(pane => {
+    const viewport = visualViewport!;
+    const top = viewport.offsetTop;
+    const bottom = top + viewport.height;
+    const reading = pane.querySelector('.reading')!.getBoundingClientRect();
+    const draft = pane.querySelector('.composer-input')!.getBoundingClientRect();
+    const submit = pane.querySelector('.submit')!.getBoundingClientRect();
+    return {
+      readingVisible: reading.top >= top && reading.height > 0,
+      editorVisible: draft.top >= top && draft.bottom <= bottom,
+      submitGap: bottom - submit.bottom,
+    };
+  });
+  const expectDock = () => expect.poll(dockPosition).toEqual({ readingVisible: true, editorVisible: true, submitGap: 7 });
+  const root = page.locator('html');
+  const draft = story.getByRole('textbox');
+  const normal = await geometry(page, '.mobile-active');
+  await draft.tap();
+  await expect(root).toHaveAttribute('data-keyboard', 'closed');
+  expect(await geometry(page, '.mobile-active')).toEqual(normal);
+
+  await setVisualViewport(430, 280, 'resize');
+  await expect(root).toHaveAttribute('data-keyboard', 'open');
+  await expect(page.getByLabel('App menu')).toBeHidden();
+  await expectDock();
+
+  // Safari can pan farther after the keyboard resize, moving only the visible viewport's origin.
+  await setVisualViewport(430, 405, 'scroll');
+  await expectDock();
+  await draft.fill('She watched for a signal.');
+  await expect(draft).toBeFocused();
+  await story.locator('.reading').evaluate(node => { node.scrollTop = 100; });
+  await expect.poll(() => story.locator('.reading').evaluate(node => node.scrollTop)).toBe(100);
+  await expectDock();
+  await page.screenshot({ path: testInfo.outputPath('phone-panned-keyboard.png'), clip: { x: 0, y: 405, width: 390, height: 430 } });
+
+  await draft.blur();
+  await setVisualViewport(430, 390, 'scroll');
+  await expectDock();
+  await setVisualViewport(844, 0, 'resize');
+  await expect(root).toHaveAttribute('data-keyboard', 'closed');
+  expect(await geometry(page, '.mobile-active')).toEqual(normal);
+  await expect(draft).toHaveValue('She watched for a signal.');
+  expect(provider.calls).toHaveLength(0);
+});
+
+test('phone keeps fixed geometry across combined labels, focus, dark theme and keyboard height', async ({ page }, testInfo) => {
+  await fakeProvider(page);
+  await setup(page, 'Phone notebook', false);
+  const story = page.getByTestId('story-pane');
+  const coauthor = page.getByTestId('coauthor-pane');
+  const paneNav = page.getByRole('navigation', { name: 'Panes' });
+  const metrics = () => geometry(page, '.mobile-active');
+  const normal = await metrics();
+  await paneNav.getByRole('button', { name: 'Coauthor' }).click();
+  await coauthor.getByRole('textbox').fill('A coauthor draft.');
+  expect(await metrics()).toEqual(normal);
+  await paneNav.getByRole('button', { name: 'Story' }).click();
+  await expect(story.getByRole('button', { name: 'Discuss and continue' })).toBeVisible();
+  await story.getByRole('textbox').fill('An internal-scroll draft.\n'.repeat(50));
+  await expect(story.getByRole('button', { name: 'Discuss and write' })).toBeVisible();
+  await story.getByRole('button', { name: 'Instruction' }).click();
+  await expect(story.getByRole('button', { name: 'Discuss and instruct' })).toBeVisible();
+  expect(await metrics()).toEqual(normal);
+  await story.getByRole('combobox').click();
+  await expect(page.getByRole('option', { name: 'Narrator / No POV' })).toBeVisible();
+  await expect(page.getByRole('option', { name: 'More…' })).toBeVisible();
+  expect(await metrics()).toEqual(normal);
+  await page.keyboard.press('Escape');
+  await page.getByLabel('App menu').click();
+  await page.getByRole('button', { name: 'POV & agency' }).click();
+  for (const name of ['Orla', 'Zed', 'Nila', 'Dorian']) {
+    await page.getByRole('button', { name: 'Add character' }).click();
+    await page.getByLabel('Character name').last().fill(name);
+  }
+  await page.getByRole('button', { name: 'Save partnership' }).click();
+  for (const name of ['Orla', 'Zed', 'Nila', 'Dorian']) {
+    await story.getByRole('combobox').tap();
+    // Model Safari clearing focus on pointer activation before the click arrives.
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+    await page.getByRole('option', { name: 'More…' }).tap();
+    const chooser = page.getByRole('dialog', { name: 'Viewpoints' });
+    if (name === 'Orla') await chooser.screenshot({ path: testInfo.outputPath('phone-more-viewpoints.png') });
+    await chooser.getByRole('button', { name }).tap();
+  }
+  await story.getByRole('combobox').click();
+  await expect(page.getByRole('option')).toHaveText(['Dorian', 'Nila', 'Zed', 'Narrator / No POV', 'More…']);
+  expect(await metrics()).toEqual(normal);
+  await page.keyboard.press('Escape');
+  await page.getByLabel('App menu').click();
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByLabel('Theme').selectOption('dark');
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  expect(await metrics()).toEqual(normal);
+  await story.getByRole('textbox').focus();
+  await page.setViewportSize({ width: 390, height: 500 });
+  await expect(page.locator('html')).toHaveAttribute('data-keyboard', 'open');
+  await expect(page.getByLabel('App menu')).toBeHidden();
+  await expect(story.getByRole('button', { name: 'Discuss and instruct' })).toBeInViewport();
+  await page.screenshot({ path: testInfo.outputPath('phone-keyboard-height-dark.png') });
+  const shortened = await metrics();
+  await story.getByRole('textbox').fill('');
+  expect(await metrics()).toEqual(shortened);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator('html')).toHaveAttribute('data-keyboard', 'closed');
+  expect(await metrics()).toEqual(normal);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await expect(page.getByLabel('App menu')).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => {
+    scrollTo(200, 200);
+    return [scrollX, scrollY, document.documentElement.scrollWidth, innerWidth];
+  })).toEqual([0, 0, 320, 320]);
+  await expect(story.getByRole('combobox')).toHaveAccessibleName('Viewpoint: Dorian');
+  await story.getByRole('combobox').tap();
+  await page.getByRole('option', { name: 'Narrator / No POV' }).tap();
+  await page.getByRole('button', { name: 'Open library' }).tap();
+  await page.getByRole('button', { name: 'Phone notebook' }).tap();
+  await expect(story.getByRole('combobox')).toHaveAccessibleName('Viewpoint: Narrator / No POV');
+
+  await paneNav.getByRole('button', { name: 'Coauthor' }).tap();
+  const writingDraft = page.getByLabel('Writing Coauthor draft');
+  await expect(writingDraft).toHaveValue('A coauthor draft.');
+  await writingDraft.fill('');
+  const writingGeometry = await metrics();
+  await page.screenshot({ path: testInfo.outputPath('writing-placeholder-dark-320.png') });
+  await writingDraft.fill('A coauthor draft.');
+  expect(await metrics()).toEqual(writingGeometry);
+
+  await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm' }).tap();
+  await paneNav.getByRole('button', { name: 'Coauthor' }).tap();
+  const brainstormDraft = page.getByLabel('Brainstorm draft');
+  await expect(coauthor.getByRole('button', { name: 'Summarize', exact: true })).toBeInViewport({ ratio: 1 });
+  const brainstormGeometry = await metrics();
+  await page.screenshot({ path: testInfo.outputPath('brainstorm-placeholder-dark-320.png') });
+  await brainstormDraft.fill('A different draft.');
+  await expect(coauthor.getByRole('button', { name: 'Discuss', exact: true })).toBeInViewport({ ratio: 1 });
+  expect(await metrics()).toEqual(brainstormGeometry);
+  await paneNav.getByRole('button', { name: 'Ideas', exact: true }).tap();
+  const ideas = page.getByRole('region', { name: 'Ideas', exact: true });
+  const materialGeometry = await metrics();
+  await expect(page.getByRole('button', { name: 'Ideas', exact: true })).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Memory', exact: true })).toHaveCount(1);
+  await ideas.getByRole('button', { name: 'Add idea', exact: true }).tap();
+  const ideaEditor = page.getByRole('dialog', { name: 'Add idea' });
+  const idea = 'Leave a lamp on the pier for the returning boats.';
+  await ideaEditor.getByRole('textbox', { name: 'Idea', exact: true }).fill(idea);
+  await ideaEditor.getByRole('button', { name: 'Save idea', exact: true }).tap();
+  await expect(ideas.getByText(idea, { exact: true })).toBeVisible();
+  expect(await metrics()).toEqual(materialGeometry);
+  await page.screenshot({ path: testInfo.outputPath('phone-brainstorm-ideas.png') });
+
+  await paneNav.getByRole('button', { name: 'Memory', exact: true }).tap();
+  const memory = page.getByRole('region', { name: 'Memory', exact: true });
+  await expect(memory.getByRole('button', { name: 'Save', exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(memory.getByRole('textbox', { name: 'Foundation', exact: true })).toBeVisible();
+  expect(await metrics()).toEqual(materialGeometry);
+  await page.screenshot({ path: testInfo.outputPath('phone-brainstorm-memory.png') });
+});
+});
+
+test('a reusable project creates independent stories and the built shell reopens offline', async ({ page, context }) => {
+  const fake = await fakeProvider(page);
+  await setup(page, 'Working story', false);
+  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'New story' }).click();
+  await page.getByLabel('Title', { exact: true }).fill('Island project');
+  await page.getByLabel('Start with').selectOption('project');
+  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await page.getByRole('button', { name: 'Memory', exact: true }).click();
+  await page.getByLabel('Foundation', { exact: true }).fill('An island where the lamps never dim.');
+  await page.getByLabel('Opening', { exact: true }).fill('The ferry passed the smallest island.');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  for (const title of ['The lamp keeper', 'The lamp keeper again']) {
+    await page.getByRole('button', { name: 'Review & create story' }).click();
+    await page.getByLabel('Title', { exact: true }).fill(title);
+    await page.getByRole('button', { name: 'Create independent story' }).click();
+    await expect(page.getByTestId('story-pane').getByText('The ferry passed the smallest island.', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Library', exact: true }).click();
+    await expect(page.getByRole('button', { name: title, exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Island project', exact: true }).click();
+  }
+  expect(fake.calls).toEqual([]);
+  await page.evaluate(async () => { await navigator.serviceWorker.ready; });
+  await context.setOffline(true);
+  await page.reload();
+  await page.getByLabel('Vault passphrase').fill(passphrase);
+  await page.getByRole('button', { name: 'Unlock' }).click();
+  await page.getByRole('button', { name: 'The lamp keeper', exact: true }).click();
+  await expect(page.getByTestId('story-pane').getByText('The ferry passed the smallest island.', { exact: true })).toBeVisible();
+});

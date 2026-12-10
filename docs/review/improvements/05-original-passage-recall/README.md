@@ -1,0 +1,5 @@
+# 05 — Recall original prose when useful
+
+**Deferred.** Builds naturally on relevant source-linked facts but need not wait for entity tags if a simple local selection works.
+
+Facts capture what happened; excerpts can restore how it felt (an old promise, mannerism, emotionally meaningful dialogue or atmosphere). Retrieve a short bounded excerpt from the retained 2.1 version that supports a selected fact, using exact turn/part references. Do not ask a model to invent a quote or store a second copy of the story as memory. Distinguish historical prose from current instruction and current state; do not give a character knowledge merely because the narrator sees a source. Never retrieve discarded or incompatible versions. Keep author foundation, current action and recent prose higher in the budget. No unrelated story hydration. Optional/diagnostic selection, no new mandatory foreground call or vector database. Measure useful retrieval versus repetition and context clutter in a few serial scenes. Show selected provenance in ordinary Diagnostics, never raw text in Sync Diagnostics.

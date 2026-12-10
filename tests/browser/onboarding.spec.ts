@@ -1,0 +1,517 @@
+import { expect, test, type Page } from '@playwright/test';
+import { DriveFixture } from '../driveFixture';
+import { initialGlobals, newSource } from '../../src/domain';
+import { encodeTransfer } from '../../src/transfer';
+
+const password = 'synthetic onboarding vault';
+const testPrompt = [{ role: 'user', content: 'This is a connection test.\nReturn only this JSON object:\n{"status":"ok"}' }];
+const success = { choices: [{ message: { content: '<think>fixture</think>{"status":"ok"}' }, finish_reason: 'stop' }] };
+const menu = (page: Page) => page.getByLabel('App menu');
+const guide = (page: Page) => page.getByRole('dialog', { name: 'Guide', exact: true });
+const gettingStarted = (page: Page) => page.getByRole('dialog', { name: 'Getting started' });
+const status = (page: Page) => page.getByRole('status', { name: 'AI connection test result' });
+const press = (page: Page, name: string) => page.getByRole('button', { name, exact: true }).click();
+
+async function createVault(page: Page) {
+  await page.goto('/');
+  await page.getByLabel('Vault passphrase').fill(password);
+  await page.getByLabel('Confirm passphrase').fill(password);
+  await press(page, 'Create vault');
+  await expect(gettingStarted(page).getByRole('heading', { name: 'Welcome to Private Fiction' })).toBeVisible();
+}
+
+async function unlockVault(page: Page) {
+  await page.getByLabel('Vault passphrase').fill(password);
+  await press(page, 'Unlock');
+  await expect(gettingStarted(page)).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Library' })).toBeVisible();
+}
+
+async function openMenu(page: Page, action: string) {
+  await menu(page).click();
+  await press(page, action);
+}
+
+async function newEntry(page: Page, title: string, kind = 'story') {
+  await press(page, 'New story');
+  await page.getByLabel('Title', { exact: true }).fill(title);
+  if (kind === 'project') await page.getByLabel('Start with').selectOption(kind);
+  await press(page, 'Create');
+  await expect(page.getByLabel(kind === 'story' ? 'Story draft' : 'Brainstorm draft')).toBeVisible();
+}
+
+test('onboarding saves only the chosen connection, keeps drafts on Back, and preserves theme through a save retry', async ({ page }) => {
+  const calls: { url: string; authorization?: string; body: Record<string, unknown> }[] = [];
+  await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/, async route => {
+    const request = route.request();
+    if (!request.url().endsWith('/chat/completions')) return route.abort();
+    calls.push({ url: request.url(), authorization: request.headers()['authorization'], body: request.postDataJSON() });
+    const json = request.url().includes('openrouter') ? { choices: [{ message: { content: '{"status":"wrong"}' } }] } : success;
+    await route.fulfill({ json });
+  });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await createVault(page);
+  await press(page, 'Get started');
+  const model = page.getByLabel('Model ID');
+  const provider = page.getByLabel('Provider', { exact: true });
+  const key = page.getByLabel('API key', { exact: true });
+  await expect(model).toHaveValue('google-gemma-4-31b-it');
+  await expect(page.getByText('Inference Only')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Save & continue' })).toBeDisabled();
+  await model.fill('  venice/Custom-ID  ');
+  await expect(key).toHaveAttribute('type', 'password');
+  await key.fill(' synthetic-venice ');
+  await press(page, 'Back');
+  await press(page, 'Get started');
+  await expect(model).toHaveValue('  venice/Custom-ID  ');
+  await expect(key).toHaveValue(' synthetic-venice ');
+  await press(page, 'Test');
+  await expect(status(page)).toHaveText('Connection and JSON response verified.');
+  await press(page, 'Switch to dark theme');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(status(page)).toHaveText('Connection and JSON response verified.');
+
+  await provider.selectOption('openrouter');
+  await expect(status(page)).toBeEmpty();
+  await expect(model).toHaveValue('google/gemma-4-31b-it');
+  await expect(page.getByText(/regular inference API key/)).toBeVisible();
+  await key.fill('synthetic-openrouter');
+  await press(page, 'Test');
+  await expect(status(page)).toHaveText('Connected, but the model did not return the expected JSON.');
+  await provider.selectOption('huggingface');
+  await expect(model).toHaveValue('google/gemma-4-31B-it');
+  await expect(page.getByText('Make calls to Inference Providers')).toBeVisible();
+  const token = page.getByRole('link', { name: 'Create a Hugging Face token' });
+  await expect(token).toHaveAttribute('href', 'https://huggingface.co/settings/tokens');
+  await expect(token).toHaveAttribute('target', '_blank');
+  await expect(token).toHaveAttribute('rel', 'noopener noreferrer');
+  await key.fill('synthetic-hf');
+  await press(page, 'Test');
+  await expect(status(page)).toHaveText('Connection and JSON response verified.');
+  await provider.selectOption('venice');
+  await expect(model).toHaveValue('  venice/Custom-ID  ');
+  await expect(key).toHaveValue(' synthetic-venice ');
+  await expect(status(page)).toBeEmpty();
+
+  await page.evaluate(() => {
+    const original = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, key) {
+      if (key === '1') {
+        IDBObjectStore.prototype.put = original;
+        throw new DOMException('synthetic storage failure', 'QuotaExceededError');
+      }
+      return original.call(this, value, key);
+    };
+  });
+  await press(page, 'Save & continue');
+  await expect(gettingStarted(page).getByRole('alert')).toContainText('storage limit');
+  await expect(model).toHaveValue('  venice/Custom-ID  ');
+  await press(page, 'Save & continue');
+  await expect(gettingStarted(page).getByRole('heading', { name: 'Your stories, on all your devices' })).toBeVisible();
+  await press(page, 'Skip');
+  await expect(page.getByRole('heading', { name: 'Writing your story' })).toBeVisible();
+  await press(page, 'Contents');
+  await press(page, 'Create and reuse story generators with your Coauthor');
+  await press(page, 'Finish');
+  await expect(gettingStarted(page)).toHaveCount(0);
+  await expect(page.getByText('Your library is empty.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'New story' })).toBeFocused();
+
+  await page.reload();
+  await unlockVault(page);
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await openMenu(page, 'Settings');
+  await expect(model).toHaveValue('venice/Custom-ID');
+  await expect(page.getByRole('button', { name: 'Configured · Replace' })).toBeVisible();
+  await expect(key).toHaveCount(0);
+  await provider.selectOption('openrouter');
+  await expect(key).toHaveValue('');
+  await provider.selectOption('huggingface');
+  await key.fill('synthetic-hf-saved');
+  await press(page, 'Save settings');
+  await openMenu(page, 'Settings');
+  await provider.selectOption('venice');
+  await expect(page.getByRole('button', { name: 'Configured · Replace' })).toBeVisible();
+  await press(page, 'Configured · Replace');
+  await expect(key).toHaveValue('');
+  const atRest = await page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('private-fiction-v2-local');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const records = await new Promise((resolve, reject) => {
+      const request = db.transaction('records').objectStore('records').getAll();
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    db.close();
+    return JSON.stringify([records, { ...localStorage }, { ...sessionStorage }]);
+  });
+  expect(atRest).not.toMatch(/synthetic-venice|synthetic-hf-saved/);
+  expect(calls.map(({ url, authorization, body }) => [url, authorization, body.model])).toEqual([
+    ['https://api.venice.ai/api/v1/chat/completions', 'Bearer synthetic-venice', 'venice/Custom-ID'],
+    ['https://openrouter.ai/api/v1/chat/completions', 'Bearer synthetic-openrouter', 'google/gemma-4-31b-it'],
+    ['https://router.huggingface.co/v1/chat/completions', 'Bearer synthetic-hf', 'google/gemma-4-31B-it'],
+  ]);
+  for (const { body } of calls) expect(body).toMatchObject({ stream: false, max_tokens: 128, messages: testPrompt });
+});
+
+test('editing, cancelling, skipping and locking fence a pending connection test', async ({ page }) => {
+  const replies: (() => void)[] = [];
+  await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/, async route => {
+    if (!route.request().url().endsWith('/chat/completions')) return route.abort();
+    await new Promise<void>(resolve => replies.push(resolve));
+    await route.fulfill({ json: success }).catch(() => {});
+  });
+  await page.clock.install();
+  await createVault(page);
+  await press(page, 'Get started');
+  const key = page.getByLabel('API key', { exact: true });
+  const startTest = async (n: number) => {
+    await page.getByRole('button', { name: 'Test', exact: true }).evaluate(button => {
+      (button as HTMLButtonElement).click();
+      (button as HTMLButtonElement).click();
+    });
+    await expect.poll(() => replies.length).toBe(n);
+    await expect(page.getByRole('button', { name: 'Testing…' })).toBeDisabled();
+  };
+  await key.fill('synthetic-pending');
+  await startTest(1);
+  await page.getByLabel('Model ID').fill('changed-while-pending');
+  replies[0]();
+  await expect(status(page)).toBeEmpty();
+  await startTest(2);
+  await press(page, 'Cancel test');
+  replies[1]();
+  await expect(status(page)).toHaveText('Test cancelled.');
+  await startTest(3);
+  await press(page, 'Skip');
+  replies[2]();
+  await press(page, 'Back');
+  await expect(key).toHaveValue('');
+  await expect(status(page)).toBeEmpty();
+  await key.fill('synthetic-close');
+  await startTest(4);
+  await page.keyboard.press('Escape');
+  replies[3]();
+  await expect(gettingStarted(page)).toHaveCount(0);
+
+  await openMenu(page, 'Settings');
+  await expect(key).toHaveValue('');
+  await page.getByLabel('Lock after inactivity').selectOption('1');
+  await press(page, 'Save settings');
+  await openMenu(page, 'Guide');
+  await press(page, 'Connect an AI provider');
+  await key.fill('synthetic-lock');
+  await startTest(5);
+  await page.clock.fastForward(61_000);
+  await expect(guide(page)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Unlock', exact: true })).toBeVisible();
+  replies[4]();
+  await unlockVault(page);
+  await openMenu(page, 'Settings');
+  await expect(key).toHaveValue('');
+  await expect(status(page)).toBeEmpty();
+  expect(replies).toHaveLength(5);
+});
+
+test('Guide preserves the writing workspace, grouped menus and origin focus', async ({ page, context }, testInfo) => {
+  const external: string[] = [];
+  await context.route(/https?:\/\/(?!127\.0\.0\.1:4197)/, route => {
+    external.push(route.request().url());
+    return route.abort();
+  });
+  await createVault(page);
+  await press(page, 'Skip for now');
+  const groups = () => page.locator('.app-menu .menu-group').evaluateAll(items =>
+    items.map(group => [...group.querySelectorAll('button')].map(button => button.textContent?.trim())));
+  const app = ['Settings', 'Guide'];
+  const maintenance = ['Diagnostics', 'Sync diagnostics'];
+  await menu(page).press('Enter');
+  expect(await groups()).toEqual([app, maintenance, ['Lock vault']]);
+  expect(await page.locator('.menu-items button svg[aria-hidden="true"]').count()).toBe(5);
+  await menu(page).press('Escape');
+  await expect(menu(page)).toBeFocused();
+  await newEntry(page, 'The clock tower');
+  const story = page.getByLabel('Story draft');
+  await story.fill('The light flickered.');
+  await page.getByTestId('story-pane').locator('.submit').click();
+  const error = page.getByRole('alert').filter({ hasText: 'Add an API key' });
+  const errorGuide = error.getByRole('button', { name: 'Guide' });
+  await errorGuide.click();
+  await expect(guide(page).getByRole('heading', { name: 'Connect your AI' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(errorGuide).toBeFocused();
+  await expect(story).toHaveValue('The light flickered.');
+  await press(page, 'Dismiss notice');
+
+  const coauthor = page.getByLabel('Writing Coauthor draft');
+  await coauthor.fill('Hold on the empty doorway.');
+  const reading = page.getByTestId('story-pane').locator('.reading');
+  await press(page, 'Add passage');
+  await page.getByLabel('Passage', { exact: true }).fill('The staircase was quiet.\n\n'.repeat(100));
+  await press(page, 'Save passage');
+  await expect(reading).toContainText('The staircase was quiet.');
+  await reading.evaluate(element => { element.scrollTop = 180; });
+  const scrollTop = await reading.evaluate(element => element.scrollTop);
+  await menu(page).click();
+  expect(await groups()).toEqual([app, ['Rename', 'POV & agency', 'Fork / Save as…', 'Create story generator'],
+    ['Optimize story storage', ...maintenance], ['Remove from library'], ['Lock vault']]);
+  await press(page, 'Guide');
+  await expect(guide(page).getByRole('heading', { name: 'Private Fiction Guide' })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('guide-desktop-light.png') });
+  await press(page, 'Switch to dark theme');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await page.screenshot({ path: testInfo.outputPath('guide-desktop-dark.png') });
+  await press(page, 'Meet your Coauthor');
+  await expect(guide(page)).toContainText('Coauthor discussion is noncanonical, but it influences the story.');
+  await page.keyboard.press('Escape');
+  await expect(menu(page)).toBeFocused();
+  await expect(story).toHaveValue('The light flickered.');
+  await expect(coauthor).toHaveValue('Hold on the empty doorway.');
+  expect(await reading.evaluate(element => element.scrollTop)).toBe(scrollTop);
+
+  await openMenu(page, 'POV & agency');
+  const editor = page.getByRole('dialog', { name: 'POV & agency' });
+  await editor.getByLabel('Narrative voice').selectOption('alternating-fixed');
+  await editor.getByLabel('Tense').selectOption('past');
+  const examples = editor.getByRole('button', { name: 'Narrative voice examples' });
+  await examples.press('Space');
+  const voice = page.getByRole('dialog', { name: 'Narrative voice examples' });
+  await expect(voice.getByRole('heading', { name: 'Alternating first person — Fixed AI character' })).toBeVisible();
+  await expect(voice).toContainText('even if you change to another author-controlled character');
+  await voice.getByLabel('Example').selectOption('shared-first');
+  await expect(voice).toContainText('From where I stood');
+  await page.keyboard.press('Escape');
+  await expect(voice).toHaveCount(0);
+  await expect(examples).toBeFocused();
+  await expect(editor.getByLabel('Narrative voice')).toHaveValue('alternating-fixed');
+  await expect(editor.getByLabel('Tense')).toHaveValue('past');
+  await page.keyboard.press('Escape');
+  await openMenu(page, 'POV & agency');
+  await expect(editor.getByLabel('Narrative voice')).toHaveValue('third');
+  await page.keyboard.press('Escape');
+
+  await press(page, 'Open library');
+  await press(page, 'Import');
+  const legacy = newSource('A saved first-person story', 'story', initialGlobals().settings);
+  legacy.partnership.voice = 'first';
+  const importer = page.getByRole('dialog', { name: 'Import story' });
+  await importer.getByLabel('Story archive').setInputFiles({
+    name: 'legacy-voice.json', mimeType: 'application/json', buffer: Buffer.from(encodeTransfer({ source: legacy })),
+  });
+  await importer.getByRole('button', { name: 'Import story' }).click();
+  await openMenu(page, 'POV & agency');
+  await expect(editor.getByLabel('Narrative voice')).toHaveValue('first');
+  await examples.click();
+  await expect(voice).toContainText('This saved preset follows the selected first-person perspective');
+  await voice.getByLabel('Example').selectOption('third');
+  await press(page, 'Done');
+  await expect(editor.getByLabel('Narrative voice')).toHaveValue('first');
+  await page.keyboard.press('Escape');
+
+  await press(page, 'Open library');
+  await newEntry(page, 'Clock tower generator', 'project');
+  await menu(page).click();
+  expect(await groups()).toEqual([app, ['Rename', 'Save as / Duplicate…'], maintenance, ['Remove from library'], ['Lock vault']]);
+  await press(page, 'Guide');
+  await expect(guide(page).getByRole('heading', { name: 'Private Fiction Guide' })).toBeVisible();
+  await press(page, 'Close');
+  await expect(page.getByLabel('Brainstorm draft')).toBeVisible();
+  expect(external).toEqual([]);
+
+  const reader = await context.newPage();
+  await reader.goto('/');
+  await unlockVault(reader);
+  await expect(reader.getByRole('status', { name: 'Read-only tab' })).toBeVisible();
+  await openMenu(reader, 'Guide');
+  await press(reader, 'POV and agency');
+  await expect(guide(reader)).toContainText('Voice determines how the narrative is told.');
+  await press(reader, 'Back');
+  await press(reader, 'Connect an AI provider');
+  await expect(reader.getByLabel('Provider', { exact: true })).toBeDisabled();
+  await expect(reader.getByRole('button', { name: 'Test', exact: true })).toBeDisabled();
+  await expect(reader.getByRole('button', { name: /Switch to .* theme/ })).toBeDisabled();
+  await press(reader, 'Skip');
+  await expect(guide(reader).getByRole('heading', { name: 'Private Fiction Guide' })).toBeVisible();
+  expect(external).toEqual([]);
+});
+
+test('Drive setup lets the writer continue during first sync and leaves a restored vault at Library', async ({ page, browser }) => {
+  test.skip(!process.env.VITE_GOOGLE_DRIVE_CLIENT_ID, 'Requires the synthetic OAuth client ID in the production build');
+  const fixture = new DriveFixture();
+  let oauthRequests = 0;
+  let pauseSync: (() => void) | undefined;
+  let released = false;
+  async function intercept(target: Page, initiallyCancel: boolean) {
+    await target.route(/https?:\/\/(?!127\.0\.0\.1:4197)/, route => route.abort());
+    await target.route('https://accounts.google.com/gsi/client', route => {
+      oauthRequests++;
+      return route.fulfill({ contentType: 'application/javascript', body: `
+        let attempts = 0;
+        window.google = {accounts:{oauth2:{initTokenClient: o => ({requestAccessToken: ({prompt}) => {
+          if (o.scope !== 'https://www.googleapis.com/auth/drive.appdata') throw new Error('Unexpected scope');
+          if (${initiallyCancel} && ++attempts === 1) o.error_callback({type:'popup_closed'});
+          else o.callback({access_token:'fixture-onboarding',expires_in:3600,scope:o.scope});
+        }})}}};` });
+    });
+    await target.route('https://www.googleapis.com/**', async route => {
+      const request = route.request();
+      if (!released && new URL(request.url()).searchParams.get('q')?.includes("value='3'")) {
+        await new Promise<void>(resolve => { pauseSync = resolve; });
+      }
+      await route.fulfill(await fixture.request(request.url(), request.method(), request.postData() ?? ''));
+    });
+  }
+  await intercept(page, true);
+  await createVault(page);
+  await press(page, 'Get started');
+  await press(page, 'Skip');
+  expect(oauthRequests).toBe(0);
+  expect(fixture.events).toHaveLength(0);
+  const connect = gettingStarted(page).getByRole('button', { name: 'Connect Google Drive', exact: true });
+  await connect.click();
+  await expect(gettingStarted(page)).toContainText('Google sign-in closed before granting access.');
+  await connect.click();
+  await expect(gettingStarted(page).getByRole('status', { name: 'Drive status' })).toHaveText('Connected · Syncing…');
+  await expect.poll(() => Boolean(pauseSync)).toBe(true);
+  await press(page, 'Next');
+  await press(page, 'Start writing');
+  await expect(page.getByRole('status', { name: 'Syncing…', exact: true })).toBeVisible();
+  released = true;
+  pauseSync!();
+  await expect(page.getByRole('status', { name: 'Synced', exact: true })).toBeVisible();
+  expect(oauthRequests).toBe(1);
+
+  const other = await browser.newContext({ baseURL: 'http://127.0.0.1:4197' });
+  try {
+    const restored = await other.newPage();
+    await intercept(restored, false);
+    await restored.goto('/');
+    await press(restored, 'Open an existing Google Drive vault…');
+    await press(restored, 'Choose Google account');
+    await restored.getByLabel('Vault passphrase').fill(password);
+    await press(restored, 'Unlock Drive vault');
+    await expect(restored.getByRole('heading', { name: 'Library' })).toBeVisible();
+    await expect(gettingStarted(restored)).toHaveCount(0);
+    await openMenu(restored, 'Guide');
+    await expect(guide(restored).getByRole('heading', { name: 'Private Fiction Guide' })).toBeVisible();
+  } finally {
+    await other.close();
+  }
+});
+
+test.describe('phone-width Guide', () => {
+  test.use({ viewport: { width: 320, height: 720 }, isMobile: true, hasTouch: true, colorScheme: 'light' });
+
+  test('works offline, fits a shortened viewport, and shows each narrative voice in both themes', async ({ page, context }, testInfo) => {
+    const external: string[] = [];
+    await context.route(/https?:\/\/(?!127\.0\.0\.1:4197)/, route => {
+      external.push(route.request().url());
+      return route.abort();
+    });
+    await page.goto('/');
+    await page.evaluate(async () => { await navigator.serviceWorker.ready; });
+    await page.reload();
+    await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
+    await context.setOffline(true);
+    await createVault(page);
+    const capture = (name: string) => page.screenshot({ path: testInfo.outputPath(name + '.png') });
+    await capture('welcome-light-320');
+    await press(page, 'Switch to dark theme');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await capture('welcome-dark-320');
+    await press(page, 'Get started');
+    const form = gettingStarted(page);
+    const key = form.getByLabel('API key', { exact: true });
+    const save = form.getByRole('button', { name: 'Save & continue' });
+    await form.getByLabel('Provider', { exact: true }).selectOption('huggingface');
+    await key.fill('synthetic-offline');
+    const setViewport = (height: number, offsetTop: number) => page.evaluate(({ height, offsetTop }) => {
+      const viewport = visualViewport!;
+      Object.defineProperties(viewport, {
+        height: { value: height, configurable: true }, offsetTop: { value: offsetTop, configurable: true },
+      });
+      viewport.dispatchEvent(new Event('resize'));
+    }, { height, offsetTop });
+    await expect(key).toBeFocused();
+    await setViewport(350, 170);
+    await expect(page.locator('html')).toHaveAttribute('data-keyboard', 'open');
+    const visible = async () => {
+      const [field, button] = await Promise.all([key.boundingBox(), save.boundingBox()]);
+      const body = await form.locator('.guide-content').boundingBox();
+      return Boolean(field && button && body && field.y >= body.y && field.y + field.height <= body.y + body.height &&
+        button.y + button.height <= 520 && button.height >= 44);
+    };
+    await expect.poll(visible).toBe(true);
+    await setViewport(720, 0);
+    await expect(page.locator('html')).toHaveAttribute('data-keyboard', 'closed');
+    await press(page, 'Test');
+    await expect(status(page)).toHaveText('Could not reach the provider to complete the test. Try again.');
+    await capture('provider-error-dark-320');
+    await press(page, 'Switch to light theme');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await expect(status(page)).toHaveText('Could not reach the provider to complete the test. Try again.');
+    await capture('provider-error-light-320');
+    await press(page, 'Skip');
+    await expect(form.getByRole('status', { name: 'Drive status' })).toContainText('offline');
+    await expect(form.getByRole('button', { name: 'Connect Google Drive' })).toBeDisabled();
+    await press(page, 'Next');
+    for (const heading of ['Writing your story', 'Meet your Coauthor', 'Ideas', 'Brainstorm', 'Foundation and memory', 'POV and agency']) {
+      await expect(form.getByRole('heading', { name: heading, exact: true })).toBeVisible();
+      await press(page, 'Next');
+    }
+    await expect(form.getByRole('heading', { name: 'Create and reuse story generators with your Coauthor' })).toBeVisible();
+    await press(page, 'Finish');
+    await page.reload();
+    await unlockVault(page);
+    await newEntry(page, 'The night station');
+    await menu(page).tap();
+    await capture('story-menu-light-320');
+    await press(page, 'Guide');
+    await press(page, 'POV and agency');
+    const link = guide(page).getByRole('button', { name: 'Alternating first person — Fixed AI character' });
+    await expect.poll(async () => (await link.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    await link.tap();
+    const popup = page.getByRole('dialog', { name: 'Narrative voice examples' });
+    await expect(popup.getByRole('heading', { name: 'Alternating first person — Fixed AI character' })).toBeVisible();
+    await capture('voice-examples-light-320');
+    await popup.getByRole('button', { name: 'Done' }).tap();
+    await press(page, 'Switch to dark theme');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await link.tap();
+    await capture('voice-examples-dark-320');
+    const selector = popup.getByLabel('Example');
+    for (const [value, prose] of [
+      ['third', 'as she entered'], ['shared-first', 'From where I stood'],
+      ['alternating', 'as Mara entered'], ['alternating-fixed', 'as Mara entered'],
+      ['alternating-first-second', 'as you entered'],
+    ]) {
+      await selector.selectOption(value);
+      await expect(popup).toContainText(prose);
+    }
+    await press(page, 'Done');
+    await guide(page).getByRole('button', { name: 'Close dialog' }).click();
+    await menu(page).tap();
+    await capture('story-menu-dark-320');
+    await page.setViewportSize({ width: 320, height: 300 });
+    await expect(page.locator('.menu-items').getByRole('button', { name: 'Lock vault' })).not.toBeInViewport();
+    await page.locator('.menu-items').getByRole('button', { name: 'Lock vault' }).scrollIntoViewIfNeeded();
+    await expect(page.locator('.menu-items').getByRole('button', { name: 'Lock vault' })).toBeInViewport();
+    await page.setViewportSize({ width: 320, height: 720 });
+    await press(page, 'POV & agency');
+    await capture('pov-editor-dark-320');
+    await page.keyboard.press('Escape');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openMenu(page, 'Guide');
+    await expect(guide(page).getByRole('button', { name: 'Connect an AI provider' })).toBeInViewport();
+    await press(page, 'Switch to light theme');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await press(page, 'Close');
+    await openMenu(page, 'POV & agency');
+    await page.setViewportSize({ width: 320, height: 720 });
+    await capture('pov-editor-light-320');
+    expect(external.every(url => url === 'https://router.huggingface.co/v1/chat/completions')).toBe(true);
+  });
+});

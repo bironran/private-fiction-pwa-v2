@@ -1,0 +1,40 @@
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+p=Path(__file__).resolve().parent; url='prototype'; html=(p/'prototype/index.html').read_text(); css=(p/'prototype/styles.css').read_text(); js=(p/'prototype/app.js').read_text()
+def load(page,code):
+ page.goto('about:blank'); page.set_content(html.replace('<link rel="stylesheet" href="styles.css">','<style>'+css+'</style>').replace('<script src="app.js"></script>','')); page.add_script_tag(content=js.replace('new URLSearchParams(location.search)', 'new URLSearchParams("screen='+code+'&capture=1")'))
+with sync_playwright() as pw:
+ b=pw.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox','--disable-dev-shm-usage'])
+ page=b.new_page(viewport={'width':1440,'height':1000}); errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+ load(page,'D01'); page.wait_for_selector('.story-submit'); page.locator('#draft-story').fill('draft remains'); page.locator('[data-act=recentPOV]').click(); assert page.locator('.recent-menu button').count()==5; page.locator('[data-act="choose:none"]').click(); assert 'Narrator / No POV' in page.locator('.povbutton').inner_text(); assert page.locator('#draft-story').input_value()=='draft remains';page.locator('[data-act=recentPOV]').click();page.locator('[data-act=morePOV]').click();page.locator('[data-act="choose:Leah"]').click();page.locator('[data-act=recentPOV]').click(); assert page.locator('.recent-menu button').first.inner_text().startswith('Leah');page.keyboard.press('Escape'); print('POV recent/none/more, preserves draft PASS')
+ page.locator('#draft-coauthor').fill('Slow down'); assert page.locator('.story-submit').inner_text()=='Discuss and write'; page.locator('[data-act="mode:Instruction"]').click();assert page.locator('.story-submit').inner_text()=='Discuss and instruct';page.locator('#draft-story').fill('');assert page.locator('.story-submit').inner_text()=='Discuss and continue';page.locator('#draft-story').fill('draft remains');page.locator('.discuss-submit').click();assert page.locator('#draft-story').input_value()=='draft remains';assert page.locator('#draft-coauthor').input_value()=='';page.locator('#draft-coauthor').fill('Keep it quiet');page.locator('.story-submit').click();assert page.locator('#draft-story').input_value()=='';assert page.locator('#draft-coauthor').input_value()=='';assert page.locator('.msg').filter(has_text='Keep it quiet').count()==1;assert page.locator('.who').filter(has_text='You · before narrative').count()==1; print('combined send labels/standalone/ordered demo PASS')
+ page.locator('.topbar [data-act="go:D03"]').click();assert page.locator('.epoch').count()==2; assert 'Turn 13' in page.locator('.epoch').last.inner_text(); assert page.locator('.discuss-submit').inner_text()=='Summarize';page.locator('.discuss-submit').click();assert page.locator('#floating-summary').count()==1;page.locator('#draft-coauthor').fill('One quiet beat');assert page.locator('.discuss-submit').inner_text()=='Discuss';page.locator('.discuss-submit').click();print('summary immediately after send:',page.locator('#floating-summary').inner_text());assert ('UPDATING' in page.locator('#floating-summary').inner_text() or 'One quiet beat' in page.locator('#floating-summary').inner_text());assert page.locator('.brain-transcript .collapsed').filter(has_text='A quiet follow-up').count()==1;page.locator('#draft-coauthor').fill('Keep this draft while summary runs');page.wait_for_timeout(800);assert page.locator('#draft-coauthor').input_value()=='Keep this draft while summary runs';assert 'One quiet beat' in page.locator('#floating-summary').inner_text();page.locator('#floating-summary [data-act=reviewSummary]').first.click();page.locator('[data-act=confirmSummary]').click();assert page.locator('#floating-summary').count()==0;assert page.locator('.brain-transcript .anchored').count()==1;page.locator('#draft-coauthor').fill('New unaccepted material');page.locator('.discuss-submit').click();page.wait_for_timeout(800);assert page.locator('#floating-summary').count()==1;page.locator('.topbar [data-act="go:D01"]').click();assert page.locator('.anchored').count()==1;assert 'New unaccepted material' not in page.locator('.workspace').inner_text();page.locator('[data-act=turnmenu]').click();page.locator('[data-act=rollback]').click();page.locator('.topbar [data-act="go:D03"]').click();assert page.locator('.epoch.deleted').filter(has_text='Deleted turn 13').count()==1;assert page.locator('button.epoch').filter(has_text='Turn 13').count()==0;page.locator('button.epoch').filter(has_text='Turn 12').last.click();assert page.locator('#turn-t12').count()==1; print('epoch, summary, immediate idea, rollback link, visibility PASS')
+ # mobile actual viewport
+ page.set_viewport_size({'width':390,'height':844});load(page,'M06');assert page.locator('.story-submit').inner_text()=='Discuss and write';page.locator('.mobiletabs [data-act="tab:coauthor"]').click();assert page.locator('#draft-coauthor').is_visible();page.locator('.discuss-submit').click();page.locator('.mobiletabs [data-act="tab:story"]').click();assert page.locator('.story-submit').inner_text()=='Write';assert page.locator('#draft-story').input_value();print('mobile combined/standalone PASS')
+ # Stable geometry: compare visible fixed regions, not scrolling contents.
+ def geometry():
+  return page.evaluate("""() => [...document.querySelectorAll('.topbar,.mobiletabs,.panehead,.scroller,.composer,.composer textarea,.composefoot,.composefoot button')].filter(e=>e.getClientRects().length).map(e=>{const r=e.getBoundingClientRect();return [r.y,r.height].map(Math.round)})""")
+ def no_extra():
+  assert 'Pending discussion' not in page.locator('.workspace').inner_text();assert page.locator('.pending-discuss').count()==0
+ for code,w,h in [('D01',1440,1000),('D10',1440,1000),('D01',820,660),('M01',390,844),('M05',390,500)]:
+  page.set_viewport_size({'width':w,'height':h});load(page,code);base=geometry();no_extra()
+  if code.startswith('D'):
+   page.locator('#draft-coauthor').fill('Long discussion '+('words '*100));assert geometry()==base,(code,'discussion changed',base,geometry())
+  page.locator('#draft-story').fill('Long story '+('words '*300));assert geometry()==base,(code,'long draft',base,geometry())
+  page.locator('#draft-story').fill('');assert geometry()==base,(code,'continue',base,geometry())
+  page.locator('[data-act="mode:Instruction"]').click();page.locator('#draft-story').fill('Direction');assert geometry()==base,(code,'instruct',base,geometry())
+  page.locator('[data-act=recentPOV]').click();assert geometry()==base,(code,'popover',base,geometry());page.locator('[data-act="choose:none"]').click();assert geometry()==base,(code,'no POV',base,geometry());no_extra()
+  if code=='M01':
+   page.locator('.mobiletabs [data-act="tab:coauthor"]').click();assert geometry()==base,(code,'tab',base,geometry());page.locator('#draft-coauthor').fill('Keep it quiet');page.locator('.mobiletabs [data-act="tab:story"]').click();assert geometry()==base,(code,'combined',base,geometry());assert page.locator('.story-submit').inner_text()=='Discuss and instruct';no_extra()
+ print('fixed geometry across tested desktop/phone/short viewports PASS')
+ # captures
+ for code in [f'D{i:02d}' for i in range(1,17)]+[f'M{i:02d}' for i in range(1,8)]:
+  w,h=(1440,1000) if code.startswith('D') else (390,500 if code in ('M04','M05') else 844)
+  page.set_viewport_size({'width':w,'height':h});load(page,code);page.wait_for_selector('.app .workspace,.app .page');page.wait_for_timeout(80)
+  if code in ('D03','D04','D05'):page.locator('.brain-transcript').evaluate('(el)=>el.scrollTop=0')
+  if code=='D11':page.locator('.pane').last.locator('.scroller').evaluate('(el)=>el.scrollTop=el.scrollHeight')
+  if code in ('D15','D16'):page.locator('.brain-transcript').evaluate('(el)=>el.scrollTop=el.scrollHeight')
+  assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1'),code
+  page.screenshot(path=str(p/'screens'/f'{code}.png'))
+ print('23 captures; browser errors:',errors);assert not errors
+ b.close()

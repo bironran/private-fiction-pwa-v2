@@ -1,0 +1,17 @@
+# V1 quality baseline for v2
+
+V1 (a previous experimental version, private). The synthetic evidence below is self-contained.
+
+The inspected v1 revision is `60608acde52c3c14794d59d5d749f360ba8be7b5`. The expressive Post comparison used **Venice Google Gemma 4 31B Instruct**, ID `google-gemma-4-31b-it`, reasoning Off, 8,192 output tokens, top-level `reasoning.enabled=false`, `store=false` and the Venice system prompt and search disabled. The retained catalog gave 256,000 context tokens and 16,384 max completion tokens. Those are historical catalog values. The Post requests were nonstreaming, used ordinary text JSON, and did not specify temperature. B01 retains the identified model and reasoning settings, with streaming for Narrative and separate internal task budgets.
+
+## Representative synthetic evidence
+
+- **Fair.** An emcee asks a miniature donkey for a motion. The Coauthor-owned secretary seconds the donkey’s bray and records his tenure as mayor. Released v3 wondered whether the absent mayor was hiding from being replaced by a donkey. It found a playable interest within its own characters, following an appraisal of the joke. The native parser admitted the reply. The read-only experiment made no story writes.
+- **Ferry.** Following a quiet reunion, v3 wondered if Toma could put the bag down and eat. P04 proposed a hidden item from their father’s effects and a ticking clock. Its concrete idea gave the Coauthor something it could write and risked crowding out why Mae invited Toma to eat. Similar escalation on other quiet scenes weighed against promotion. P05’s warmth sometimes worked and often returned to praise or another question.
+- **Projection booth.** In v1’s separate serial v3 journey, the author said the workers were more interesting than a lost film. The Coauthor said, “I’d rather have Inez read the booth itself than treat the can like a treasure chest.” It proposed the floor groove and reel arms. V1 saved the discussion, then the next real Narrator request included that exchange and the author’s instruction to leave the film sealed. The saved scene used the groove and reel-arm tension, and the can stayed sealed. This is the continuity to preserve across standalone Discuss.
+- **Visible spoiler.** An older coastal-radio Post request supplied a dormant idea about a possible training station, with a restriction against repeating it. Post nevertheless named the explanation, with an empty action list. The visible reply was the failure. Rejecting an operation would have left it unchanged. V2 excludes ordinary Later ideas from these calls.
+- **Transport and admission.** The expressive run admitted 44 of 48 dispatched Posts. Three replies had malformed closing fences that the native parser rejected, and one request returned HTTP 502. None of those four reached admission. The experiment sent native requests on synthetic snapshots and made no application persistence or maintenance claims.
+
+Earlier Builder/Workshop evidence established reviewed foundation and opening behavior, manual control of copied material, and the use of the same creative stance across development. V2 keeps those rules in the project flow with an explicit reviewed creation step. Its narrower wire and retrieval policy still need a matched creative read.
+
+The [import notes](V1-IMPORTS.md) document source provenance. The examples and request settings above stand on their own.

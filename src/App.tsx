@@ -1,0 +1,313 @@
+import { BackgroundDialog, type FoundationView } from './BackgroundPane';
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { ConversationPane, DevelopmentPane, StoryPane, type Panel } from './Panes';
+import { Panels } from './Panels';
+import { Icon, type IconName } from './Icon';
+import { limitedContinuity, type Entry, type Workspace } from './domain';
+import type { Session } from './session';
+import { useViewport } from './ui';
+
+export function App({ session, lock, newVault }: { session: Session; lock: () => Promise<void>; newVault?: boolean }) {
+  const state = useSyncExternalStore(session.subscribe, session.getSnapshot);
+  const storagePressure = useSyncExternalStore(session.syncDiagnostics.subscribe, session.syncDiagnostics.storagePressure);
+  const { globals, source } = state;
+  const [workspace, setWorkspace] = useState<Workspace>('writing');
+  const [mobile, setMobile] = useState('story');
+  const [view, setView] = useState<'ideas' | 'memory'>('ideas');
+  const [phoneMenu, setPhoneMenu] = useState(() => matchMedia('(max-width: 760px)').matches);
+  const [foundationView, selectFoundation] = useState<FoundationView>('foundation');
+  const [panel, setPanel] = useState<Panel | undefined>(() => newVault ? { kind: 'guide', entry: 'welcome' } : undefined);
+  const [split, setSplit] = useState<Partial<Record<Workspace, number>>>({});
+  const [seen, setSeen] = useState<string>();
+  const [dismissedPressure, setDismissedPressure] = useState<typeof storagePressure>();
+  const shell = useRef<HTMLDivElement>(null);
+  const lastEntry = source && globals.entries.find(entry => entry.id === source.id);
+  const title = lastEntry?.title ?? source?.title;
+  const work = source?.kind === 'project' ? 'brainstorm' : workspace;
+  const pane = work === 'writing' ? (mobile === 'coauthor' ? 'coauthor' : 'story') :
+    (mobile === 'ideas' || mobile === 'memory' ? mobile : 'coauthor');
+  const latestReply = source?.writing.findLast(message => message.kind === 'partner');
+  const unread = Boolean(latestReply && latestReply.id !== seen && (mobile !== 'coauthor' || work !== 'writing'));
+  const menus = useRef<HTMLDetailsElement>(null);
+  const newStory = useRef<HTMLButtonElement>(null);
+
+  useViewport();
+
+  useEffect(() => {
+    const phone = matchMedia('(max-width: 760px)');
+    const update = () => setPhoneMenu(phone.matches);
+    phone.addEventListener('change', update);
+    return () => phone.removeEventListener('change', update);
+  }, []);
+
+  useEffect(() => {
+    const clearPanel = () => setPanel(undefined);
+    session.lockSignal.addEventListener('abort', clearPanel, { once: true });
+    return () => session.lockSignal.removeEventListener('abort', clearPanel);
+  }, [session]);
+
+  useEffect(() => { if (!storagePressure) setDismissedPressure(undefined); }, [storagePressure]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.theme = globals.settings.theme;
+    // Preserve the nonsensitive appearance on the lock screen.
+    return () => { root.dataset.theme = globals.settings.theme; };
+  }, [globals.settings.theme]);
+
+  useEffect(() => {
+    const ms = globals.settings.idleMinutes * 60_000;
+    let timer: ReturnType<typeof setTimeout>;
+    let last = Date.now();
+    const arm = () => {
+      clearTimeout(timer);
+      last = Date.now();
+      timer = setTimeout(() => void lock(), ms);
+    };
+    const check = () => {
+      if (document.visibilityState === 'hidden') session.checkpoint();
+      else if (Date.now() - last >= ms) void lock();
+      else session.resumeDriveOnForeground();
+    };
+    const events = ['pointerdown', 'keydown', 'touchstart'];
+    events.forEach(name => window.addEventListener(name, arm, { passive: true }));
+    document.addEventListener('visibilitychange', check);
+    window.addEventListener('pagehide', session.checkpoint);
+    window.addEventListener('pageshow', check);
+    arm();
+    return () => {
+      clearTimeout(timer);
+      events.forEach(name => window.removeEventListener(name, arm));
+      document.removeEventListener('visibilitychange', check);
+      window.removeEventListener('pagehide', session.checkpoint);
+      window.removeEventListener('pageshow', check);
+    };
+  }, [globals.settings.idleMinutes, lock, session]);
+
+  useEffect(() => {
+    if (latestReply && work === 'writing' && (mobile === 'coauthor' || !matchMedia('(max-width: 760px)').matches)) setSeen(latestReply.id);
+  }, [latestReply, work, mobile]);
+
+  function switchWorkspace(next: Workspace) {
+    if (next !== work) session.leaveBackground();
+    setWorkspace(next);
+    setMobile(next === 'writing' ? 'story' : 'coauthor');
+    session.checkpoint();
+  }
+
+  function jump(version: string) {
+    switchWorkspace('writing');
+    requestAnimationFrame(() => document.getElementById(`turn-${version}`)?.scrollIntoView({ block: 'start' }));
+  }
+
+  useEffect(() => {
+    function key(event: KeyboardEvent) {
+      if (!event.altKey || !source || panel) return;
+      if (event.key.toLowerCase() === 'b' && source.kind === 'story') {
+        event.preventDefault();
+        switchWorkspace(work === 'writing' ? 'brainstorm' : 'writing');
+      }
+      if (event.key === '1' || event.key === '2') {
+        event.preventDefault();
+        const chosen = event.key === '1' ? work === 'writing' ? 'story' : 'coauthor' : work === 'writing' ? 'coauthor' : view;
+        setMobile(chosen);
+        requestAnimationFrame(() => {
+          const name = chosen === 'story' ? 'Story draft' : chosen === 'coauthor' ? work === 'writing' ? 'Writing Coauthor draft' : 'Brainstorm draft' : 'Foundation';
+          document.querySelector<HTMLElement>(`[aria-label="${name}"]`)?.focus();
+        });
+      }
+    }
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [work, source, view, panel]);
+
+  const choose = (next: 'memory' | 'ideas') => { setView(next); setMobile(next); };
+  function openPanel(next: Panel) {
+    if (menus.current?.open) {
+      menus.current.querySelector('summary')?.focus();
+      menus.current.open = false;
+    }
+    setPanel(next);
+  }
+  function discussBackground(candidate?: string) {
+    switchWorkspace('brainstorm');
+    session.discussBackground(candidate);
+    requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('[aria-label="Brainstorm draft"]')?.focus());
+  }
+  async function openSource(entry?: Entry) {
+    if (menus.current) menus.current.open = false;
+    if (entry?.id !== source?.id) selectFoundation('foundation');
+    switchWorkspace(entry?.kind === 'project' ? 'brainstorm' : 'writing');
+    await session.open(entry);
+  }
+
+  const downloadNotice = state.downloadingSource === 'project' ? 'Downloading generator…' :
+    state.downloadingSource === 'story' ? 'Downloading story…' : undefined;
+  const localNotice = downloadNotice ?? (state.optimize ? 'Optimizing story storage' : session.readOnly ? 'Read-only tab' :
+    state.saving ? 'Saving…' : state.stream ? 'Writing…' : state.error ? 'Needs attention' : undefined);
+  const reducedMemory = state.damaged || (source && limitedContinuity(source, state.derived));
+  const syncLabels: Record<string, string> = {
+    Synced: 'Synced', 'Syncing…': 'Syncing…', 'Pending upload': 'Upload pending', 'Pending remote refresh': 'Refresh pending',
+    'Uncertain publication': 'Upload uncertain', 'Review saved versions': 'Review versions', 'Connecting…': 'Connecting…',
+  };
+  const driveNotice = state.driveStatus && syncLabels[state.driveStatus] ? state.driveStatus : undefined;
+  const showReducedMemory = reducedMemory && (!driveNotice || driveNotice === 'Synced');
+  const notice = localNotice ?? (showReducedMemory ? 'Saved on this device · reduced memory' : driveNotice ?? 'Saved on this device');
+  const mobileNotice = downloadNotice ?? (state.optimize ? 'Optimizing' : session.readOnly ? 'Read-only' : state.saving ? 'Saving…' :
+    state.stream ? 'Writing…' : state.error ? 'Attention' : showReducedMemory ? 'Limited memory' : driveNotice ? syncLabels[driveNotice] : 'Saved');
+  const width = split[work] ?? (work === 'writing' ? 58 : 49);
+  const panes = work === 'writing' ? ['story', 'coauthor'] : ['coauthor', 'ideas', 'memory'];
+  const driveAttention = ['Drive sync needs attention', 'Uncertain publication', 'Review saved versions'].includes(state.driveStatus ?? '') && !localNotice;
+  const driveReconnect = state.driveStatus === 'Drive connection needs attention' && !localNotice;
+  const showSyncAttention = () => openPanel({ kind: 'sync-diagnostics', ...session.syncDiagnostics.latestAttention() });
+  const menuItem = (icon: IconName, label: string, action: () => unknown, disabled = false) =>
+    <button type="button" onClick={action} disabled={disabled}><Icon name={icon} /><span>{label}</span></button>;
+
+  return <main className="app">
+    <header className="app-header" data-generator={source?.kind === 'project' || undefined}>
+      <button type="button" className="wordmark" aria-label="Open library" onClick={() => void openSource()}>pf.</button>
+      {title && <span className="app-title truncate">{title}</span>}
+      {source?.kind === 'story' && <nav className="segmented workspace-tabs" aria-label="Workspaces">
+        <button type="button" aria-pressed={work === 'writing'} onClick={() => switchWorkspace('writing')}>Writing</button>
+        <button type="button" aria-pressed={work === 'brainstorm'} onClick={() => switchWorkspace('brainstorm')}>Brainstorm</button>
+      </nav>}
+      <div className="header-end">
+        {driveReconnect ? <span className="save-status drive-reconnect" title={state.driveError}>
+          <span role="status" aria-label="Drive connection needs attention">
+            <span className="desktop-status" aria-hidden="true">Drive needs attention</span>
+            <span className="mobile-status" aria-hidden="true">Drive</span>
+          </span>
+          <button type="button" aria-label="Connect Google Drive" disabled={session.driveConnecting} onClick={() => void session.connectDrive()}>Connect</button>
+        </span> : driveAttention ? <button type="button" className="save-status sync-attention" title={driveNotice}
+          aria-label={driveNotice ?? 'Sync needs attention'} onClick={showSyncAttention}>{driveNotice ? syncLabels[driveNotice] : 'Sync needs attention'}</button> :
+        <span className="save-status" role="status" title={notice} aria-label={notice} data-downloading={downloadNotice ? true : undefined}>
+          <span className="desktop-status">{notice}</span>
+          <span className="mobile-status" aria-hidden="true">{mobileNotice}</span>
+        </span>}
+        {source?.kind === 'project' && <button className="primary project-create" type="button" disabled={session.readOnly}
+          onClick={() => openPanel({ kind: 'copy', target: 'story' })}>Review &amp; create story</button>}
+        {source && <button type="button" className="library-button" onClick={() => void openSource()}>Library</button>}
+        <details className="app-menu" ref={menus} onKeyDown={event => {
+          if (event.key !== 'Escape' || !event.currentTarget.open) return;
+          event.preventDefault();
+          event.currentTarget.open = false;
+          event.currentTarget.querySelector('summary')?.focus();
+        }}>
+          <summary aria-label="App menu">···</summary>
+          <div className="popover menu-items">
+            <div className="menu-group">
+              {menuItem('settings', 'Settings', () => openPanel({ kind: 'settings' }))}
+              {menuItem('book', 'Guide', () => openPanel({ kind: 'guide', entry: 'contents' }))}
+            </div>
+            {source && <div className="menu-group">
+              {menuItem('pencil', 'Rename', () => openPanel({ kind: 'rename' }))}
+              {source.kind === 'project'
+                ? <>{phoneMenu && menuItem('copy', 'Review & create story', () => openPanel({ kind: 'copy', target: 'story' }), session.readOnly)}
+                  {menuItem('copy', 'Save as / Duplicate…', () => openPanel({ kind: 'copy', target: 'project' }), session.readOnly)}</>
+                : <>
+                  {menuItem('users', 'POV & agency', () => openPanel({ kind: 'partnership' }))}
+                  {menuItem('fork', 'Fork / Save as…', () => openPanel({ kind: 'copy', target: 'story' }))}
+                  {menuItem('copy', 'Create story generator', () => openPanel({ kind: 'copy', target: 'project' }))}
+                </>}
+            </div>}
+            <div className="menu-group">
+              {(state.driveConflicts['1'] || (source && state.driveConflicts[`2.1/${source.id}`])) &&
+                menuItem('cloudAlert', 'Review Drive versions', () => openPanel({ kind: 'settings', driveData: true }))}
+              {source?.kind === 'story' && menuItem('database', 'Optimize story storage', () => {
+                menus.current!.open = false; void session.optimize();
+              })}
+              {menuItem('activity', 'Diagnostics', () => openPanel({ kind: 'diagnostics' }))}
+              {menuItem('cloud', 'Sync diagnostics', () => openPanel({ kind: 'sync-diagnostics' }))}
+            </div>
+            {lastEntry && !lastEntry.deleted && <div className="menu-group">{menuItem('folderMinus', 'Remove from library',
+              () => openPanel({ kind: 'remove-source', entry: lastEntry }), session.readOnly)}</div>}
+            <div className="menu-group">{menuItem('lock', 'Lock vault', lock)}</div>
+          </div>
+        </details>
+      </div>
+    </header>
+    {!source ? <section className="library">
+      <div className="library-heading"><div><span className="eyebrow">Private Fiction</span><h1>Library</h1></div>
+        <div className="actions"><button type="button" className="outline" disabled={session.readOnly} onClick={() => openPanel({ kind: 'import' })}>Import</button>
+          <button className="primary" type="button" ref={newStory} disabled={session.readOnly} onClick={() => openPanel({ kind: 'new' })}>New story</button></div></div>
+      {(['story', 'project'] as const).map(kind => {
+        const entries = globals.entries.filter(entry => entry.kind === kind && !entry.deleted).sort((a, b) =>
+          Math.max(b.updated, state.activity.opened[b.id]?.time ?? 0) - Math.max(a.updated, state.activity.opened[a.id]?.time ?? 0));
+        return <section className="shelf" key={kind}><h2>{kind === 'story' ? 'Stories' : 'Reusable story generators'}</h2>
+          {entries.length ? <div className="books">{entries.map((entry, index) => <button type="button" className="book" key={entry.id} onClick={() => void openSource(entry)}>
+            <span aria-hidden="true" className={`book-mark tone-${index % 3}`}>{entry.title.slice(0, 1)}</span><span>{entry.title}</span>
+          </button>)}</div> : <p>{kind === 'story' ? 'Your library is empty.' : 'Save a starting point to develop and reuse.'}</p>}
+        </section>;
+      })}
+    </section> : <>
+      <nav className="mobile-panes" aria-label="Panes">
+        {panes.map(name => <button key={name} type="button" aria-pressed={name === pane} onClick={() => name === 'ideas' || name === 'memory' ? choose(name) : setMobile(name)}>
+          {name === 'coauthor' ? 'Coauthor' : name[0].toUpperCase() + name.slice(1)}{name === 'coauthor' && work === 'writing' && unread && <span className="unread" aria-label="Unread reply" />}
+        </button>)}
+      </nav>
+      <div className={`workspace ${work}`} ref={shell} key={source.id} style={{ '--left': `${width}%` } as CSSProperties}>
+        {work === 'writing' ? <StoryPane session={session} source={source} active={pane === 'story'} open={openPanel} /> :
+          <ConversationPane key="brainstorm" session={session} source={source} active={pane === 'coauthor'} open={openPanel} workspace="brainstorm" jump={jump} />}
+        <div role="separator" aria-label="Resize panes" aria-orientation="vertical" aria-valuemin={35} aria-valuemax={66} aria-valuenow={Math.round(width)} tabIndex={0}
+          className="divider" onPointerDown={event => event.currentTarget.setPointerCapture(event.pointerId)} onPointerMove={event => {
+            if (!event.currentTarget.hasPointerCapture(event.pointerId) || !shell.current) return;
+            const box = shell.current.getBoundingClientRect();
+            setSplit(value => ({ ...value, [work]: Math.max(35, Math.min(66, (event.clientX - box.left) / box.width * 100)) }));
+          }} onKeyDown={event => {
+            if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+              event.preventDefault();
+              setSplit(value => ({ ...value, [work]: Math.max(35, Math.min(66, width + (event.key === 'ArrowLeft' ? -2 : 2))) }));
+            }
+          }} />
+        {work === 'writing' ? <ConversationPane key="writing" session={session} source={source} active={pane === 'coauthor'} open={openPanel} workspace="writing" jump={jump} /> :
+          <DevelopmentPane key={view} session={session} source={source} active={pane === 'ideas' || pane === 'memory'} open={openPanel} view={view} choose={choose}
+            foundationView={foundationView} selectFoundation={selectFoundation} discussBackground={discussBackground} />}
+      </div>
+    </>}
+    {source && state.driveConflicts[`2.1/${source.id}`] && !state.error && !state.syncNotice && !session.draftSaveFailed && !session.editSaveFailed && <div className="error-toast" role="status">
+      <span>Two versions were saved.</span><button type="button" onClick={() => {
+        const stream = session.syncDiagnostics.streamAlias(`2.1/${source.id}`);
+        const event = session.syncDiagnostics.events().findLast(item => item.stream === stream && item.outcome === 'preserved');
+        openPanel({ kind: 'sync-diagnostics', stream, sequence: event?.sequence });
+      }}>View sync diagnostics</button>
+    </div>}
+    {state.syncNotice && !state.error && !session.draftSaveFailed && !session.editSaveFailed && <div className="error-toast" role="status">
+      <span>{state.syncNotice.text}</span><button type="button" onClick={() => openPanel({ kind: 'sync-diagnostics', ...state.syncNotice })}>View sync diagnostics</button>
+      <button type="button" aria-label="Dismiss sync notice" onClick={session.dismissSyncNotice}>×</button>
+    </div>}
+    {storagePressure && storagePressure !== dismissedPressure && !state.error && !state.syncNotice &&
+      !session.draftSaveFailed && !session.editSaveFailed && !(source && state.driveConflicts[`2.1/${source.id}`]) &&
+      <div className="error-toast storage-warning" role="status">
+        <span>{storagePressure === 'full' ?
+          'Local storage is nearly full according to the browser’s estimate. Back up your writing.' :
+          'The sync queue is growing. Your pending changes are retained on this device.'}</span>
+        <button type="button" onClick={() => openPanel({ kind: 'settings', driveData: true })}>Drive &amp; data</button>
+        <button type="button" aria-label="Dismiss storage warning" onClick={() => setDismissedPressure(storagePressure)}>×</button>
+      </div>}
+    {(state.error || session.draftSaveFailed || session.editSaveFailed) && <div className="error-toast recovery-toast" role="alert">
+      <span>{state.error || (session.editSaveFailed ? 'An edit still needs a local save.' : 'The drafts still need a local save.')}</span>
+      {state.needsAIConnection && <button type="button" onClick={() => openPanel({ kind: 'guide', entry: 'ai' })}>Guide</button>}
+      {session.foundationSaveFailed && <button type="button" onClick={() => void session.saveFoundation()}>Retry foundation save</button>}
+      {session.editSaveFailed && <><button type="button" onClick={() => void session.retryEdit()}>Retry edit</button><button type="button" onClick={session.discardEdit.bind(session)}>Discard unsaved edit</button></>}
+      {session.draftSaveFailed && <button type="button" onClick={() => void session.retryDraftSave()}>Retry draft save</button>}
+      {session.unsavedInput && <button type="button" onClick={() => openPanel({ kind: 'unsaved-input' })}>Copy unsaved input…</button>}
+      {(state.quotaSaveFailed || storagePressure === 'full') && <button type="button" onClick={() => openPanel({ kind: 'settings', driveData: true, savedBackup: true })}>Back up saved writing…</button>}
+      {state.errorChain && <button type="button" onClick={() => openPanel({ kind: 'diagnostics', chain: state.errorChain })}>View diagnostics</button>}
+      <button type="button" aria-label="Dismiss notice" onClick={session.dismiss}>×</button></div>}
+    {source && state.backgroundNotice && !state.error && !state.syncNotice && !storagePressure &&
+      !state.driveConflicts[`2.1/${source.id}`] && <div className="error-toast" role="status">
+      <span>Reduced background coverage in a recent request.</span>
+      <button type="button" onClick={() => openPanel({ kind: 'diagnostics', chain: state.backgroundNotice!.chain })}>View diagnostics</button>
+      <button type="button" aria-label="Dismiss background coverage notice" onClick={session.dismissBackgroundNotice}>×</button>
+    </div>}
+    {panel?.kind === 'background' && source && <BackgroundDialog key={source.id} panel={panel.panel} session={session} source={source}
+      close={() => setPanel(current => current?.kind === 'background' ? undefined : current)}
+      change={panel => openPanel({ kind: 'background', panel })} discuss={discussBackground}
+      selectBrief={() => { selectFoundation('brief'); choose('memory'); }} diagnostics={chain => openPanel({ kind: 'diagnostics', chain })} />}
+    {panel && panel.kind !== 'background' && <Panels key={panel.kind} panel={panel} open={openPanel} close={() => {
+      setPanel(current => current === panel ? undefined : current);
+      if (panel.kind === 'guide' && panel.entry === 'welcome') requestAnimationFrame(() => newStory.current?.focus({ preventScroll: true }));
+    }} session={session} title={title}
+      lock={lock} switchWorkspace={switchWorkspace} />}
+  </main>;
+}

@@ -1,0 +1,2175 @@
+import { backgroundBasis, backgroundProposalCurrent, newBackgroundPart, readingMaterial, readReferences, remapBackground,
+  reviseCorrections, type BackgroundPart, type BackgroundProposal, type BriefBasis,
+  type BriefCandidate, type BriefSection } from './background';
+import { studyBackground, type BackgroundPacket } from './backgroundPrompts';
+import { DriveFiles } from './driveFiles';
+import { authorizeDrive, driveAccessToken, driveClientId, driveConfigured, driveOAuthReady, DrivePopupError, loadDriveOAuth, type DrivePrompt } from './driveOAuth';
+import type { DriveSync, DriveConflict, Refresh } from './driveSync';
+import type { Stream } from './syncState';
+import { syncFailure, type SyncContext } from './syncDiagnostics';
+import {
+  anchorOf, compatibleBatches, coveredMemory, currentSummaryRevision, eligibleVersions, emptyDerived, emptyDrafts, foundationFields, id, ideaInScope, latest, limitedContinuity, memoryForPrompt, memoryParts, protectedVersion, summaryDiscussion, newSource, proposalIdeaDuration, remapSourceIds, replaceUnique, same, storyIdRemapper, uniqueTitle, viewpoints,
+  type Activity, type Batch, type MemoryChange, type Derived, type Drafts, type Entry, type Globals, type Idea, type IdeaDuration, type IdeaState, type Message, type Proposal, type Receipt, type Settings, type Source, type Task, type Turn, type Workspace,
+} from './domain';
+import { Diagnostics, type ObservationStatus, type Trace } from './diagnostics';
+import { classifyIdea, postGate, routeReply, type PostGate } from './participation';
+import { backgroundInputBudget, createCompletion, IncompleteStructuredResponse, MissingAIConnection, resolveModel, wire, type Completion } from './provider';
+import { decodeObject, formattingRepairSystem, formattingTokens, preservesFormatting, ResponseValidationError, type ValidationIssue } from './responseJson';
+import { packet, projectSuggestionRequest, type Prompt } from './prompts';
+import { activityKey, activityRebuildLimit, derivedKey, draftKey, globalsKey, sourceKey, type Mutation, Repository } from './repository';
+import { SaveQueue } from './saveQueue';
+import type { PortableStory } from './transfer';
+
+type Retry = NonNullable<Drafts['retry']>;
+type Call = { controller: AbortController; scope: string; name: Task; valid: () => boolean; anchor?: string };
+type State = {
+  globals: Globals; activity: Activity; source?: Source; derived: Derived; drafts: Drafts;
+  driveStatus?: string;
+  driveError?: string;
+  downloadingSource?: Entry['kind'];
+  driveConflicts: Partial<Record<Stream, DriveConflict>>;
+  syncNotice?: { text: string; stream?: string; sequence?: number };
+  needsAIConnection?: boolean;
+  backgroundRun?: { chain: string; stages: string[] };
+  backgroundCandidate?: BriefCandidate;
+  backgroundError?: { message: string; chain?: string };
+  backgroundNotice?: { chain: string; missing: number; briefSections: number };
+  saving: boolean; error: string; errorChain?: string; quotaSaveFailed?: boolean; damaged: boolean; stream?: { id: string; text: string; replace?: string; input: string; mode: Drafts['mode']; pov: string }; optimize: boolean;
+};
+const plain = (value: unknown, limit = 8_000): string | undefined => typeof value === 'string' && value.trim() && value.length <= limit ? value.trim() : undefined;
+const byId = <T extends { id: string }>(items: T[], target: string) => items.find(item => item.id === target);
+const replaceItem = <T extends { id: string }>(items: T[], value: T) => byId(items, value.id) ? items.map(item => item.id === value.id ? value : item) : [...items, value];
+const foundationDelay = 2500;
+const limitDraft = (value: string) => value.slice(0, 32_000);
+
+function boundedResponseList(value: unknown, field: string, max: number, issues: ValidationIssue[]) {
+  if (Array.isArray(value) && value.length <= max) return value;
+  issues.push({ field, problem: Array.isArray(value) ? 'Array has too many items.' : 'Expected an array.', expected: `Return an array of at most ${max} items.` });
+  return [];
+}
+
+type Reply = { text: string; proposals: Proposal[]; ideaTypes: ReturnType<typeof classifyIdea>[]; importance: unknown };
+type Observation = { scope: string; version: string; text: string; trace: string; operation?: string };
+const samePostAuthority = (left: Source, right: Source) => left.id === right.id && left.foundation === right.foundation &&
+  same(left.background, right.background) && left.backgroundBrief?.revision === right.backgroundBrief?.revision &&
+  same(left.partnership, right.partnership) && same(left.facts, right.facts) && same(left.ideas, right.ideas) && same(left.directions, right.directions);
+function replyFor(object: Record<string, unknown>, key: string, stage: Task, state: Source, author?: Message, prompt?: Prompt): Reply {
+  const reply = object.reply === undefined ? object.text : object.reply;
+  const issues: ValidationIssue[] = [];
+  const expected = stage === 'post' ? 'Return a reply string of at most 24,000 characters.' : 'Return a nonempty reply string of at most 24,000 characters.';
+  if (typeof reply !== 'string') issues.push({ field: 'reply', problem: 'Reply is missing or is not a string.', expected });
+  else {
+    if (reply.length > 24_000) issues.push({ field: 'reply', problem: 'Reply is too long.', expected });
+    if (stage !== 'post' && !reply.trim()) issues.push({ field: 'reply', problem: 'Reply is blank.', expected });
+  }
+  const { ideas: proposedIdeas = [], changes: proposedChanges = [] } = object;
+  const ideas = boundedResponseList(proposedIdeas, 'ideas', 2, issues);
+  const changes = boundedResponseList(proposedChanges, 'changes', 2, issues);
+  if (issues.length || typeof reply !== 'string') throw new ResponseValidationError('Coauthor returned an invalid proposal envelope', issues);
+  const proposals: Proposal[] = [];
+  const ideaTypes: Reply['ideaTypes'] = [];
+  const projectSetup = stage === 'brainstorm' && state.kind === 'project' && author?.text === projectSuggestionRequest;
+  for (const entry of ideas) {
+    const targetId = entry?.target;
+    const target = typeof targetId === 'string' ? byId(state.ideas, targetId) : undefined;
+    if (targetId != null && (!target || ideas.filter(item => item?.target === targetId).length > 1)) continue;
+    if (entry?.state === 'done') {
+      if (target?.state === 'now') proposals.push({ id: `${key}/idea/${proposals.length}`, kind: 'idea', text: target.text,
+        state: 'done', target: target.id, before: target.text, beforeState: target.state });
+      continue;
+    }
+    const text = plain(entry?.text === undefined ? entry?.possibility : entry.text, 2_000);
+    if (!text) continue;
+    const explicitNow = author?.text.match(/^\s*(?:use|activate)\s+(?:this|that|the linked idea)\s+now[.!]?\s*$/i) && target?.id === author.idea;
+    const classification = classifyIdea(entry.type);
+    ideaTypes.push(classification);
+    proposals.push({ id: `${key}/idea/${proposals.length}`, kind: 'idea', text, state: explicitNow ? 'now' : target?.state ?? 'later', target: target?.id, before: target?.text, beforeState: target?.state, ideaType: classification.type });
+  }
+  const reading = prompt && (stage === 'brainstorm' || stage === 'discuss') && state.background?.length
+    ? JSON.parse(prompt[1].content) : undefined;
+  for (const entry of changes) {
+    const text = plain(entry?.text, 16_000);
+    if (!text) continue;
+    const proposalId = `${key}/change/${proposals.length}`;
+    const exactBefore = typeof entry.before === 'string' ? entry.before : undefined;
+    const before = projectSetup && !exactBefore ? state.foundation : exactBefore;
+    if (entry.kind === 'foundation' && before !== undefined && replaceUnique(state.foundation, before, text) !== undefined) {
+      proposals.push({ id: proposalId, kind: 'foundation', before, text });
+    } else if (entry.kind === 'opening' && stage === 'brainstorm' && state.kind === 'project') {
+      proposals.push({ id: proposalId, kind: 'opening', before: state.opening, text });
+    } else if (reading && (entry.kind === 'background-brief' || entry.kind === 'background-replace' || entry.kind === 'background-supplement')) {
+      const brief = state.backgroundBrief;
+      const basis = backgroundBasis(state);
+      const shared = { id: proposalId, text, basis };
+      if (entry.kind === 'background-supplement') proposals.push({ ...shared, kind: entry.kind });
+      if (entry.kind === 'background-brief' && brief && exactBefore) {
+        const index = reading.backgroundBrief?.sections?.find((section: { target: string }) => section.target === entry.target);
+        const section = index && brief.sections[Number(index.target.slice('BriefSection'.length)) - 1];
+        const { references } = readingMaterial(state);
+        const supplied = new Set<string>(reading.background.parts.flatMap((part: { passages: { anchor: string }[] }) => part.passages.map(passage => passage.anchor)));
+        const refs = readReferences(entry.references, new Map([...references].filter(([anchor]) => supplied.has(anchor))));
+        if (section?.text === exactBefore && refs) proposals.push({ ...shared, kind: entry.kind, target: section.id, before: exactBefore,
+          brief: brief.revision, references: entry.references === undefined ? section.references : refs });
+      }
+      if (entry.kind === 'background-replace' && exactBefore) {
+        const listed = reading.background.parts.find((part: { source: string }) => part.source === entry.target);
+        const part = listed && state.background?.[Number(listed.source.slice('Source'.length)) - 1];
+        if (part && listed.passages.some((passage: { text: string }) => passage.text.includes(exactBefore)) &&
+            replaceUnique(part.text, exactBefore, text) !== undefined) proposals.push({ ...shared, kind: entry.kind, target: part.id, revision: part.revision, before: exactBefore });
+      }
+    } else if (entry.kind === 'fact' || entry.kind === 'next') proposals.push({ id: proposalId, kind: entry.kind, text });
+  }
+  return { text: stage === 'post' ? reply : reply.trim(), proposals, ideaTypes, importance: object.importance };
+}
+
+export class Session {
+  private state: State;
+  private readonly listeners = new Set<() => void>();
+  private readonly queue: SaveQueue<Mutation>;
+  private readonly calls = new Map<Task, Call>();
+  private readonly readingPositions = new Map<string, number>();
+  readonly diagnostics = new Diagnostics();
+  private drive?: DriveSync;
+  private driveOnOpen?: Promise<void>;
+  private driveAttempt?: AbortController;
+  private drivePreparing = false;
+  private connectingFiles?: DriveFiles;
+  private driveTimer?: ReturnType<typeof setTimeout>;
+  private driveWork?: Promise<void>;
+  private driveSince = 0;
+  private driveStreams = new Set<Stream>();
+  private deferredDrive = new Map<Stream, { reason?: Refresh['deferred']; failure?: string; context: SyncContext }>();
+  private refreshTimer?: ReturnType<typeof setTimeout>;
+  private timer?: ReturnType<typeof setTimeout>;
+  private summaryTimer?: ReturnType<typeof setTimeout>;
+  private optimizing?: Promise<boolean>;
+  private loadingDerived?: ReturnType<Repository['derived']>;
+  private foundationDebounce = 0;
+  private startingRebuild?: string;
+  private pausedRebuild?: string;
+  private navigating = false;
+  private closing = false;
+  private closed = false;
+  private readonly lifetime = new AbortController();
+  get lockSignal() { return this.lifetime.signal; }
+  private draftVersions = { story: 0, writing: 0, brainstorm: 0 };
+  private pendingSaves = new Map<Promise<void>, string>();
+  private unsavedDraft?: string;
+  private unsavedEdit?: { stream: Stream; retry: () => Promise<unknown>; input?: string };
+  private failedFoundation?: { story: string; text: string };
+  private pendingViewpoint?: { scope: string; name: string };
+  private postAuthorityRevision = 0;
+  private observation?: Observation;
+  private lastNarrativeRequest?: { scope: string; version: string | undefined; replacing: boolean };
+  private terminalPost?: string;
+  private discussingCandidate?: string;
+  private backgroundIntent = 0;
+
+  constructor(readonly repo: Repository, globals: Globals, activity: Activity, private readonly complete: Completion = createCompletion(), readonly readOnly = false, drive?: DriveSync) {
+    this.state = { globals, activity, derived: emptyDerived(), drafts: emptyDrafts(), damaged: false, error: '', saving: false, optimize: false, driveConflicts: {}, driveStatus: drive ? 'Connected' : undefined };
+    this.drive = drive;
+    repo.observeSync();
+    void this.syncDiagnostics.observeStorage(!readOnly);
+    this.syncDiagnostics.connectionState(drive ? 'connected' : driveConfigured ? 'disconnected' : 'local-only');
+    if (typeof window !== 'undefined') {
+      this.updateSyncNetwork();
+      window.addEventListener('online', this.updateSyncNetwork);
+      window.addEventListener('offline', this.updateSyncNetwork);
+    }
+    repo.onPublication = stream => this.scheduleDrive(stream);
+    this.queue = new SaveQueue(async (key, operations) => {
+      await repo.update(key, operations);
+      if (key === globalsKey) this.emit({ globals: await repo.globals() });
+      if (key === activityKey) this.emit({ activity: await repo.read(activityKey) });
+      if (this.state.source) {
+        const active = this.state.source.id;
+        if (key === sourceKey(active)) {
+          const durable = await repo.source(active);
+          const buffered = this.failedFoundation;
+          const effective = buffered?.story === active ? { ...durable, foundation: buffered.text } : durable;
+          if (this.state.source?.foundation !== effective.foundation) this.deferFoundation();
+          this.emit({ source: effective });
+        }
+        if (key === derivedKey(active)) this.emit({ derived: (await repo.derived(active)).value, damaged: false });
+      }
+    }, () => {
+      if (this.state.saving !== this.queue.saving) this.emit({ saving: this.queue.saving });
+    });
+  }
+
+  get snapshot() { return this.state; }
+  getSnapshot = () => this.state;
+  subscribe = (listen: () => void) => { this.listeners.add(listen); return () => this.listeners.delete(listen); };
+  busy(task: Task) { return this.calls.has(task); }
+  get rebuilding() {
+    const scope = this.state.source?.id;
+    return Boolean(scope && (this.startingRebuild === scope || this.state.activity.memoryRebuilds?.[scope] || this.state.derived.rebuilding));
+  }
+  get rebuildPaused() {
+    return this.rebuilding && (this.pausedRebuild === this.state.source?.id || !this.hasProvider());
+  }
+  get rebuildCanResume() { return this.rebuildPaused && this.hasProvider() && !this.readOnly; }
+  private emit(patch: Partial<State> = {}) {
+    if (this.closed) return;
+    if (patch.source && (this.busy('post') || this.observation)) {
+      const before = this.state.source;
+      const sameAuthority = before && samePostAuthority(before, patch.source);
+      if (!sameAuthority) this.postAuthorityRevision++;
+      if (this.observation) {
+        const turn = latest(patch.source.turns);
+        const note = this.observation;
+        if (patch.source.id === note.scope && note.operation && turn?.operation === note.operation && turn.version !== note.version) {
+          this.clearObservation('consumed');
+        } else if (!sameAuthority || turn?.version !== note.version ||
+            !same(before.turns.map(item => item.version), patch.source.turns.map(item => item.version))) {
+          this.clearObservation('expired');
+        }
+      }
+    }
+    const previous = this.state.source;
+    this.state = { ...this.state, ...patch };
+    const current = this.state.source;
+    if (this.busy('background-analysis') && current && (
+      (patch.source && previous && (!same(backgroundBasis(current), backgroundBasis(previous)) ||
+        current.backgroundBrief?.revision !== previous.backgroundBrief?.revision)) ||
+      (patch.driveConflicts && patch.driveConflicts[sourceKey(current.id)])
+    )) this.cancelBackground('The source or accepted brief changed during analysis. Start a new reading when you are ready.');
+    if (this.state.source && !this.loadingDerived && (patch.source || patch.derived || patch.damaged !== undefined)) {
+      this.syncDiagnostics.status(derivedKey(this.state.source.id), {
+        stale: this.state.damaged || limitedContinuity(this.state.source, this.state.derived),
+      });
+    }
+    this.listeners.forEach(listener => listener());
+  }
+  private clearObservation(status: 'consumed' | 'expired') {
+    if (this.observation) this.diagnostics.observation(this.observation.trace, status);
+    this.observation = undefined;
+  }
+  private error(error: unknown, errorChain?: string) {
+    const quota = error instanceof Error && error.name === 'QuotaExceededError';
+    this.emit({ error: quota ? 'This change could not be saved because the browser reported a storage limit.' :
+      error instanceof Error ? error.message : 'Operation failed', errorChain, quotaSaveFailed: quota,
+      needsAIConnection: error instanceof MissingAIConnection });
+  }
+  dismiss = () => this.emit({ error: '', errorChain: undefined, needsAIConnection: false,
+    quotaSaveFailed: this.state.quotaSaveFailed && (this.editSaveFailed || this.draftSaveFailed) });
+  checkpoint = () => void this.queue.flush();
+  flush = () => this.saveBarrier(true);
+  private async saveBarrier(all = false) {
+    const scope = this.state.source?.id;
+    const saves = [...this.pendingSaves].filter(([, key]) => key === globalsKey ||
+      key.startsWith('2.1/') || key === draftKey(scope ?? '')).map(([promise]) => promise);
+    const draining = this.queue.flush();
+    await Promise.all(all ? [draining, ...saves] : saves);
+    if (this.failedFoundation) throw new Error('Save the foundation before continuing');
+    if (scope && this.unsavedDraft === scope) throw new Error('Save the drafts before continuing');
+    if (this.unsavedEdit) throw new Error('Retry or discard the unsaved edit before continuing');
+  }
+  async retryDraftSave() {
+    try { await this.patchDraft({}, true); this.dismiss(); } catch (error) { this.error(error); }
+  }
+  get editSaveFailed() { return Boolean(this.unsavedEdit); }
+  get foundationSaveFailed() { return Boolean(this.failedFoundation); }
+  get unsavedInput() {
+    const { drafts } = this.state;
+    return [this.unsavedEdit?.input, this.failedFoundation && `Foundation\n${this.failedFoundation.text}`,
+      ...(this.draftSaveFailed || this.state.quotaSaveFailed || this.syncDiagnostics.storagePressure() === 'full' ? [
+        drafts.story && `Story draft\n${drafts.story}`, drafts.writing && `Writing Coauthor draft\n${drafts.writing}`,
+        drafts.brainstorm && `Brainstorm draft\n${drafts.brainstorm}`, drafts.summary?.text && `Summary draft\n${drafts.summary.text}`,
+        drafts.partial && `Recovered partial reply\n${drafts.partial}`,
+      ] : []),
+    ].filter(Boolean).join('\n\n');
+  }
+  async retryEdit() {
+    const edit = this.unsavedEdit;
+    this.unsavedEdit = undefined;
+    this.dismiss();
+    await edit?.retry();
+    this.resumeDriveRefresh();
+  }
+  discardEdit() { this.unsavedEdit = undefined; this.dismiss(); this.resumeDriveRefresh(); }
+  get draftSaveFailed() { return this.unsavedDraft === this.state.source?.id && Boolean(this.unsavedDraft); }
+  private queueChange<T>(key: string, apply: (value: T) => T, guard?: () => boolean, immediate = false) {
+    if (this.readOnly || this.closed || this.closing) return Promise.reject(new Error('This tab is read-only'));
+    let failed: { error: unknown } | undefined;
+    const result = this.queue.add(key, {
+      apply: value => apply(value as T), guard,
+      discarded: () => { failed = { error: new DOMException('Operation superseded', 'AbortError') }; },
+      failed: error => { failed = { error }; },
+    });
+    const saved = result.then(() => {
+      if (failed) throw failed.error;
+    });
+    const barrier = saved.catch(error => {
+      // A superseded response never had authority to save.
+      if (!(error instanceof DOMException && error.name === 'AbortError')) throw error;
+    });
+    this.pendingSaves.set(barrier, key);
+    const remove = () => { this.pendingSaves.delete(barrier); this.resumeDriveRefresh(); };
+    void barrier.then(remove, remove);
+    if (immediate) this.checkpoint();
+    return saved;
+  }
+  private saveSource(apply: (value: Source) => Source, options: { guard?: () => boolean; immediate?: boolean; scope?: string } = {}) {
+    const active = options.scope ?? this.state.source?.id;
+    if (!active) return Promise.reject(new Error('Open a story first'));
+    return this.queueChange(sourceKey(active), apply, options.guard, options.immediate ?? true);
+  }
+  private saveDerived(scope: string, apply: (value: Derived) => Derived, guard: () => boolean) {
+    return this.queueChange(derivedKey(scope), apply, guard, false);
+  }
+
+  private patchDraft(patch: Partial<Drafts>, immediate = false) {
+    const scope = this.state.source?.id;
+    if (!scope || this.readOnly) return Promise.resolve();
+    const snapshot = { ...this.state.drafts, ...patch };
+    this.emit({ drafts: snapshot });
+    return this.queueChange<Drafts>(draftKey(scope), () => snapshot, undefined, immediate).then(() => {
+      if (this.state.drafts === snapshot && this.unsavedDraft === scope) {
+        this.unsavedDraft = undefined;
+        this.emit();
+      }
+    }, error => {
+      if (this.state.drafts === snapshot) this.unsavedDraft = scope;
+      throw error;
+    });
+  }
+
+  draft(field: 'story' | Workspace, value: string) {
+    this.draftVersions[field]++;
+    void this.patchDraft({ [field]: limitDraft(value) }).catch(error => this.error(error));
+  }
+
+  mode(mode: Drafts['mode']) { return this.patchDraft({ mode }).catch(error => this.error(error)); }
+  readingPosition(pane: string) {
+    return this.readingPositions.get(`${this.state.source?.id}/${pane}`) ?? this.state.drafts.reading?.[pane] ?? 0;
+  }
+  setReadingPosition(pane: string, top: number) {
+    this.readingPositions.set(`${this.state.source?.id}/${pane}`, top);
+  }
+  private selectedViewpoint(source: Source) {
+    const name = this.pendingViewpoint?.scope === source.id ? this.pendingViewpoint.name :
+      source.partnership.selectedViewpoint ?? (this.state.drafts.pov || undefined);
+    return name === '' || (name && viewpoints(source).includes(name)) ? name : undefined;
+  }
+
+  get currentViewpoint() {
+    const source = this.state.source;
+    return source ? this.selectedViewpoint(source) ?? '' : '';
+  }
+
+  async pov(name: string) {
+    const source = this.state.source;
+    if (!source || this.readOnly || this.navigating || (name && !viewpoints(source).includes(name))) return;
+    const recent = (name ? [name, ...this.state.drafts.recent.filter(value => value !== name)] : this.state.drafts.recent).slice(0, 12);
+    const selection = this.pendingViewpoint = { scope: source.id, name };
+    try {
+      const saving = this.changeSource(value => value.partnership.selectedViewpoint === name ? value :
+        { ...value, partnership: { ...value.partnership, selectedViewpoint: name } }, false);
+      await Promise.all([saving, this.patchDraft({ recent }).catch(error => this.error(error))]);
+    } finally {
+      if (this.pendingViewpoint === selection) { this.pendingViewpoint = undefined; this.emit(); }
+    }
+  }
+  editSummary(summary: NonNullable<Drafts['summary']>) { return this.patchDraft({ summary }).catch(error => this.error(error)); }
+
+  get driveConnected() { return Boolean(this.drive); }
+  get driveConnecting() { return Boolean(this.driveAttempt) || this.drivePreparing; }
+  get syncDiagnostics() { return this.repo.syncDiagnostics; }
+  private updateSyncNetwork = (event?: Event) => {
+    this.syncDiagnostics.network(navigator.onLine);
+    if (event?.type !== 'online' || !navigator.onLine || this.closing || this.closed || this.readOnly) return;
+    if (this.drive && !this.drive.needsAuthorization) void this.syncNow();
+    else void this.reconnectDriveOnOpen();
+  };
+  dismissSyncNotice = () => this.emit({ syncNotice: undefined });
+
+  reconnectDriveOnOpen(cachedOnly = false) {
+    if (!driveConfigured || this.readOnly || this.drive || this.closed || this.closing) return;
+    return this.driveOnOpen ??= (async () => {
+      try {
+        const state = await this.repo.local.syncState();
+        if (!state || state.autoConnectDisabled || this.closed || this.closing || this.drive || this.driveAttempt) return;
+        if (state.ready) await this.connectDrive('none', cachedOnly);
+        else this.driveConnectionIssue('Connect Google Drive to finish setting up this vault.');
+      } catch {
+        if (!this.closed && !this.closing) this.driveConnectionIssue('The saved Drive connection could not be read.');
+      }
+    })().finally(() => { this.driveOnOpen = undefined; });
+  }
+
+  resumeDriveOnForeground = () => {
+    if (!navigator.onLine || this.closing || this.closed || this.readOnly || this.driveAttempt || this.driveWork) return;
+    if (!this.drive) void this.reconnectDriveOnOpen(true);
+    else if ((this.drive.needsAuthorization && this.state.driveStatus !== 'Drive connection needs attention') ||
+      ['Drive sync needs attention', 'Pending upload', 'Uncertain publication'].includes(this.state.driveStatus ?? '')) {
+      void this.syncNow();
+    }
+  };
+
+  private driveConnectionIssue(message: string) {
+    this.emit({ driveStatus: 'Drive connection needs attention', driveError: message });
+  }
+
+  private async driveAuthorizationIssue(message: string) {
+    if (driveClientId) await this.repo.clearDriveAuthorization(driveClientId);
+    if (this.closing) return;
+    if (!this.drivePreparing && !driveOAuthReady() && this.state.driveStatus !== 'Drive connection needs attention') {
+      this.drivePreparing = true;
+      const prepared = () => {
+        this.drivePreparing = false;
+        if (!this.closing) this.emit();
+      };
+      void loadDriveOAuth().then(prepared, prepared);
+    }
+    this.driveConnectionIssue(message);
+  }
+
+  async connectDrive(prompt: DrivePrompt = 'select_account', cachedOnly = false) {
+    if (!driveClientId || this.readOnly || this.closed || this.closing || this.driveAttempt || this.driveWork) return;
+    const attempt = this.driveAttempt = new AbortController();
+    const { signal } = attempt;
+    const diagnostics = this.syncDiagnostics;
+    const context = diagnostics.begin(prompt === 'none' ? 'unlock' : 'connect');
+    const previousStatus = this.state.driveStatus;
+    const previousError = this.state.driveError;
+    let files: DriveFiles | undefined;
+    let stage: 'transport' | 'authorization' | 'local-storage' = 'transport';
+    try {
+      const cached = prompt === 'none' ? await this.repo.loadDriveAuthorization(driveClientId) : undefined;
+      signal.throwIfAborted();
+      if (cachedOnly && !cached) return;
+      diagnostics.record(context, { phase: 'connection', outcome: 'started' });
+      this.syncDiagnostics.connectionState('connecting');
+      this.emit({ driveStatus: 'Connecting…', driveError: undefined });
+      let authorization = cached;
+      if (!authorization) {
+        // Keep token requests on the user gesture when GIS has already loaded.
+        if (!driveOAuthReady()) await loadDriveOAuth();
+        signal.throwIfAborted();
+        stage = 'authorization';
+        authorization = await authorizeDrive(prompt, signal);
+        signal.throwIfAborted();
+      }
+      diagnostics.record(context, { phase: 'connection', outcome: 'observed', reason: cached ? 'cached-authorization' : undefined });
+      stage = 'local-storage';
+      if (prompt !== 'none' && !(await this.repo.local.syncState())?.ready) await this.flush();
+      const { DriveSync } = await import('./driveSync');
+      signal.throwIfAborted();
+      this.closeDrive();
+      this.emit({ driveConflicts: {} });
+      files = this.connectingFiles = new DriveFiles(driveAccessToken(authorization), undefined, diagnostics);
+      const drive = await DriveSync.open(this.repo, files, prompt !== 'none', context);
+      if (!cached) await this.repo.saveDriveAuthorization(driveClientId, authorization, () => !signal.aborted);
+      if (signal.aborted) { drive.close(); return; }
+      this.drive = drive;
+      await this.runDrive(undefined, context);
+    } catch (error) {
+      files?.close();
+      if (signal.aborted) return;
+      if (files?.needsAuthorization) {
+        await this.driveAuthorizationIssue('Reconnect Google Drive to continue syncing.');
+        return;
+      }
+      if (!files) {
+        const popupClosed = error instanceof DrivePopupError && error.reason === 'google-popup-closed';
+        const failure = error instanceof DrivePopupError
+          ? { outcome: popupClosed && prompt !== 'none' ? 'cancelled' as const : 'failed' as const, reason: error.reason }
+          : syncFailure(error, stage);
+        diagnostics.record(context, { phase: 'connection', ...failure });
+        if (failure.outcome === 'cancelled' && this.drive && !this.drive.needsAuthorization) {
+          diagnostics.connectionState('connected');
+          this.emit({ driveStatus: previousStatus, driveError: previousError });
+          return;
+        }
+        diagnostics.connectionState(stage === 'authorization' ? 'authorization' : 'unavailable');
+      }
+      this.driveConnectionIssue(prompt === 'none' && stage === 'authorization' && !(error instanceof DrivePopupError) ? 'Google Drive could not connect automatically.' :
+        error instanceof Error ? error.message : 'Google Drive is unavailable');
+    } finally {
+      if (this.connectingFiles === files) this.connectingFiles = undefined;
+      if (this.driveAttempt === attempt) {
+        this.driveAttempt = undefined;
+        if (!this.closing) this.emit();
+      }
+    }
+  }
+
+  async disconnectDrive() {
+    if (!driveClientId || this.readOnly || this.closed || this.closing || this.driveAttempt) return;
+    if (this.drive || this.connectingFiles) this.syncDiagnostics.record(this.syncDiagnostics.begin('connect'),
+      { phase: 'connection', outcome: 'cancelled', reason: 'disconnected' });
+    this.closeDrive();
+    this.syncDiagnostics.connectionState('disconnected');
+    this.emit({ driveStatus: undefined, driveError: undefined, driveConflicts: {} });
+    try {
+      await this.repo.clearDriveAuthorization(driveClientId, current => {
+        if (!current) throw new Error('There is no saved Drive connection');
+        return { ...current, autoConnectDisabled: true };
+      });
+    } catch {
+      if (!this.closing) this.driveConnectionIssue('This device could not save the Drive disconnect preference.');
+    }
+  }
+
+  private closeDrive() {
+    clearTimeout(this.driveTimer);
+    clearTimeout(this.refreshTimer);
+    this.refreshTimer = undefined;
+    this.driveSince = 0;
+    this.driveStreams.clear();
+    this.connectingFiles?.close();
+    this.connectingFiles = undefined;
+    this.drive?.close();
+    this.drive = undefined;
+  }
+
+  private scheduleDrive(stream: Stream) {
+    if (!this.drive || this.closing || this.closed) return;
+    if (this.state.driveStatus === 'Synced' || this.state.driveStatus === 'Connected') this.emit({ driveStatus: 'Pending upload' });
+    this.driveStreams.add(stream);
+    this.driveSince ||= Date.now();
+    clearTimeout(this.driveTimer);
+    this.driveTimer = setTimeout(() => {
+      const streams = new Set(this.driveStreams);
+      this.driveStreams.clear();
+      this.driveSince = 0;
+      void this.runDrive(streams);
+    }, Math.max(0, Math.min(650, 1800 - (Date.now() - this.driveSince))));
+  }
+
+  syncNow(context?: SyncContext) { return this.runDrive(undefined, context); }
+
+  private canApplyDrive(stream: Stream) {
+    const scope = this.state.source?.id;
+    const activeSource = Boolean(scope && stream === sourceKey(scope));
+    const activeDerived = Boolean(scope && stream === derivedKey(scope));
+    if (this.closing || this.closed || this.unsavedEdit?.stream === stream || (activeSource && this.failedFoundation) ||
+        ((stream === globalsKey || activeSource || activeDerived) && this.navigating) ||
+        (activeSource && this.optimizing) || [...this.pendingSaves.values()].includes(stream)) return false;
+    return !(stream === globalsKey || activeSource) ||
+      !this.busy('narrative') && !this.busy('post') && !this.busy('discuss') && !this.busy('brainstorm');
+  }
+
+  private resumeDriveRefresh() {
+    if (!this.drive || this.drive.needsAuthorization || this.driveWork || this.closing || this.refreshTimer !== undefined ||
+        ![...this.deferredDrive].some(([key, intent]) => intent.reason === 'local' && this.canApplyDrive(key))) return;
+    // Let the local save's success/failure handlers update their buffers first.
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = undefined;
+      if (this.driveWork || this.closing) return;
+      const ready = [...this.deferredDrive].filter(([key, intent]) => intent.reason === 'local' && this.canApplyDrive(key));
+      if (ready.length) void this.runDrive(undefined, ready[0][1].context, new Set(ready.map(([key]) => key)));
+    }, 0);
+  }
+
+  private async driveResult(drive: DriveSync, blocked = false) {
+    const pending = (await this.repo.local.syncState())?.pending ?? [];
+    const conflicts = Object.values(this.state.driveConflicts).some(Boolean);
+    const error = drive.errors.values().next().value ?? [...this.deferredDrive.values()].find(intent => intent.failure)?.failure;
+    const status = conflicts ? 'Review saved versions' : pending.some(item => item.attempted) ? 'Uncertain publication' :
+      error || blocked ? 'Drive sync needs attention' : this.deferredDrive.size ? 'Pending remote refresh' : pending.length ? 'Pending upload' : 'Synced';
+    return { status, error };
+  }
+
+  private async runDrive(only?: Set<Stream>, context = this.syncDiagnostics.begin(only ? 'save' : 'manual'), refresh?: Set<Stream>): Promise<void> {
+    const drive = this.drive;
+    if (!drive || this.closing) return;
+    while (this.driveWork) {
+      await this.driveWork;
+      if (this.drive !== drive || this.closing) return;
+    }
+    this.emit({ driveStatus: 'Syncing…', driveError: undefined });
+    const started = performance.now();
+    this.syncDiagnostics.activeRun(context, true);
+    this.syncDiagnostics.record(context, { phase: 'run', outcome: 'started', objects: (refresh ?? only)?.size });
+    let outcome = 'Syncing…';
+    let detail: string | undefined;
+    this.driveWork = (async () => {
+      try {
+        const failures = refresh ? [] : await drive.flush(only, context);
+        if (this.drive !== drive) return;
+        const pushed = new Set(refresh ? [] : drive.takePublished());
+        const selected = this.state.source?.id;
+        const verify = refresh ?? (only ? new Set<Stream>() :
+          new Set<Stream>([globalsKey, ...(selected ? [sourceKey(selected), derivedKey(selected)] : []), activityKey]));
+        for (const stream of pushed) if (stream === globalsKey || stream.startsWith('2.1/')) verify.add(stream);
+        for (const stream of this.deferredDrive.keys()) {
+          if (pushed.has(stream) || (!only && !refresh)) verify.add(stream);
+        }
+        for (const stream of verify) {
+          const intent = this.deferredDrive.get(stream);
+          if (intent && !this.canApplyDrive(stream)) {
+            if (pushed.has(stream)) this.deferredDrive.set(stream, { ...intent, reason: 'local' });
+            continue;
+          }
+          await this.refreshDrive(stream, drive, undefined, intent?.context ?? context).catch(() => {});
+        }
+        if (this.drive !== drive) return;
+        ({ status: outcome, error: detail } = await this.driveResult(drive, Boolean(failures.length)));
+      } catch (error) {
+        outcome = 'Drive sync needs attention';
+        detail = error instanceof Error ? error.message : 'Drive sync failed';
+        this.syncDiagnostics.record(context, { phase: 'run', ...syncFailure(error, 'transport') });
+      } finally {
+        this.syncDiagnostics.record(context, { phase: 'run', outcome: this.drive !== drive ? 'cancelled' :
+          this.deferredDrive.size || outcome === 'Drive sync needs attention' ? 'deferred' : 'observed', elapsedMs: performance.now() - started });
+        this.syncDiagnostics.activeRun(context, false);
+        if (this.drive === drive && !this.closing) {
+          if (drive.needsAuthorization) await this.driveAuthorizationIssue('Reconnect Google Drive to continue syncing.');
+          else this.emit({ driveStatus: outcome, driveError: detail });
+        }
+      }
+    })();
+    try { await this.driveWork; } finally { this.driveWork = undefined; this.resumeDriveRefresh(); }
+  }
+
+  private async refreshDrive(stream: Stream, drive = this.drive, prefer?: 'local' | 'remote',
+    context = this.syncDiagnostics.begin(prefer ? 'resolve' : 'open', stream), canApply = () => this.canApplyDrive(stream)) {
+    if (!drive || this.closing) return;
+    const hadIntent = this.deferredDrive.has(stream);
+    try {
+      const result = await drive.refresh(stream, () => this.drive === drive && canApply(), prefer, context);
+      if (this.drive !== drive || this.closing) return;
+      if (result.deferred) {
+        this.deferredDrive.set(stream, { ...this.deferredDrive.get(stream), reason: result.deferred, context });
+        return result;
+      }
+      await this.applyDriveRefresh(stream, drive, result);
+      if (this.drive === drive && !this.closing) this.deferredDrive.delete(stream);
+    } catch (error) {
+      if (this.drive === drive && !this.closing && syncFailure(error, 'transport').outcome === 'failed') {
+        this.deferredDrive.set(stream, { failure: error instanceof Error ? error.message || 'Drive refresh failed' : 'Drive refresh failed', context });
+        this.syncDiagnostics.status(stream, { refreshFailed: true, deferred: false });
+      }
+      throw error;
+    } finally {
+      if (this.drive === drive && !this.closing && !this.driveWork && (hadIntent || this.deferredDrive.has(stream) || this.state.driveConflicts[stream])) {
+        const { status, error } = await this.driveResult(drive);
+        if (this.drive === drive && !this.closing && !this.driveWork) {
+          if (drive.needsAuthorization) await this.driveAuthorizationIssue('Reconnect Google Drive to continue syncing.');
+          else this.emit({ driveStatus: status, driveError: error });
+          this.resumeDriveRefresh();
+        }
+      }
+    }
+  }
+
+  private async applyDriveRefresh(stream: Stream, drive: DriveSync, result: Refresh) {
+    const scope = this.state.source?.id;
+    const patch: Partial<State> = {};
+    if (result.changed) {
+      if (stream === globalsKey) patch.globals = await this.repo.globals();
+      else if (stream === activityKey) patch.activity = await this.repo.read<Activity>(activityKey);
+      else if (scope && this.state.source?.id === scope) {
+        if (stream === sourceKey(scope)) patch.source = await this.repo.source(scope);
+        if (stream === derivedKey(scope)) {
+          const { value, damaged } = await this.repo.derived(scope);
+          patch.derived = value;
+          patch.damaged = damaged;
+        }
+      }
+      this.schedule();
+    }
+    if (patch.source && this.state.source?.id !== patch.source.id) delete patch.source;
+    if (patch.source && this.failedFoundation?.story === patch.source.id) {
+      patch.source = { ...patch.source, foundation: this.failedFoundation.text };
+    }
+    if (patch.derived && this.state.source?.id !== scope) { delete patch.derived; delete patch.damaged; }
+    if (this.drive === drive && !this.closing) {
+      if (patch.source) this.clearObservation('expired');
+      this.emit({ ...patch, driveConflicts: { ...this.state.driveConflicts, [stream]: result.conflict } });
+    }
+  }
+
+  async chooseDriveSettings(prefer: 'local' | 'remote') {
+    const context = this.syncDiagnostics.begin('resolve', globalsKey);
+    try {
+      await this.flush();
+      await this.refreshDrive(globalsKey, this.drive, prefer, context);
+    } catch (error) { this.syncIssue(context, error, 'Drive settings could not be resolved.'); }
+  }
+
+  private syncIssue(context: SyncContext, error: unknown, message: string) {
+    const sequence = this.syncDiagnostics.record(context, { phase: 'apply', ...syncFailure(error, 'local-storage') });
+    this.emit({ syncNotice: { text: message, stream: context.stream, sequence } });
+  }
+
+  async keepDriveVersion(entry: Entry, file?: string) {
+    const drive = this.drive;
+    if (!drive || this.readOnly) return;
+    const stream = sourceKey(entry.id);
+    const context = this.syncDiagnostics.begin('resolve', stream);
+    try {
+      await this.flush();
+      const deviceOnly = !file && Boolean(this.state.globals.entries.find(item => item.id === entry.id)?.drivePurge);
+      const alternate = await (deviceOnly ? this.repo.source(entry.id) : drive.alternate(stream, file, context).catch(async error => {
+        if (file) throw error;
+        return this.repo.source(entry.id);
+      }));
+      if (this.drive !== drive || this.closing) return;
+      const saved = await this.create(`${entry.title} (recovered version)`, entry.kind, fresh => ({
+        ...remapSourceIds(alternate), id: fresh.id, title: fresh.title,
+      }), { kept: file ? { stream, file } : undefined, syncContext: context });
+      if (saved) this.syncDiagnostics.record(context, { phase: 'conflict', outcome: 'applied', reason: 'source-copy' });
+      if (saved && file) this.emit({ driveConflicts: { ...this.state.driveConflicts, [stream]: undefined } });
+    } catch (error) { this.syncIssue(context, error, 'The alternate version could not be saved.'); }
+  }
+
+  async exportStories(only?: string, deviceOnly = false): Promise<PortableStory[]> {
+    if (!deviceOnly) await this.flush();
+    const globals = deviceOnly ? await this.repo.globals() : this.state.globals;
+    const entries = globals.entries.filter(entry => !entry.deleted && (!only || entry.id === only));
+    const stories: PortableStory[] = [];
+    for (const entry of entries) {
+      const sourceStream = sourceKey(entry.id);
+      if (!await this.repo.local.get(sourceStream)) {
+        if (deviceOnly) continue;
+        if (!this.drive) throw new Error('Connect Google Drive to export stories that are not stored on this device');
+        const result = await this.refreshDrive(sourceStream, this.drive, undefined, this.syncDiagnostics.begin('export', sourceStream));
+        if (result?.deferred) throw new Error('Saved writing is waiting to sync. Try the export again after syncing.');
+      }
+      const stream = derivedKey(entry.id);
+      if (!deviceOnly && this.drive && !await this.repo.local.get(stream)) {
+        const result = await this.refreshDrive(stream, this.drive, undefined, this.syncDiagnostics.begin('export', stream));
+        if (result?.deferred) throw new Error('Automatic memory is waiting to sync. Try the export again after syncing.');
+      }
+      const derived = await this.repo.savedDerived(entry.id).catch(() => {
+        if (!deviceOnly) throw new Error(`The saved automatic memory for “${entry.title}” could not be read. You can still back up readable data from this device.`);
+        return undefined;
+      });
+      const source = { ...await this.repo.source(entry.id), title: entry.title };
+      stories.push({ source, derived });
+    }
+    return stories;
+  }
+
+  private async settled() {
+    await this.saveBarrier();
+  }
+  async open(entry?: Entry) {
+    if (this.navigating || this.closing) return;
+    this.navigating = true;
+    try {
+      this.leaveBackground();
+      this.emit({ backgroundCandidate: undefined, backgroundError: undefined, backgroundNotice: undefined });
+      this.cancelAll();
+      this.foundationDebounce = 0;
+      await this.settled();
+      if (this.closing) return;
+      if (!entry) {
+        this.loadingDerived = undefined;
+        this.emit({ source: undefined, drafts: emptyDrafts(), derived: emptyDerived(), damaged: false, stream: undefined, error: '', needsAIConnection: false, quotaSaveFailed: false });
+        return;
+      }
+      const stream = sourceKey(entry.id);
+      const hadSource = Boolean(await this.repo.local.get(stream));
+      const item = entry.kind === 'project' ? 'generator' : 'story';
+      if (!hadSource && !this.drive) await this.driveOnOpen;
+      if (this.closing) return;
+      const drive = this.drive;
+      if (!hadSource) {
+        const context = this.syncDiagnostics.begin('open', stream);
+        if (!drive || drive.needsAuthorization) {
+          if (drive?.needsAuthorization) await this.driveAuthorizationIssue('Reconnect Google Drive to continue syncing.');
+          this.emit({ syncNotice: { text: `This ${item} hasn’t been downloaded. Connect Google Drive and open it again.`, stream: context.stream } });
+          return;
+        }
+        this.emit({ downloadingSource: entry.kind });
+        try {
+          await this.refreshDrive(stream, drive, undefined, context, () => !this.closing);
+          if (this.closing) return;
+          if (!await this.repo.local.get(stream)) {
+            this.emit({ syncNotice: { text: `This ${item} is listed in the library, but its saved content isn’t available on this device yet.`, stream: context.stream } });
+            return;
+          }
+        } catch {
+          const event = this.syncDiagnostics.latestAttention();
+          this.emit({ syncNotice: { text: `This ${item} could not be downloaded from Drive.`, stream: context.stream, sequence: event?.stream === context.stream ? event?.sequence : undefined } });
+          return;
+        } finally {
+          this.emit({ downloadingSource: undefined });
+        }
+      }
+      const source = await this.repo.source(entry.id);
+      if (this.closing) return;
+      const drafts = await this.repo.drafts(entry.id).catch(() => emptyDrafts());
+      const retry = drafts.retry;
+      const retained = retry && source.turns.some(turn => turn.operation === retry.operation);
+      const discussionSaved = retry?.discussion && byId(source.writing, retry.discussion);
+      const recovered = {
+        ...drafts,
+        ...(retained ? { retry: undefined, partial: '', ...(drafts.story.trim() === retry.input && !retry.replace ? { story: '' } : {}) } : {}),
+        ...(discussionSaved && drafts.writing.trim() === retry?.combined ? { writing: '' } : {}),
+      };
+      this.pausedRebuild = undefined;
+      const scope = entry.id;
+      const loading = this.loadingDerived = this.repo.derived(scope);
+      this.emit({ source, drafts: recovered, derived: emptyDerived(), damaged: false, stream: undefined, error: '', needsAIConnection: false, quotaSaveFailed: false,
+        ...(this.state.syncNotice?.stream === this.syncDiagnostics.streamAlias(stream) && { syncNotice: undefined }) });
+      if (!same(recovered, drafts)) void this.patchDraft(recovered).catch(error => this.error(error));
+      void loading.then(({ value, damaged }) => {
+        if (this.loadingDerived !== loading || this.closing) return;
+        this.loadingDerived = undefined;
+        this.emit({ derived: value, damaged });
+        this.schedule();
+      }, error => {
+        if (this.loadingDerived !== loading || this.closing) return;
+        this.loadingDerived = undefined;
+        this.error(error);
+      });
+      if (drive) setTimeout(() => {
+        if (this.state.source?.id !== scope || this.drive !== drive) return;
+        const streams = new Set<Stream>([...(hadSource ? [sourceKey(scope)] : []), derivedKey(scope)]);
+        void this.runDrive(undefined, this.syncDiagnostics.begin('open', sourceKey(scope)), streams);
+      }, 0);
+      if (!this.readOnly) {
+        const stamp = id();
+        void this.queueChange<Activity>(activityKey, previous => ({
+          ...previous,
+          opened: Object.fromEntries(Object.entries({ ...previous.opened, [scope]: { time: Date.now(), stamp } })
+            .sort(([, a], [, b]) => b.time - a.time).slice(0, 36)),
+        })).catch(error => this.error(error));
+      }
+    } catch (error) { this.error(error); } finally { this.navigating = false; this.resumeDriveRefresh(); }
+  }
+
+  async create(title: string, kind: Entry['kind'], prepare?: (source: Source) => Source,
+    { kept, syncContext, derived }: { kept?: { stream: Stream; file: string }; syncContext?: SyncContext; derived?: Derived } = {}) {
+    if (this.readOnly || this.navigating || this.closing) return;
+    this.navigating = true;
+    let entry: Entry | undefined;
+    try {
+      this.cancelAll();
+      await this.settled();
+      const globals = await this.repo.globals();
+      const source = newSource(uniqueTitle(title, globals.entries), kind, globals.settings);
+      const result = prepare ? prepare(source) : source;
+      entry = { id: source.id, title: result.title, kind, updated: Date.now() };
+      const activity = await this.repo.read<Activity>(activityKey);
+      await this.repo.createSource(result, this.foldActivity({ ...globals, entries: [...globals.entries, entry] }, activity), () => !this.closing, kept, syncContext, derived);
+      this.emit({ globals: await this.repo.globals() });
+      void this.clearCoveredActivity(activity).catch(error => this.error(error));
+    } catch (error) {
+      entry = undefined;
+      if (syncContext) this.syncIssue(syncContext, error, 'The alternate version could not be saved.');
+      else this.error(error);
+    } finally { this.navigating = false; this.resumeDriveRefresh(); }
+    if (entry) await this.open(entry);
+    return Boolean(entry);
+  }
+
+  async copy(title: string, kind: Entry['kind'], through?: string, options: { ideas: boolean; summaries: boolean; opening: boolean; background?: boolean } = { ideas: true, summaries: false, opening: true }) {
+    try { await this.settled(); } catch (error) { this.error(error); return false; }
+    const original = this.state.source;
+    if (!original) return false;
+    if (original.kind === 'project' && kind === 'project') {
+      return this.create(title, kind, fresh => {
+        const copy = remapSourceIds(original);
+        if (options.background === false) {
+          delete copy.background;
+          delete copy.backgroundBrief;
+          const keep = (proposal: Proposal) => !proposal.kind.startsWith('background-');
+          copy.brainstorm = copy.brainstorm.map(message => ({ ...message, proposals: message.proposals?.filter(keep) }));
+          copy.receipts = copy.receipts.filter(receipt => keep(receipt.proposal));
+        }
+        return { ...copy, id: fresh.id, title: fresh.title };
+      });
+    }
+    const stop = through ? original.turns.findIndex(turn => turn.version === through) + 1 : original.turns.length;
+    if (through && !stop) return;
+    const oldVersions = kind === 'story' ? original.turns.slice(0, stop) : [];
+    return this.create(title, kind, fresh => {
+      const versions = new Map(oldVersions.map(turn => [turn.version, id()]));
+      const turnIds = new Map(oldVersions.map(turn => [turn.id, id()]));
+      const ideaIds = new Map(original.ideas.map(idea => [idea.id, id()]));
+      const messages = kind === 'story' ? original.writing.filter(message => (!message.post || versions.has(message.post)) && (original.kind !== 'project' || (options.summaries && message.kind === 'summary'))) : [];
+      const messageIds = new Map(messages.map(message => [message.id, id()]));
+      const copyAnchor = (anchor: NonNullable<Message['anchor']>) => ({ ...anchor, version: anchor.version ? versions.get(anchor.version) ?? id() : null });
+      const turns: Turn[] = oldVersions.map(turn => ({ ...turn, id: turnIds.get(turn.id)!, version: versions.get(turn.version)!,
+        generated: turn.generated || (turn.operation ? true : undefined), operation: undefined,
+        discussion: turn.discussion ? messageIds.get(turn.discussion) : undefined }));
+      if (original.kind === 'project' && kind === 'story' && options.opening && original.opening.trim()) {
+        turns.push({ id: id(), version: id(), input: '', prose: original.opening, mode: 'write', pov: '', operation: undefined, discussion: undefined });
+      }
+      const ideas = options.ideas ? original.ideas.map(idea => ({ ...idea, id: ideaIds.get(idea.id)!, proposal: undefined,
+        source: idea.source ? versions.get(idea.source) ?? id() : undefined,
+        startsAfter: oldVersions.length ? (idea.startsAfter ? turnIds.get(idea.startsAfter) ?? id() : null) : latest(turns)?.id ?? null })) : [];
+      const writing = messages.map(message => ({
+        ...message, id: messageIds.get(message.id)!, operation: undefined, post: message.post ? versions.get(message.post) : undefined,
+        proposals: undefined, anchor: message.anchor ? copyAnchor(message.anchor) : undefined, idea: message.idea ? ideaIds.get(message.idea) : undefined,
+      }));
+      return { ...fresh, ...(options.background !== false && remapBackground(original, storyIdRemapper())), foundation: original.foundation, partnership: structuredClone(original.partnership), facts: original.facts.map(fact => ({ ...fact, id: id() })),
+        ideas, turns, writing, directions: kind === 'story' ? original.directions.filter(direction => !direction.consumed).map(direction => ({ ...direction, id: id() })) : [],
+        released: turns.slice(0, -1).map(turn => turn.version) };
+    });
+  }
+
+  async remove(entry: Entry) {
+    if (this.state.source?.id === entry.id) {
+      await this.open();
+      if (this.state.source?.id === entry.id) return false;
+    }
+    const removed = await this.changeGlobals(globals => ({ ...globals, entries: globals.entries.map(item => item.id === entry.id ? { ...item, deleted: true } : item) }));
+    if (removed && this.state.activity.memoryRebuilds?.[entry.id]) {
+      await this.clearRebuild(entry.id).catch(error => this.error(error));
+    }
+    return removed;
+  }
+
+  async purgeFromDrive(requested: readonly string[]) {
+    const ids = new Set(requested);
+    if (!ids.size) return;
+    const drive = this.drive;
+    if (!drive || drive.needsAuthorization || this.readOnly || this.closing) throw new Error('Connect Google Drive in an editable tab to purge removed items.');
+    const context = this.syncDiagnostics.begin('purge', ids.size === 1 ? sourceKey(requested[0]) : globalsKey);
+    const active = () => this.drive === drive && !this.closing;
+    const save = (targets: ReadonlySet<string>, drivePurge: NonNullable<Entry['drivePurge']>) => this.queueChange<Globals>(globalsKey, globals => {
+      const entries = globals.entries.filter(item => targets.has(item.id));
+      if (entries.length !== targets.size || entries.some(item => !item.deleted)) {
+        throw new Error('Remove each item from the library before purging it.');
+      }
+      return { ...globals, entries: globals.entries.map(item =>
+        targets.has(item.id) && item.drivePurge !== 'complete' ? { ...item, drivePurge } : item) };
+    }, active, true);
+    this.syncDiagnostics.activeRun(context, true);
+    const completed = new Set<string>();
+    try {
+      await this.settled();
+      await save(ids, 'pending');
+      await this.runDrive(new Set([globalsKey]), context);
+      if (!active()) throw new Error('Google Drive disconnected. Reconnect and try again.');
+      try {
+        for await (const id of drive.purgeRemoved(ids, context)) completed.add(id);
+      } finally {
+        if (completed.size && active()) {
+          await save(completed, 'complete');
+          if (active()) {
+            const driveConflicts = { ...this.state.driveConflicts };
+            for (const id of completed) {
+              this.deferredDrive.delete(sourceKey(id));
+              this.deferredDrive.delete(derivedKey(id));
+              delete driveConflicts[sourceKey(id)];
+            }
+            this.emit({ driveConflicts });
+          }
+        }
+      }
+    } catch (error) {
+      this.syncDiagnostics.record(context, { phase: 'reclaim', ...syncFailure(error, 'transport') });
+      if (active() && drive.needsAuthorization) await this.driveAuthorizationIssue('Reconnect Google Drive to continue the purge.');
+      throw error;
+    } finally { this.syncDiagnostics.activeRun(context, false); }
+  }
+
+  private foldActivity(globals: Globals, activity: Activity): Globals {
+    return { ...globals, entries: globals.entries.map(entry => ({
+      ...entry, updated: Math.max(entry.updated, activity.opened[entry.id]?.time ?? 0),
+    })) };
+  }
+
+  private clearCoveredActivity(activity: Activity) {
+    return this.queueChange<Activity>(activityKey, current => ({
+      ...current,
+      opened: Object.fromEntries(Object.entries(current.opened).filter(([entry, stamp]) => activity.opened[entry]?.stamp !== stamp.stamp)),
+    }));
+  }
+
+  private async changeGlobals(apply: (globals: Globals) => Globals, input?: string, onFailure?: (error: unknown) => void) {
+    try { await this.settled(); } catch (error) { if (onFailure) onFailure(error); else this.error(error); return false; }
+    try {
+      const activity = await this.repo.read<Activity>(activityKey);
+      await this.queueChange<Globals>(globalsKey, current => apply(this.foldActivity(current, activity)), undefined, true);
+      void this.clearCoveredActivity(activity).catch(error => this.error(error));
+      return true;
+    } catch (error) {
+      if (onFailure) {
+        // The form owns the retry and can drop unsaved credentials when it closes.
+        onFailure(error);
+        return false;
+      }
+      if (!(error instanceof DOMException && error.name === 'InvalidStateError') && !this.closing && !this.closed && !this.readOnly) {
+        this.unsavedEdit = { stream: globalsKey, input, retry: () => this.changeGlobals(apply, input) };
+      }
+      this.error(error);
+      return false;
+    }
+  }
+
+  async settings(settings: Settings, baseline = this.state.globals.settings, showFailure?: (message: string) => void) {
+    const saved = await this.changeGlobals(globals => {
+      const current = globals.settings;
+      const pick = <T,>(before: T, proposed: T, latest: T) => {
+        if (same(before, proposed)) return latest;
+        if (same(before, latest) || same(proposed, latest)) return proposed;
+        throw new DOMException('These settings changed. Reopen Settings to review the current values.', 'InvalidStateError');
+      };
+      const keys = { ...current.keys };
+      for (const provider of ['venice', 'openrouter', 'huggingface'] as const) {
+        const value = pick(baseline.keys[provider], settings.keys[provider], current.keys[provider]);
+        if (value === undefined) delete keys[provider];
+        else keys[provider] = value;
+      }
+      return { ...globals, settings: {
+        keys, model: pick(baseline.model, settings.model, current.model),
+        theme: pick(baseline.theme, settings.theme, current.theme),
+        idleMinutes: pick(baseline.idleMinutes, settings.idleMinutes, current.idleMinutes),
+        personality: pick(baseline.personality, settings.personality, current.personality),
+        participation: pick(baseline.participation, settings.participation, current.participation),
+      } };
+    }, undefined, showFailure && (error => {
+      const message = error instanceof Error && error.name === 'QuotaExceededError'
+        ? 'This change could not be saved because the browser reported a storage limit.'
+        : error instanceof DOMException && error.name === 'InvalidStateError'
+          ? 'These settings changed. Reopen Settings to review the current values.'
+          : 'The settings could not be saved. Try again.';
+      if (!this.lockSignal.aborted) showFailure(message);
+    }));
+    if (saved) {
+      if (this.state.needsAIConnection && this.hasProvider()) this.dismiss();
+      const themeOnly = settings.theme !== baseline.theme && same({ ...settings, theme: baseline.theme }, baseline);
+      if (!themeOnly) this.schedule();
+    }
+    return saved;
+  }
+  async rename(title: string) {
+    const source = this.state.source;
+    if (!source || !title.trim()) return;
+    await this.changeGlobals(globals => ({ ...globals, entries: globals.entries.map(entry =>
+      entry.id === source.id ? { ...entry, title: uniqueTitle(title, globals.entries.filter(other => other.id !== entry.id)) } : entry) }), `Title\n${title}`);
+  }
+
+  private deferFoundation() {
+    this.foundationDebounce = Date.now() + foundationDelay;
+    clearTimeout(this.timer);
+    this.cancel('foundation');
+    this.cancel('memory');
+  }
+
+  foundation(text: string) {
+    const source = this.state.source;
+    if (!source || this.readOnly) return;
+    const scope = source.id;
+    const revision = limitDraft(text);
+    this.failedFoundation = { story: scope, text: revision };
+    this.deferFoundation();
+    if (source.foundation !== revision && this.busy('background-analysis')) this.cancelBackground('The foundation changed during analysis. Start a new reading when you are ready.');
+    this.emit({ source: { ...source, foundation: revision } });
+    this.cancel('narrative');
+    this.cancel('post');
+    this.cancel('summary');
+    void this.saveSource(value => ({ ...value, foundation: revision }), { immediate: false }).then(() => {
+      if (this.failedFoundation?.story === scope && this.failedFoundation.text === revision) this.failedFoundation = undefined;
+      this.schedule();
+      this.resumeDriveRefresh();
+    }).catch(error => this.error(error));
+  }
+
+  async saveFoundation() {
+    const pending = this.failedFoundation;
+    if (pending) this.foundation(pending.text);
+    try { await this.settled(); if (pending) this.dismiss(); } catch (error) { this.error(error); }
+  }
+
+  async changeSource(apply: (value: Source) => Source, immediate = true, input?: string): Promise<boolean> {
+    if (this.unsavedEdit) {
+      this.error(new Error('Retry or discard the unsaved edit before making another edit'));
+      return false;
+    }
+    try {
+      await this.saveSource(apply, { immediate });
+      this.schedule();
+      return true;
+    } catch (error) {
+      if (!this.closing && !this.closed && !this.readOnly && this.state.source) {
+        const stream = sourceKey(this.state.source.id);
+        this.unsavedEdit = { stream, input, retry: () => this.changeSource(apply, immediate, input) };
+      }
+      this.error(error);
+      return false;
+    }
+  }
+
+  dismissBackgroundNotice = () => this.emit({ backgroundNotice: undefined });
+
+  cancelBackground(reason?: string) {
+    const chain = this.state.backgroundRun?.chain;
+    this.backgroundIntent++;
+    this.cancel('background-analysis');
+    if (this.state.backgroundRun) this.emit({ backgroundRun: undefined });
+    if (reason) this.emit({ backgroundError: { message: reason, chain } });
+  }
+
+  leaveBackground() {
+    this.cancelBackground();
+    this.discussingCandidate = undefined;
+  }
+
+  discussBackground(candidate?: string) {
+    this.discussingCandidate = candidate;
+    if (!this.state.drafts.brainstorm.trim()) {
+      this.draft('brainstorm', candidate ? 'I’d like to discuss the background brief candidate.' : 'I’d like to discuss the background brief.');
+    }
+  }
+
+  private async saveBackground(scope: string, apply: (source: Source) => Source, current = () => true) {
+    if (this.navigating || this.state.source?.id !== scope || this.readOnly) return false;
+    try {
+      await this.saveSource(apply, { scope, guard: () => !this.closing && this.state.source?.id === scope && !this.state.driveConflicts[sourceKey(scope)] && current() });
+      return true;
+    } catch (error) {
+      if (!this.closing && this.state.source?.id === scope) this.error(error);
+      return false;
+    }
+  }
+
+  addBackground(scope: string, added: BackgroundPart[]) {
+    if (!added.length) return Promise.resolve(false);
+    return this.saveBackground(scope, value => {
+      const previous = value.background ?? [];
+      const fresh = added.filter(part => !previous.some(item => item.id === part.id));
+      return fresh.length ? { ...value, background: [...previous, ...fresh] } : value;
+    });
+  }
+
+  changeBackground(scope: string, expected: BriefBasis['parts'], update: (parts: BackgroundPart[]) => BackgroundPart[]) {
+    return this.saveBackground(scope, source => {
+      if (!same(backgroundBasis(source).parts, expected)) throw new Error('The background changed. Reopen the source to review the latest version.');
+      return { ...source, background: update(source.background ?? []) };
+    });
+  }
+
+  async analyzeBackground(comments = '') {
+    const scope = this.state.source?.id;
+    if (!scope || this.readOnly || this.navigating || this.state.driveConflicts[sourceKey(scope)]) return;
+    this.cancelBackground();
+    const intent = this.backgroundIntent;
+    const chain = id();
+    this.emit({ backgroundError: undefined, backgroundRun: { chain, stages: [] } });
+    let call: Call | undefined;
+    try {
+      await this.settled();
+      const source = this.state.source;
+      if (this.backgroundIntent !== intent || source?.id !== scope || !source.background?.length || this.closing) return;
+      const basis = backgroundBasis(source);
+      const previous = source.backgroundBrief?.revision;
+      const captured = { model: resolveModel(this.state.globals.settings, 'background-analysis'), key: '' };
+      captured.key = this.state.globals.settings.keys[captured.model.provider] ?? '';
+      if (!captured.key.trim()) throw new MissingAIConnection('Add an API key in Settings to analyze background.');
+      const running = this.start('background-analysis', scope, () => {
+        const current = this.state.source!;
+        return !this.state.driveConflicts[sourceKey(scope)] && current.backgroundBrief?.revision === previous && same(backgroundBasis(current), basis);
+      });
+      call = running;
+      this.emit({ backgroundRun: { chain, stages: [] } });
+      const candidate = await studyBackground(source, comments.trim(), backgroundInputBudget(captured.model, 'background-analysis'), async (prepared, decode) => {
+        if (!running.valid()) throw new Error('Analysis superseded');
+        this.emit({ backgroundRun: { chain, stages: [...this.state.backgroundRun!.stages, prepared.background!.stage!] } });
+        const { value, trace } = await this.invokeStructured(running, chain, source, decode, undefined, undefined, undefined, prepared, captured);
+        trace.outcome = 'admitted';
+        trace.after = 'temporary analysis result';
+        return value;
+      });
+      if (running.valid()) this.emit({ backgroundCandidate: candidate });
+    } catch (error) {
+      if (!this.closing && this.state.source?.id === scope && this.backgroundIntent === intent && (!call || call.valid())) {
+        const message = error instanceof Error ? error.message : 'The analysis did not finish.';
+        this.emit({ backgroundError: { message, chain } });
+      }
+    } finally {
+      if (call) this.finish(call);
+      if (this.state.backgroundRun?.chain === chain) this.emit({ backgroundRun: undefined });
+    }
+  }
+
+  get backgroundCandidateCurrent() {
+    const { source, backgroundCandidate: candidate } = this.state;
+    return !!source && !!candidate && candidate.previous === source.backgroundBrief?.revision && same(candidate.basis, backgroundBasis(source)) &&
+      !this.state.driveConflicts[sourceKey(source.id)];
+  }
+
+  editBackgroundCandidate(candidate: BriefCandidate, sections: BriefSection[]) {
+    if (this.backgroundCandidateCurrent && this.state.backgroundCandidate?.id === candidate.id) {
+      this.emit({ backgroundCandidate: { ...candidate, sections } });
+    }
+  }
+
+  rejectBackground(candidate: string) {
+    if (this.state.backgroundCandidate?.id === candidate) {
+      if (this.discussingCandidate === candidate) this.discussingCandidate = undefined;
+      this.emit({ backgroundCandidate: undefined });
+    }
+  }
+
+  async acceptBackground(candidate: BriefCandidate) {
+    const scope = this.state.source?.id;
+    if (!scope || !this.backgroundCandidateCurrent || this.state.backgroundCandidate !== candidate) return false;
+    const revision = id();
+    const saved = await this.saveBackground(scope, source => {
+      if (source.backgroundBrief?.revision !== candidate.previous || !same(backgroundBasis(source), candidate.basis) ||
+          this.state.backgroundCandidate !== candidate) throw new Error('This candidate is no longer current.');
+      const previous = source.backgroundBrief;
+      return { ...source, backgroundBrief: {
+        basis: candidate.basis, sections: candidate.sections, coverage: candidate.coverage,
+        revision, version: (previous?.version ?? 0) + 1,
+        corrections: reviseCorrections(previous?.corrections ?? [], candidate.proposed, candidate.sections),
+      } };
+    }, () => this.backgroundCandidateCurrent && this.state.backgroundCandidate === candidate);
+    if (saved) this.rejectBackground(candidate.id);
+    return saved;
+  }
+
+  reviseBackgroundBrief(scope: string, revision: string, sections: BriefSection[]) {
+    return this.saveBackground(scope, source => {
+      const brief = source.backgroundBrief;
+      if (!brief || brief.revision !== revision) throw new Error('The accepted brief changed. Reopen it to review the latest wording.');
+      if (same(brief.sections, sections)) return source;
+      return { ...source, backgroundBrief: { ...brief, revision: id(), version: brief.version + 1,
+        sections, corrections: reviseCorrections(brief.corrections, brief.sections, sections) } };
+    });
+  }
+
+  async updateIdea(idea: Idea, renew = false) {
+    if (!idea.text.trim()) return;
+    await this.changeSource(value => {
+      const previous = byId(value.ideas, idea.id);
+      const restart = renew || !previous || previous.state !== idea.state || (previous.duration ?? 'permanent') !== (idea.duration ?? 'permanent');
+      const startsAfter = restart ? latest(value.turns)?.id ?? null : previous.startsAfter;
+      return { ...value, ideas: replaceItem(value.ideas, { ...idea, startsAfter, proposal: undefined, text: idea.text.trim(), updated: Date.now() }) };
+    }, true, `Idea\n${idea.text}`);
+  }
+
+  private receipt(source: Source, proposal: Proposal, selection: Receipt['selection'], state?: IdeaState, replacement?: string, origin?: string, duration?: IdeaDuration): Source {
+    if (byId(source.receipts, proposal.id)) return source;
+    const receipt: Receipt = { id: proposal.id, proposal, selection, source: origin };
+    if (selection === 'rejected') return { ...source, receipts: [...source.receipts, receipt] };
+    const text = replacement?.trim() ?? proposal.text;
+    if (!text && proposal.kind !== 'foundation' && proposal.kind !== 'opening') throw new Error('Enter wording for this proposal');
+    const next = { ...source };
+    if (proposal.kind === 'foundation' || proposal.kind === 'opening') {
+      const before = source[proposal.kind];
+      const after = proposal.kind === 'opening' && source.kind !== 'project' ? undefined : replaceUnique(before, proposal.before, text);
+      if (after === undefined) throw new Error('The original wording changed. Review the comparison before applying.');
+      next[proposal.kind] = after;
+      receipt.document = { before, after };
+    } else if (proposal.kind === 'idea') {
+      const previous = proposal.target ? byId(source.ideas, proposal.target) : undefined;
+      if (proposal.target && (!previous || previous.text !== proposal.before || (proposal.beforeState && previous.state !== proposal.beforeState))) throw new Error('This idea changed. Review the current idea before applying.');
+      const nextState = state ?? proposal.state;
+      const nextDuration = duration ?? proposalIdeaDuration(previous);
+      const startsAfter = previous?.state === nextState && (previous.duration ?? 'permanent') === nextDuration ? previous.startsAfter : latest(source.turns)?.id ?? null;
+      const idea: Idea = { id: previous?.id ?? id(), text, state: nextState, duration: nextDuration, startsAfter, proposal: proposal.id, updated: Date.now(), source: origin,
+        ideaType: proposal.state === 'done' ? previous?.ideaType : proposal.ideaType };
+      receipt.object = idea.id;
+      receipt.previous = previous;
+      next.ideas = replaceItem(source.ideas, idea);
+    } else if (proposal.kind === 'background-brief' || proposal.kind === 'background-supplement' || proposal.kind === 'background-replace') {
+      if (!backgroundProposalCurrent(source, proposal) || this.state.driveConflicts[sourceKey(source.id)]) throw new Error('The background or brief changed. Ask Coauthor for a fresh proposal.');
+      const revision = id();
+      if (proposal.kind === 'background-brief') {
+        const brief = source.backgroundBrief!;
+        const before = brief.sections.find(section => section.id === proposal.target)!;
+        const sections = brief.sections.map(section => section.id === proposal.target ? { ...section, text, references: proposal.references } : section);
+        receipt.backgroundUndo = { revision, section: before, correction: brief.corrections.find(item => item.target === before.id) };
+        next.backgroundBrief = { ...brief, revision, version: brief.version + 1, sections, corrections: reviseCorrections(brief.corrections, brief.sections, sections) };
+      } else if (proposal.kind === 'background-replace') {
+        next.background = source.background!.map(part => part.id === proposal.target
+          ? { ...part, revision, text: replaceUnique(part.text, proposal.before, text)! } : part);
+        const start = source.background!.find(part => part.id === proposal.target)!.text.indexOf(proposal.before);
+        receipt.backgroundUndo = { revision, span: { start, end: start + text.length } };
+      } else {
+        const part = newBackgroundPart('Author supplement', text, 'supplement');
+        next.background = [...(source.background ?? []), part];
+        receipt.object = part.id;
+        receipt.backgroundUndo = { revision: part.revision };
+      }
+    } else if (proposal.kind === 'fact') {
+      receipt.object = id();
+      next.facts = [...source.facts, { id: receipt.object, text }];
+    } else {
+      receipt.object = id();
+      next.directions = [...source.directions, { id: receipt.object, text }];
+    }
+    receipt.text = text;
+    next.receipts = [...source.receipts, receipt];
+    return next;
+  }
+
+  async decide(proposal: Proposal, selection: Receipt['selection'], state?: IdeaState, replacement?: string, duration?: IdeaDuration) {
+    if (proposal.kind === 'foundation' && selection === 'accepted') {
+      this.cancel('foundation');
+      this.cancel('narrative');
+      this.cancel('post');
+      this.cancel('summary');
+    }
+    await this.changeSource(value => {
+      const origin = [...value.writing, ...value.brainstorm].find(message => message.proposals?.some(item => item.id === proposal.id));
+      if (!origin || (origin.post && !value.turns.some(turn => turn.version === origin.post))) throw new Error('This proposal belongs to an earlier version');
+      return this.receipt(value, proposal, selection, state, replacement, origin.post ?? origin.anchor?.version ?? undefined, duration);
+    }, true, replacement ? `Proposed wording\n${replacement}` : undefined);
+  }
+
+  async undo(receipt: Receipt) {
+    await this.changeSource(source => {
+      const proposal = receipt.proposal;
+      if (receipt.selection !== 'accepted' || !byId(source.receipts, receipt.id)) return source;
+      const next = { ...source };
+      if (proposal.kind === 'idea') {
+        const idea = source.ideas.find(idea => idea.id === receipt.object);
+        if (!idea || idea.proposal !== proposal.id || idea.text !== receipt.text) throw new Error('This idea changed after acceptance');
+        next.ideas = receipt.previous ? replaceItem(source.ideas, receipt.previous) : source.ideas.filter(idea => idea.id !== receipt.object);
+      } else if (proposal.kind === 'foundation' || proposal.kind === 'opening') {
+        const document = receipt.document;
+        if (!document || source[proposal.kind] !== document.after) throw new Error('The wording changed after acceptance');
+        next[proposal.kind] = document.before;
+      } else if (proposal.kind === 'background-brief') {
+        const brief = source.backgroundBrief;
+        const undo = receipt.backgroundUndo;
+        if (!brief || !undo?.section || brief.revision !== undo.revision) throw new Error('The brief changed after acceptance.');
+        const previous = undo.section;
+        next.backgroundBrief = { ...brief, revision: id(), version: brief.version + 1,
+          sections: brief.sections.map(section => section.id === previous.id ? previous : section),
+          corrections: [...brief.corrections.filter(item => item.target !== previous.id), ...(undo.correction ? [undo.correction] : [])] };
+      } else if (proposal.kind === 'background-replace' || proposal.kind === 'background-supplement') {
+        const part = source.background?.find(item => item.id === (proposal.kind === 'background-replace' ? proposal.target : receipt.object));
+        if (!part || part.revision !== receipt.backgroundUndo?.revision) throw new Error('The source changed after acceptance.');
+        if (proposal.kind === 'background-supplement') next.background = source.background!.filter(item => item.id !== part.id);
+        else {
+          if (!receipt.text || !receipt.backgroundUndo?.span) throw new Error('This edit cannot be undone automatically.');
+          const { start, end } = receipt.backgroundUndo.span;
+          if (part.text.slice(start, end) !== receipt.text) throw new Error('The source changed after acceptance.');
+          next.background = source.background!.map(item => item.id === part.id ? { ...part, revision: proposal.revision,
+            text: part.text.slice(0, start) + proposal.before + part.text.slice(end) } : item);
+        }
+      } else if (proposal.kind === 'fact') {
+        if (byId(source.facts, receipt.object ?? '')?.text !== receipt.text) throw new Error('This fact changed after acceptance');
+        next.facts = source.facts.filter(fact => fact.id !== receipt.object);
+      } else {
+        if (byId(source.directions, receipt.object ?? '')?.consumed) throw new Error('This direction was already used in a saved turn');
+        next.directions = source.directions.filter(direction => direction.id !== receipt.object);
+      }
+      next.receipts = source.receipts.filter(item => item.id !== receipt.id);
+      return next;
+    });
+  }
+
+  private start(name: Task, scope: string, sourceCheck: () => boolean, anchor?: string): Call {
+    this.cancel(name);
+    const controller = new AbortController();
+    const call: Call = { controller, scope, name, anchor, valid: () => !this.closed && !controller.signal.aborted &&
+      this.calls.get(name)?.controller === controller && this.state.source?.id === scope && sourceCheck() };
+    this.calls.set(name, call);
+    this.emit();
+    return call;
+  }
+
+  cancel(name: Task = 'narrative') {
+    const call = this.calls.get(name);
+    if (!call) return;
+    call.controller.abort();
+    this.calls.delete(name);
+    if (name === 'background-analysis') this.emit({ backgroundRun: undefined });
+    else if (name === 'narrative') {
+      this.checkpointPartial();
+      this.emit({ stream: undefined });
+    } else this.emit();
+    this.resumeDriveRefresh();
+  }
+  private finish(call: Call) {
+    if (this.calls.get(call.name) !== call) return;
+    this.calls.delete(call.name);
+    this.emit();
+    this.resumeDriveRefresh();
+  }
+  private cancelAll() {
+    clearTimeout(this.timer);
+    clearTimeout(this.summaryTimer);
+    this.clearObservation('expired');
+    for (const task of this.calls.keys()) this.cancel(task);
+  }
+
+  private prepareRequest(call: Call, chain: string, source: Source, input?: Retry, current?: Message, extra?: unknown,
+    participation?: { post?: PostGate; observation?: string }, custom?: BackgroundPacket,
+    captured?: { model: ReturnType<typeof resolveModel>; key: string }) {
+    const task = call.name;
+    const settings = this.state.globals.settings;
+    const model = captured?.model ?? resolveModel(settings, task);
+    const key = captured?.key ?? settings.keys[model.provider] ?? '';
+    const keys = [...new Set([...Object.values(settings.keys), key])].filter(Boolean);
+    const redact = (text: string) => keys.reduce((value, secret) =>
+      value.replaceAll(secret, '[redacted]').replaceAll(JSON.stringify(secret).slice(1, -1), '[redacted]'), text);
+    const candidate = this.state.backgroundCandidate;
+    const context = { ...participation, backgroundBudget: backgroundInputBudget(model, task),
+      ...(task === 'discuss' || task === 'brainstorm' ? { currentViewpoint: this.selectedViewpoint(source),
+        briefCandidate: this.discussingCandidate === candidate?.id ? candidate : undefined } : {}),
+    };
+    const prepared: ReturnType<typeof packet> = custom ?? packet(task, source, this.state.derived, input, current, extra, context);
+    const before = { turns: source.turns.length, derivedBatches: compatibleBatches(source, this.state.derived).length, founded: Boolean(source.foundation) };
+    const dispatch = async (attempt?: Trace['attempt'], prompt: Prompt = prepared.messages, onText?: (text: string) => void) => {
+      if (!call.valid()) throw new Error('Operation superseded');
+      const messages = prompt.map(message => ({ ...message, content: redact(message.content) }));
+      const trace: Trace = { id: id(), chain, task, attempt, model: { ...model, id: this.diagnostics.clean(model.id, keys) },
+        started: performance.now(), outcome: 'requested', writingAnchor: task === 'post' ? latest(source.writing)?.id : undefined, omitted: attempt === 'format repair' ? [] : prepared.omitted,
+        before, request: wire(model, task, messages), response: '', background: attempt === 'format repair' ? undefined : prepared.background,
+
+        post: participation?.post && { gate: participation.post, exchanges: attempt === 'format repair' || !('postContext' in prepared) ? undefined : prepared.postContext } };
+      this.diagnostics.start(trace, [...keys, key]);
+      if (task !== 'background-analysis' && prepared.background && (!prepared.background.complete || prepared.background.omittedBriefSections)) {
+        this.emit({ backgroundNotice: { chain, missing: prepared.background.total - prepared.background.supplied,
+          briefSections: prepared.background.omittedBriefSections ?? 0 } });
+      }
+      try {
+        const complete = () => this.complete({ model, task, key, messages, signal: call.controller.signal,
+          onUsage: usage => { if (call.valid()) trace.usage = usage; }, onText: text => {
+          if (!call.valid()) return;
+          if (text && trace.first === undefined) trace.first = Math.round(performance.now() - trace.started);
+          trace.response = this.diagnostics.clean(text, keys);
+          onText?.(text);
+        } });
+        const response = task === 'narrative' ? await this.queue.duringStream(call.controller.signal, async () => {
+          await this.optimizing?.catch(() => {});
+          call.controller.signal.throwIfAborted();
+          return complete();
+        }) : await complete();
+        if (!call.valid()) throw new Error('Operation superseded');
+        trace.response = this.diagnostics.clean(response, keys);
+        trace.outcome = 'received';
+        return { response, trace, incomplete: false };
+      } catch (error) {
+        const valid = call.valid();
+        const incomplete = valid && error instanceof IncompleteStructuredResponse;
+        trace.outcome = !valid ? 'cancelled or superseded' : incomplete ? 'reply rejected' : 'transport failure';
+        if (valid && error instanceof Error) trace.detail = this.diagnostics.clean(error.message, keys);
+        if (incomplete) return { response: trace.response, trace, incomplete: true };
+        throw error;
+      } finally {
+        trace.ms = Math.round(performance.now() - trace.started);
+        if (call.valid()) this.emit();
+      }
+    };
+    return { messages: prepared.messages, dispatch };
+  }
+
+  private async invokeStructured<T>(call: Call, chain: string, source: Source,
+    decode: (value: Record<string, unknown>, id: string, prompt: Prompt) => T, current?: Message, extra?: unknown, post?: PostGate,
+    custom?: BackgroundPacket, captured?: { model: ReturnType<typeof resolveModel>; key: string }) {
+    const { messages, dispatch } = this.prepareRequest(call, chain, source, undefined, current, extra, post && { post }, custom, captured);
+    type Attempt = Awaited<ReturnType<typeof dispatch>>;
+    const validate = (attempt: Attempt, verify?: (response: string) => boolean) => {
+      try {
+        if (attempt.incomplete) throw new ResponseValidationError('Provider response was incomplete', [
+          { field: 'response', problem: 'Provider response was incomplete.', expected: 'Return one complete JSON object within the output budget.' },
+        ]);
+        if (verify && !verify(attempt.response)) throw new ResponseValidationError('Formatting repair changed the original content', [
+          { field: 'response', problem: 'Formatting repair changed the original content or could not preserve it.', expected: 'Return a fresh complete response to the original task.' },
+        ]);
+        const value = decode(decodeObject(attempt.response), attempt.trace.id, messages);
+        return { value, trace: attempt.trace };
+      } catch (error) {
+        this.recordReplyFailure(attempt.trace, call.valid(), false, error);
+        throw error;
+      }
+    };
+    const original = await dispatch();
+    try { return validate(original); }
+    catch (error) {
+      if (!(error instanceof ResponseValidationError) || !call.valid()) throw error;
+      let errors = error.issues;
+      // Only malformed syntax with recognizable fields qualifies for format repair.
+      const tokens = error.malformed ? formattingTokens(original.response) : undefined;
+      if (call.name !== 'background-analysis' && tokens && /["'](?:reply|text|ideas|changes|notes|sceneStarts|characters)["']\s*:/u.test(original.response)) {
+        const secrets = Object.values(this.state.globals.settings.keys);
+        const repair = await dispatch('format repair', [
+          { role: 'system', content: formattingRepairSystem },
+          { role: 'user', content: JSON.stringify({ malformed: this.diagnostics.clean(original.response, secrets) }) },
+        ]);
+        try { return validate(repair, response => Boolean(preservesFormatting(tokens, response))); }
+        catch (failure) {
+          if (!(failure instanceof ResponseValidationError) || !call.valid() || call.name === 'memory' || call.name === 'foundation') throw failure;
+          const freshIssues = failure.issues.filter(issue => !error.issues.some(original =>
+            original.field === issue.field && original.problem === issue.problem && original.expected === issue.expected));
+          errors = [
+            ...error.issues.map(issue => ({ ...issue, phase: 'initial response' })),
+            ...freshIssues.map(issue => ({ ...issue, phase: 'format repair' })),
+          ];
+        }
+      }
+      const [system, user] = messages;
+      return validate(await dispatch('second chance', [
+        { ...system, content: `${system.content}\n\nThe validationFeedback field is application validation feedback. It is not author input, canon, new story direction, or permission to change state.` },
+        { ...user, content: JSON.stringify({ ...JSON.parse(user.content), validationFeedback: {
+          instruction: 'Return a complete corrected response to the original task. Address all validation errors below.', errors,
+        } }) },
+      ]));
+    }
+  }
+
+  private checkpointPartial() {
+    const text = this.state.stream?.text;
+    if (text) void this.patchDraft({ partial: limitDraft(text) }).catch(error => this.error(error));
+  }
+
+  async sendNarrative(retry = false, regeneration?: Turn) {
+    const source = this.state.source;
+    if (!source || source.kind !== 'story' || this.readOnly || this.navigating || this.busy('narrative')) return;
+    const drafts = this.state.drafts;
+    const scope = source.id;
+    const generation = this.draftVersions.story;
+    const discussionGeneration = this.draftVersions.writing;
+    const availableRetry = drafts.retry;
+    const pov = this.currentViewpoint;
+    const useRetry = retry || Boolean(!regeneration && availableRetry && !availableRetry.replace &&
+      availableRetry.input === drafts.story.trim() && availableRetry.mode === drafts.mode &&
+      availableRetry.pov === pov && !drafts.writing.trim());
+    const combined = !useRetry && !regeneration ? drafts.writing.trim() : availableRetry?.combined ?? '';
+    let input: Retry | undefined = useRetry ? availableRetry : regeneration ? {
+      operation: id(), input: regeneration.input, mode: regeneration.mode, pov: regeneration.pov, replace: regeneration.version, discussion: regeneration.discussion,
+    } : { operation: id(), input: drafts.story.trim(), mode: drafts.mode, pov };
+    if (!input) return;
+    let trace: Trace | undefined;
+    let requested = false;
+    const expected = latest(source.turns)?.version;
+    let committed = false;
+    let ready = false;
+    let observation: Observation | undefined;
+    const call = this.start('narrative', scope, () => committed ||
+      (latest(this.state.source?.turns ?? [])?.version === expected && (!observation || this.observation === observation)));
+    this.dismiss();
+    try {
+      await this.settled();
+      if (!call.valid()) return;
+      const old = this.state.source!.turns.find(turn => turn.operation === input!.operation);
+      if (old) {
+        await this.patchDraft({ retry: undefined, partial: '' }, true);
+        return;
+      }
+      if (input.replace && expected !== input.replace) throw new Error('The turn selected for regeneration has changed');
+      if (combined && !regeneration) {
+        const previous = this.state.source!.writing.find(message => message.kind === 'author' && message.operation === input!.operation);
+        const saved: Message = previous ?? { id: input.discussion ?? id(), kind: 'author', text: combined, at: Date.now(), operation: input.operation };
+        input = { ...input, discussion: saved.id, combined };
+        await this.patchDraft({ retry: input, partial: '' }, true);
+        if (!previous) await this.saveSource(value => byId(value.writing, saved.id) ? value : this.applyAuthorMessage(value, saved, 'writing'), { guard: call.valid, scope });
+        ready = true;
+        if (this.draftVersions.writing === discussionGeneration && this.state.drafts.writing.trim() === combined) await this.patchDraft({ writing: '' }, true);
+      } else {
+        await this.patchDraft({ retry: input, partial: '' }, true);
+        ready = true;
+      }
+      if (!call.valid()) return;
+      if (input.discussion && !byId(this.state.source!.writing, input.discussion)) throw new Error('The combined message was not saved. Submit both drafts again.');
+      const turnId = regeneration?.id ?? (input.replace ? latest(this.state.source!.turns)?.id : undefined) ?? id();
+      const version = id();
+      const writtenInput = input;
+      const current = this.state.source!;
+      this.lastNarrativeRequest = { scope, version: expected, replacing: Boolean(writtenInput.replace) };
+      if (writtenInput.replace) {
+        this.clearObservation('expired');
+        this.cancel('post');
+      }
+      else if (this.observation?.scope === scope && this.observation.version === expected) {
+        observation = this.observation;
+        observation.operation = writtenInput.operation;
+        this.diagnostics.observation(observation.trace, 'captured');
+      }
+      const promptSource = writtenInput.replace ? { ...current, turns: current.turns.slice(0, -1) } : current;
+      const inProgress = { id: turnId, replace: writtenInput.replace, input: writtenInput.input, mode: writtenInput.mode, pov: writtenInput.pov };
+      this.emit({ stream: { ...inProgress, text: '' } });
+      requested = true;
+      const { dispatch } = this.prepareRequest(call, writtenInput.operation, promptSource, writtenInput, undefined, undefined,
+        observation && { observation: observation.text });
+      const result = await dispatch(undefined, undefined, text => {
+        this.emit({ stream: { ...inProgress, text } });
+      });
+      trace = result.trace;
+      const prose = plain(result.response, 100_000);
+      if (!prose || /^(?:STATE|BEATS|RISK|STOP):/m.test(prose)) throw new Error('The provider did not return a complete narrative reply');
+      const turn: Turn = { id: turnId, version, input: writtenInput.input, mode: writtenInput.mode, pov: writtenInput.pov,
+        discussion: writtenInput.discussion, operation: writtenInput.operation, generated: true, prose };
+      await this.saveSource(value => {
+        if (value.turns.some(existing => existing.operation === writtenInput.operation)) return value;
+        if (observation && !samePostAuthority(current, value)) throw new DOMException('Operation superseded', 'AbortError');
+        const previous = latest(value.turns);
+        const released = writtenInput.replace ? value.released.filter(item => item !== writtenInput.replace)
+          : previous ? [...new Set([...value.released, ...value.turns.map(turn => turn.version)])] : value.released;
+        const captured = new Set(current.directions.filter(direction => !direction.consumed || direction.consumed === writtenInput.replace).map(direction => direction.id));
+        return { ...value, turns: writtenInput.replace ? [...value.turns.slice(0, -1), turn] : [...value.turns, turn], released,
+          directions: value.directions.map(direction => captured.has(direction.id) ? { ...direction, consumed: version } : direction) };
+      }, { guard: call.valid, scope });
+      committed = true;
+      trace.outcome = 'saved locally';
+      trace.after = 'narrative admitted';
+      this.emit({ stream: undefined });
+      const clearStory = !regeneration && !writtenInput.replace && this.draftVersions.story === generation &&
+        (!useRetry || this.state.drafts.story.trim() === writtenInput.input);
+      await this.patchDraft({ retry: undefined, partial: '', ...(clearStory ? { story: '' } : {}) }, true).catch(error => this.error(error));
+      if (!this.navigating && !this.closing && this.state.source?.id === scope && latest(this.state.source.turns)?.version === version) {
+        void this.post(turn);
+        this.schedule();
+      }
+    } catch (error) {
+      if (trace) trace.outcome = call.valid() ? 'rejected or local save failed' : 'superseded';
+      if (call.valid()) {
+        this.checkpointPartial();
+        if (!ready && combined) void this.patchDraft({ retry: undefined }).catch(() => {});
+        this.error(error, requested ? input?.operation : undefined);
+      }
+      if (this.calls.get('narrative') === call) this.emit({ stream: undefined });
+    } finally { this.finish(call); }
+  }
+
+  private async post(turn: Turn) {
+    const source = this.state.source;
+    if (!source || this.navigating || this.closing) return;
+    try { await this.settled(); } catch (error) { this.error(error, turn.operation ?? turn.version); return; }
+    if (this.navigating || this.closing || this.state.source?.id !== source.id || latest(this.state.source.turns)?.version !== turn.version) return;
+    if (this.calls.get('post')?.anchor === turn.version || this.postStatus(turn) === 'admitted') return;
+    if (this.busy('narrative') && this.lastNarrativeRequest?.replacing && this.lastNarrativeRequest.scope === source.id &&
+        this.lastNarrativeRequest.version === turn.version) return;
+    const current = this.state.source;
+    const authority = this.postAuthorityRevision;
+    const call = this.start('post', source.id, () => this.postAuthorityRevision === authority && latest(this.state.source?.turns ?? [])?.version === turn.version, turn.version);
+    const key = turn.operation ?? turn.version;
+    const author = byId(current.writing, turn.discussion ?? '');
+    const gate = postGate(current, Date.now(), author);
+    let trace: Trace | undefined;
+    let validated = false;
+    try {
+      const { value: decoded, trace: accepted } = await this.invokeStructured(call, key, current,
+        (response, key) => replyFor(response, key, 'post', current), author, undefined, gate);
+      trace = accepted;
+      if (!call.valid()) throw new DOMException('Operation superseded', 'AbortError');
+      validated = true;
+      const participation = trace.post!;
+      const decision = routeReply(decoded.text, decoded.importance, gate);
+      const text = decision.route === 'visible' ? decoded.text : '';
+      if (decoded.importance !== undefined) trace.returnedImportance = this.diagnostics.clean(JSON.stringify(decoded.importance), Object.values(this.state.globals.settings.keys));
+      if (text || decoded.proposals.length) await this.saveSource(value => {
+        if (!samePostAuthority(current, value) || latest(value.turns)?.version !== turn.version) throw new DOMException('Operation superseded', 'AbortError');
+        return { ...value, writing: [...value.writing, { id: id(), kind: 'partner', text, at: Date.now(), post: turn.version, proposals: decoded.proposals, operation: key }] };
+      }, { guard: call.valid });
+      participation.reply = decision;
+      participation.ideas = decoded.ideaTypes;
+      if (decision.route === 'unshown') {
+        const late = this.lastNarrativeRequest?.scope === source.id && this.lastNarrativeRequest.version === turn.version;
+        if (!call.valid() || late) {
+          participation.reply = { ...decision, route: 'discarded', reason: late ? 'next narrative already captured' : 'source or authority changed' };
+          participation.observation = 'expired';
+        } else {
+          this.clearObservation('expired');
+          this.observation = { scope: source.id, version: turn.version, text: decoded.text, trace: trace.id };
+          participation.observation = 'available';
+        }
+      }
+      this.terminalPost = turn.version;
+      trace.outcome = 'admitted';
+      trace.after = text || decoded.proposals.length ? 'post saved' : 'no source save';
+    } catch (error) {
+      const current = call.valid() && !(error instanceof DOMException && error.name === 'AbortError');
+      if (trace) this.recordReplyFailure(trace, current, validated, error);
+      if (current) this.error(error, key);
+    } finally { this.finish(call); this.schedule(); }
+  }
+
+  postStatus(turn: Turn) {
+    if (this.terminalPost === turn.version || this.state.source?.writing.some(message => message.post === turn.version)) return 'admitted';
+    const outcome = this.diagnostics.list().find(trace => trace.task === 'post' && trace.chain === (turn.operation ?? turn.version))?.outcome;
+    if (outcome === 'admitted') return 'admitted';
+    return outcome && ['transport failure', 'reply rejected', 'local save failed'].includes(outcome) ? 'failed' : 'unknown';
+  }
+
+  retryPost(turn: Turn) {
+    const source = this.state.source;
+    if (this.readOnly || this.navigating || this.closing) return;
+    if (source && latest(source.turns)?.version === turn.version && this.postStatus(turn) !== 'admitted' && !this.busy('post')) {
+      this.dismiss();
+      void this.post(turn);
+    }
+  }
+
+  private applyAuthorMessage(source: Source, message: Message, workspace: Workspace): Source {
+    const last = latest(source[workspace].filter(item => item.kind === 'partner'));
+    const candidates = (last?.proposals ?? []).filter(proposal => (proposal.kind === 'idea' || proposal.kind === 'foundation' || proposal.kind === 'fact') && !byId(source.receipts, proposal.id));
+    const nextDirection = message.text.match(/^(?:for|on) (?:the )?next (?:reply|turn)[,:]\s+(.+)$/is)?.[1]?.trim();
+    let result = source;
+    const explicitIdea = message.text.match(/^(save (?:that|the linked idea) for later|use (?:that|the linked idea) now)[.!]?$/i);
+    const explicitChange = /^(accept|apply) (?:that|the proposed) (?:memory|foundation) change[.!]?$/i.test(message.text);
+    const target = candidates.length === 1 ? candidates[0] : undefined;
+    const current = !last?.post || source.turns.some(turn => turn.version === last.post);
+    if (nextDirection) result = { ...source, directions: [...source.directions, { id: message.id, text: nextDirection }] };
+    else if (target && current && ((explicitIdea && target.kind === 'idea' && target.state !== 'done') || (explicitChange && target.kind !== 'idea'))) {
+      try { result = this.receipt(source, target, 'accepted', explicitIdea?.[0].toLowerCase().startsWith('use') ? 'now' : 'later', undefined, last?.post); }
+      catch { /* Stale proposals stay visible for deliberate review. */ }
+    }
+    const timeline = result[workspace];
+    const anchor = anchorOf(source);
+    const previousAnchor = latest(timeline.filter(item => item.kind === 'epoch'))?.anchor;
+    const marker: Message[] = workspace === 'brainstorm' && (!previousAnchor || previousAnchor.version !== anchor.version)
+      ? [{ id: id(), kind: 'epoch', text: '', at: message.at, anchor }] : [];
+    return { ...result, [workspace]: [...timeline, ...marker, { ...message, anchor }] };
+  }
+
+  async discuss(workspace: Workspace, linkedIdea?: string, retryMessage?: Message, linkedText?: string) {
+    const source = this.state.source;
+    const text = retryMessage?.text ?? linkedText ?? this.state.drafts[workspace].trim();
+    if (!source || this.readOnly || this.navigating) return;
+    if (!text && workspace === 'brainstorm') return this.summarize();
+    const task = workspace === 'writing' ? 'discuss' : 'brainstorm';
+    if (!text || this.busy(task)) return;
+    if (workspace === 'brainstorm') { clearTimeout(this.summaryTimer); this.cancel('summary'); }
+    const scope = source.id;
+    const generation = this.draftVersions[workspace];
+    const author: Message = retryMessage ?? { id: id(), kind: 'author', text, at: Date.now(), idea: linkedIdea, operation: id() };
+    const version = latest(source.turns)?.version;
+    const call = this.start(task, scope, () => latest(this.state.source?.turns ?? [])?.version === version);
+    let trace: Trace | undefined;
+    let validated = false;
+    this.dismiss();
+    try {
+      await this.settled();
+      if (!retryMessage) {
+        await this.saveSource(value => this.applyAuthorMessage(value, author, workspace), { guard: call.valid });
+        if (!linkedText && this.draftVersions[workspace] === generation) await this.patchDraft({ [workspace]: '' }, true);
+      }
+      if (!call.valid()) return;
+      const current = this.state.source!;
+      const { value: decoded, trace: accepted } = await this.invokeStructured(call, author.operation ?? author.id, current,
+        (response, key, prompt) => replyFor(response, key, task, current, author, prompt), author);
+      trace = accepted;
+      validated = true;
+      await this.saveSource(value => {
+        if (!byId(value[workspace], author.id) || value[workspace].some(message => message.replyTo === author.id)) return value;
+        let next = value;
+        if (workspace === 'brainstorm') {
+          for (const idea of decoded.proposals.filter(proposal => proposal.kind === 'idea' && proposal.state !== 'done')) {
+            try { next = this.receipt(next, idea, 'accepted', undefined, undefined, version); }
+            catch { /* A stale target cannot overwrite newer author edits. */ }
+          }
+        }
+        const message: Message = { id: id(), kind: 'partner', text: decoded.text, proposals: decoded.proposals, at: Date.now(),
+          anchor: anchorOf(current), operation: author.operation, replyTo: author.id };
+        return { ...next, [workspace]: [...next[workspace], message] };
+      }, { guard: call.valid });
+      trace.outcome = 'admitted';
+      trace.after = 'discussion saved';
+      if (workspace === 'brainstorm') this.scheduleSummary();
+    } catch (error) {
+      if (trace) this.recordReplyFailure(trace, call.valid(), validated, error);
+      if (call.valid()) this.error(error, author.operation ?? author.id);
+    } finally { this.finish(call); this.schedule(); }
+  }
+
+  suggestProject() {
+    if (this.state.source?.kind === 'project') return this.discuss('brainstorm', undefined, undefined, projectSuggestionRequest);
+  }
+
+  private recordReplyFailure(trace: Trace, current: boolean, validated: boolean, error: unknown) {
+    trace.outcome = !current ? 'superseded' : validated ? 'local save failed' : 'reply rejected';
+    if (current && error instanceof Error) {
+      const detail = error instanceof ResponseValidationError
+        ? error.issues.map(({ field, problem, expected }) => `${field}: ${problem} ${expected}`).join('\n') : error.message;
+      trace.detail = this.diagnostics.clean(detail, Object.values(this.state.globals.settings.keys));
+    }
+  }
+
+  private scheduleSummary() {
+    clearTimeout(this.summaryTimer);
+    this.summaryTimer = setTimeout(() => void this.summarize(false), 850);
+  }
+
+  async summarize(explicit = true) {
+    const source = this.state.source;
+    if (!source || this.readOnly || this.navigating) return;
+    clearTimeout(this.summaryTimer);
+    if (!explicit && !this.hasProvider()) return;
+    if (this.busy('brainstorm')) return;
+    try { await this.settled(); } catch (error) { this.error(error); return; }
+    if (this.state.source?.id !== source.id || this.failedFoundation) return;
+    const current = this.state.source;
+    const revision = currentSummaryRevision(current, this.state.derived);
+    const call = this.start('summary', current.id, () => this.state.source !== undefined && currentSummaryRevision(this.state.source, this.state.derived) === revision);
+    let trace: Trace | undefined;
+    try {
+      const { value: text, trace: accepted } = await this.invokeStructured(call, id(), current, response => {
+        const text = plain(response.text, 12_000);
+        if (!text) throw new ResponseValidationError('Coauthor returned no usable summary', [
+          { field: 'text', problem: 'Summary text is missing, blank, or too long.', expected: 'Return a nonempty text string of at most 12,000 characters.' },
+        ]);
+        return text;
+      });
+      trace = accepted;
+      const summary = { id: id(), revision, text, anchor: anchorOf(current) };
+      await this.saveDerived(current.id, value => ({ ...value, summary }), call.valid);
+      trace.outcome = 'admitted';
+      trace.after = 'floating summary saved';
+    } catch (error) {
+      if (trace) trace.outcome = call.valid() ? 'summary rejected or save failed' : 'superseded';
+      if (call.valid()) this.error(error);
+    } finally { this.finish(call); }
+  }
+
+  async acceptSummary() {
+    const source = this.state.source;
+    const summary = this.state.derived.summary;
+    if (!source || !summary) return;
+    const local = this.state.drafts.summary;
+    const text = local?.id === summary.id ? local.text.trim() : summary.text;
+    if (!text) return;
+    this.cancel('summary');
+    try {
+      await this.settled();
+      await this.saveSource(value => {
+        if (currentSummaryRevision(value, this.state.derived) !== summary.revision) throw new Error('Summarize the current discussion before accepting');
+        if (byId(value.brainstorm, summary.id)) return value;
+        const accepted: Message = { id: summary.id, kind: 'summary', at: Date.now(), anchor: summary.anchor, revision: JSON.stringify([value.turns.slice(-8).map(turn => turn.version), summaryDiscussion(value).map(item => item.id)]), text };
+        return { ...value, writing: [...value.writing, accepted], brainstorm: [...value.brainstorm, accepted] };
+      });
+      await this.patchDraft({ summary: undefined });
+    } catch (error) { this.error(error); }
+  }
+
+  private hasProvider() {
+    const settings = this.state.globals.settings;
+    return Boolean(settings.keys[settings.model.provider]);
+  }
+
+  private schedule(delay = 850) {
+    clearTimeout(this.timer);
+    if (this.closed || this.readOnly || !this.state.source || !this.hasProvider()) return;
+    this.timer = setTimeout(() => void this.maintain(), Math.max(delay, this.foundationDebounce - Date.now()));
+  }
+
+  private async maintain() {
+    if (this.closed || this.navigating || this.readOnly || !this.hasProvider()) return;
+    if (Date.now() < this.foundationDebounce) { this.schedule(); return; }
+    const source = this.state.source;
+    if (!source || this.loadingDerived || this.failedFoundation || this.busy('memory') || this.busy('foundation')) return;
+    if (this.startingRebuild === source.id || this.pausedRebuild === source.id) return;
+    if (this.busy('narrative') || this.busy('post') || this.busy('discuss') || this.busy('brainstorm') || this.busy('summary')) {
+      this.schedule();
+      return;
+    }
+    const derived = this.state.derived;
+    const rebuildId = this.state.activity.memoryRebuilds?.[source.id];
+    const rebuilding = Boolean(rebuildId);
+    const currentRebuild = () => !this.navigating && !this.closing && this.state.source?.id === source.id &&
+      this.state.activity.memoryRebuilds?.[source.id] === rebuildId;
+    if (derived.rebuilding && !rebuildId) { await this.rebuild(); return; }
+    if (rebuildId && derived.rebuildId !== rebuildId) {
+      try {
+        // The intent is durable first. A reopen can finish this reset, or use
+        // existing coverage if this rebuild already initialized it.
+        await this.saveDerived(source.id, value => value.rebuilding ? { ...value, rebuilding: undefined, rebuildId } :
+          { batches: [], summary: value.summary, rebuildId }, currentRebuild);
+        this.schedule();
+      } catch (error) { if (currentRebuild()) this.pauseRebuild(source.id, error); }
+      return;
+    }
+    try { await this.settled(); } catch (error) {
+      if (rebuilding && currentRebuild()) this.pauseRebuild(source.id, error);
+      return;
+    }
+    // A queued write may have changed the inputs while the barrier drained.
+    if (this.state.source !== source || this.state.derived !== derived || !currentRebuild() ||
+      [...this.calls.keys()].some(task => task !== 'foundation' && task !== 'memory' && task !== 'background-analysis')) { this.schedule(); return; }
+    if (this.busy('memory') || this.busy('foundation')) return;
+    const covered = coveredMemory(source, derived);
+    const eligible = new Set(eligibleVersions(source, rebuilding));
+    const exchanges: { segmentId: string; version: string; part: number; count: number; input: string; prose: string;
+      mode: Turn['mode']; precedingProse?: string; predecessor?: string }[] = [];
+    let characters = 0;
+    const protectedTurn = protectedVersion(source, rebuilding);
+    collect: for (const [index, turn] of source.turns.entries()) {
+      if (!eligible.has(turn.version)) continue;
+      for (const part of memoryParts(turn)) {
+        if (covered.has(part.key)) continue;
+        const before = source.turns[index - 1];
+        const previous = part.part === 0 && before?.version !== protectedTurn ? before : undefined;
+        const precedingProse = previous?.prose.slice(-1500);
+        const size = part.input.length + part.prose.length + (precedingProse?.length ?? 0);
+        if (exchanges.length && characters + size > 19_500) break collect;
+        const { key: _key, ...material } = part;
+        exchanges.push({ ...material, segmentId: `Segment${exchanges.length + 1}`, precedingProse, predecessor: previous?.version });
+        characters += size;
+        if (exchanges.length === 3) break collect;
+      }
+    }
+    const versions = [...new Set(exchanges.map(exchange => exchange.version))];
+    const predecessors = exchanges.flatMap(exchange => exchange.predecessor ? [exchange.predecessor] : []);
+    const sceneSegments = new Map(exchanges.filter(exchange => exchange.part === 0 && exchange.predecessor && exchange.precedingProse?.trim())
+      .map(({ segmentId, version }) => [segmentId, version]));
+    const name: Task = exchanges.length ? 'memory' : 'foundation';
+    const needsFoundation = Boolean(source.foundation.trim()) && !foundationFields(source, derived);
+    if (!exchanges.length && !needsFoundation) {
+      if (rebuilding) {
+        const finished = () => currentRebuild() && this.state.source === source && this.state.derived === derived && !this.failedFoundation;
+        try { await this.clearRebuild(source.id, finished); }
+        catch (error) {
+          if (finished()) this.pauseRebuild(source.id, error);
+          else if (currentRebuild()) this.schedule();
+        }
+      }
+      return;
+    }
+    const notes = new Map(memoryForPrompt(source, derived).notes.map(note => [note.id, note]));
+    const ideas = new Map(source.ideas.filter(idea => idea.state === 'now' && ideaInScope(idea, source, derived)).slice(-24).map(idea => [idea.id, idea.text]));
+    const call = this.start(name, source.id, () => {
+      const current = this.state.source;
+      if (!current || current.foundation !== source.foundation || !same(current.facts, source.facts) || !currentRebuild()) return false;
+      if (name === 'foundation') return true;
+      if ((source.backgroundBrief || current.backgroundBrief) &&
+          (source.backgroundBrief?.revision !== current.backgroundBrief?.revision || !same(backgroundBasis(current), backgroundBasis(source)))) return false;
+      const retained = new Set(current.turns.flatMap(turn => [turn.version]));
+      const allowed = new Set(eligibleVersions(current, rebuilding));
+      return versions.every(version => allowed.has(version)) && predecessors.every(version => retained.has(version));
+    });
+    let trace: Trace | undefined;
+    let success = false;
+    try {
+      const { value: result, trace: accepted } = await this.invokeStructured(call, id(), source, (payload, operation) => {
+        const issues: ValidationIssue[] = [];
+        if (name === 'foundation') {
+          const characters = boundedResponseList(payload.characters, 'characters', 24, issues).flatMap((item, index) => {
+            const text = plain(item, 100);
+            if (text) return [text];
+            issues.push({ field: `characters[${index}]`, problem: 'Character name is invalid.', expected: 'Use an explicitly named character, 1–100 characters, or omit this entry.' });
+            return [];
+          });
+          if (issues.length) throw new ResponseValidationError('Memory returned invalid characters', issues);
+          return { characters: [...new Set(characters)] };
+        }
+        const list = (field: string, max: number) => boundedResponseList(payload[field] ?? [], field, max, issues);
+        const proposedNotes = list('notes', 16);
+        const additions = proposedNotes.flatMap((item, index) => {
+          const text = plain(typeof item === 'string' ? item : item?.text, 900);
+          if (text) return [{ id: `${operation}/${index}`, text, ...(item?.lasting === true && { lasting: true }) }];
+          issues.push({ field: `notes[${index}].text`, problem: 'Note text is invalid.', expected: 'Provide 1–900 characters of nonblank text or omit the note.' });
+          return [];
+        });
+        const changed = new Set<string>();
+        const dependencies = new Set(predecessors);
+        const change = (target: unknown, field: string, text?: string, lasting?: boolean): MemoryChange[] => {
+          const note = typeof target === 'string' ? notes.get(target) : undefined;
+          if (!note) {
+            issues.push({ field, problem: 'Unknown automatic memory target.', expected: 'Use an exact supplied memory ID or omit this entry.' });
+            return [];
+          }
+          if (changed.has(note.id)) {
+            issues.push({ field, problem: 'Duplicate automatic memory target.', expected: 'Use each ID only once across updates and retire.' });
+            return [];
+          }
+          changed.add(note.id);
+          note.sources.forEach(version => dependencies.add(version));
+          return [{ target: note.id, previous: note.event, text, lasting }];
+        };
+        const changes = [
+          ...list('updates', 16).flatMap((item, index) => {
+            const text = plain(item?.text, 900);
+            if (!text) issues.push({ field: `updates[${index}].text`, problem: 'Update text is invalid.', expected: 'Provide 1–900 characters of nonblank text or omit the update.' });
+            return change(item?.target, `updates[${index}].target`, text, typeof item?.lasting === 'boolean' ? item.lasting : undefined);
+          }),
+          ...list('retire', 16).flatMap((target, index) => change(target, `retire[${index}]`)),
+        ];
+        const fulfilled = new Map<string, string>();
+        list('fulfilled', 24).forEach((target, index) => {
+          const text = typeof target === 'string' ? ideas.get(target) : undefined;
+          if (text) fulfilled.set(target, text);
+          else issues.push({ field: `fulfilled[${index}]`, problem: 'Unknown active idea target.', expected: 'Use an exact supplied active idea ID or omit this entry.' });
+        });
+        if (issues.length) throw new ResponseValidationError('Memory returned invalid changes', issues);
+        const markers = payload.sceneStarts;
+        const sceneStarts = new Set<string>();
+        if (Array.isArray(markers) && markers.length <= 3) {
+          for (const marker of markers) {
+            const version = typeof marker === 'string' ? sceneSegments.get(marker) : undefined;
+            if (version) sceneStarts.add(version);
+          }
+        }
+        const legacyNotes = proposedNotes.every(note => typeof note === 'string') && !changes.length;
+        const batch: Batch = { sources: versions, ...((changes.length || additions.length) && { operation }), notes: legacyNotes ? [...new Set(additions.map(note => note.text))] : [],
+          ...(additions.length && !legacyNotes && { additions }), ...(changes.length && { changes }),
+          ...(dependencies.size && { dependencies: [...dependencies] }),
+          ...(exchanges.some(exchange => exchange.count > 1 || exchange.prose.length > 6000 || exchange.input.length > 3500) &&
+            { parts: exchanges.map(({ version, part }) => ({ version, part })) }),
+          ...(sceneStarts.size && { sceneStarts: [...sceneStarts] }),
+          ...(fulfilled.size && { fulfilled: [...fulfilled].map(([id, text]) => ({ id, text })) }),
+        };
+        return { batch };
+      }, undefined, exchanges.map(({ version: _version, predecessor: _predecessor, ...exchange }) => exchange));
+      trace = accepted;
+      const currentResult = () => {
+        if (!call.valid()) return false;
+        const retained = new Set(this.state.source!.turns.map(turn => turn.version));
+        return !result.batch || (result.batch.dependencies ?? []).every(version => retained.has(version));
+      };
+      await this.saveDerived(source.id, value => {
+        if (result.characters) return { ...value, fields: { foundation: source.foundation, characters: result.characters } };
+        const current = compatibleBatches(this.state.source!, value);
+        const covered = coveredMemory(this.state.source!, value);
+        if (exchanges.some(exchange => covered.has(`${exchange.version}/${exchange.part}`))) return value;
+        return { ...value, batches: [...current, result.batch!] };
+      }, currentResult);
+      trace.outcome = 'admitted';
+      trace.after = name === 'memory' ? `coverage saved for ${exchanges.length} passage segments` : 'foundation fields saved';
+      success = true;
+    } catch {
+      if (trace) trace.outcome = call.valid() ? 'derived result rejected or save failed' : 'superseded';
+      if (rebuilding && call.valid()) this.pauseRebuild(source.id);
+    } finally {
+      const stale = !call.valid();
+      this.finish(call);
+      if (success) this.schedule(120);
+      else if (stale && !call.controller.signal.aborted) this.schedule();
+    }
+  }
+
+  async rebuild() {
+    const scope = this.state.source?.id;
+    if (this.loadingDerived) await this.loadingDerived.catch(() => {});
+    if (!scope || this.state.source?.id !== scope || this.readOnly || this.navigating || this.closing || this.startingRebuild || this.state.activity.memoryRebuilds?.[scope]) return;
+    if (!this.hasProvider()) { this.error(new MissingAIConnection('Add an API key before rebuilding automatic memory')); return; }
+    this.startingRebuild = scope;
+    this.emit();
+    clearTimeout(this.timer);
+    this.cancel('memory');
+    this.cancel('foundation');
+    try {
+      const rebuildId = id();
+      await this.queueChange<Activity>(activityKey, value => {
+        if (Object.keys(value.memoryRebuilds ?? {}).length >= activityRebuildLimit) throw new Error('Finish a pending memory rebuild before starting another');
+        return { ...value, memoryRebuilds: { ...value.memoryRebuilds, [scope]: rebuildId } };
+      }, () => this.state.source?.id === scope && !this.closing, true);
+      this.schedule();
+    } catch (error) {
+      if (this.state.source?.id === scope && !this.closing) {
+        if (this.state.derived.rebuilding) this.pauseRebuild(scope, error);
+        else { this.error(error); this.schedule(); }
+      }
+    } finally {
+      this.startingRebuild = undefined;
+      this.emit();
+    }
+  }
+
+  private clearRebuild(scope: string, guard?: () => boolean) {
+    return this.queueChange<Activity>(activityKey, value => {
+      const memoryRebuilds = { ...value.memoryRebuilds };
+      delete memoryRebuilds[scope];
+      return { ...value, memoryRebuilds: Object.keys(memoryRebuilds).length ? memoryRebuilds : undefined };
+    }, guard);
+  }
+
+  private pauseRebuild(scope: string, error?: unknown) {
+    this.pausedRebuild = scope;
+    if (error) this.error(error);
+    else this.emit();
+  }
+
+  resumeRebuild() {
+    if (!this.rebuildCanResume) return;
+    this.pausedRebuild = undefined;
+    this.dismiss();
+    this.schedule();
+  }
+
+  async editTurn(version: string, input: string, prose: string) {
+    if (!prose.trim()) return;
+    this.cancel('narrative');
+    this.cancel('post');
+    this.cancel('summary');
+    await this.changeSource(value => {
+      const previous = value.turns.find(turn => turn.version === version);
+      if (!previous) throw new Error('The turn has changed');
+      const next: Turn = { ...previous, input: input.trim(), prose: prose.trim(), version: id(),
+        generated: previous.generated || (previous.operation ? true : undefined), operation: undefined };
+      return { ...value, turns: replaceItem(value.turns, next), released: value.released.map(item => item === version ? next.version : item) };
+    }, true, input ? `Author contribution or instruction\n${input}\n\nPassage\n${prose}` : `Passage\n${prose}`);
+  }
+
+  async appendPassage(input: string) {
+    const text = input.trim();
+    if (!text) return;
+    this.cancel('narrative');
+    this.cancel('post');
+    this.cancel('summary');
+    const pov = this.currentViewpoint;
+    await this.changeSource(value => ({ ...value, turns: [...value.turns, { id: id(), version: id(), input: '', mode: 'write', pov, prose: text }] }), true, `Passage\n${input}`);
+  }
+
+  async rollback(version: string) {
+    const source = this.state.source;
+    const index = source?.turns.findIndex(turn => turn.version === version) ?? -1;
+    if (!source || index < 0 || index === source.turns.length - 1) return;
+    this.cancelAll();
+    try {
+      await this.settled();
+      const removed = source.turns.slice(index + 1);
+      await this.patchDraft({ alternate: removed }, true);
+      await this.saveSource(value => {
+        if (!same(value.turns, source.turns)) throw new Error('The timeline changed before rollback');
+        const turns = value.turns.slice(0, index + 1);
+        const surviving = new Set(turns.map(turn => turn.version));
+        return { ...value, turns, released: value.released.filter(item => surviving.has(item)) };
+      });
+      this.schedule();
+    } catch (error) { this.error(error); }
+  }
+
+  async restore() {
+    const turns = this.state.drafts.alternate;
+    if (!turns?.length) return;
+    try {
+      await this.saveSource(source => {
+        if (source.turns.some(turn => turns.some(old => old.id === turn.id))) throw new Error('The saved alternate overlaps the current story. Copy the recovery text instead.');
+        return { ...source, turns: [...source.turns, ...turns] };
+      });
+      await this.patchDraft({ alternate: undefined }, true);
+      this.schedule();
+    } catch (error) { this.error(error); }
+  }
+
+  async optimize() {
+    const scope = this.state.source?.id;
+    if (!scope || this.queue.busy || this.calls.size || this.optimizing) return;
+    const context = this.syncDiagnostics.begin('optimize', sourceKey(scope));
+    try {
+      this.optimizing = this.repo.optimizeSource(scope, () => !this.closed && this.state.source?.id === scope && !this.queue.busy && !this.calls.size, () => {
+        this.emit({ optimize: true });
+      }, context);
+      if (!await this.optimizing) this.emit({ syncNotice: { text: 'This story does not need optimization', stream: context.stream } });
+    } catch { this.emit({ syncNotice: { text: 'Story storage optimization needs attention', stream: context.stream } }); }
+    finally {
+      this.optimizing = undefined;
+      this.resumeDriveRefresh();
+      setTimeout(() => this.emit({ optimize: false }), 850);
+    }
+  }
+
+  async lock() {
+    this.closing = true;
+    this.lifetime.abort();
+    this.cancelAll();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', this.updateSyncNetwork);
+      window.removeEventListener('offline', this.updateSyncNetwork);
+    }
+    this.driveAttempt?.abort();
+    this.closeDrive();
+    this.repo.onPublication = undefined;
+    try {
+      await this.flush();
+      return Boolean(this.state.error);
+    } catch { return true; } finally {
+      await this.queue.flush();
+      this.diagnostics.clear();
+      this.readingPositions.clear();
+      this.repo.clear();
+      this.failedFoundation = undefined;
+      this.unsavedEdit = undefined;
+      this.deferredDrive.clear();
+      this.pendingSaves.clear();
+      this.closed = true;
+      this.state = { globals: { ...this.state.globals, entries: [], settings: { ...this.state.globals.settings, keys: {} } }, activity: { opened: {} }, derived: emptyDerived(), drafts: emptyDrafts(), saving: false, error: '', damaged: false, optimize: false, driveConflicts: {} };
+    }
+  }
+}

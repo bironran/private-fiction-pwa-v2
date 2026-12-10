@@ -1,0 +1,3 @@
+# Later — Resume last opened story
+
+**Deferred convenience.** Stream 3 currently stores open-time entries; unlock starts at Library. S11 allows an optional current-open hint. If requested, store an opaque nonauthoritative hint in the disposable activity overlay or device-local convenience state; never treat it as an authoritative locator or resurrect deleted stories. Missing/uncached/offline hint falls back to Library. Do not cause unnecessary story-body reads on unlock or surprise cross-device navigation. Preserve explicit Library access and separate drafts. This is not needed for the personal deployment.

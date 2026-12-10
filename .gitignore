@@ -1,0 +1,46 @@
+node_modules/
+dist/
+.firebase/
+firebase-debug.log*
+playwright-report/
+test-results/
+.env*
+*.local
+*.zip
+*.vault
+exports/
+debug/
+
+
+# Maintainer-only checkout and local Codex configuration
+/maintainer/
+/AGENTS.override.md
+/AGENTS.local.md
+
+# Internal review and historical bootstrap packages (public roadmap is deliberate)
+/docs/review/*
+!/docs/review/improvements/
+!/docs/review/improvements/**
+/docs/bootstrap/
+
+# Official-service deployment files (restore locally from the private checkout)
+/hosting_links.txt
+/deploy.sh
+/.firebaserc
+/docs/deploy/LIVE.md
+/docs/deploy/LAUNCH.md
+/docs/deploy/D01-MANIFEST.sha256
+/docs/deploy/firebase.hosting.example.json
+
+# Local sensitive artifacts (do not force-add)
+*.pem
+*.key
+*.p12
+*.pfx
+*.vault
+*.local
+# Only a deliberately sanitized root environment template may be tracked
+!/.env.example
+/audit-output/
+/diagnostics/
+/coverage/
