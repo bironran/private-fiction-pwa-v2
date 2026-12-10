@@ -8,6 +8,7 @@ type Call = { task: string; user: Record<string, unknown> };
 async function fakeProvider(page: Page) {
   const calls: Call[] = [];
   let failNarrative = false;
+  let heldNarrative: Promise<void> | undefined;
   await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/, async route => {
     if (!route.request().url().startsWith('https://api.venice.ai/api/v1/chat/completions')) return route.abort();
     const { messages, stream } = route.request().postDataJSON() as { messages: { content: string }[]; stream: boolean };
@@ -17,16 +18,20 @@ async function fakeProvider(page: Page) {
       system.startsWith('Summarize this') ? 'summary' : system.includes('After writing') ? 'post' : system.includes('Develop the story together') ? 'brainstorm' : 'discuss';
     calls.push({ task, user });
     if (stream) {
+      const held = heldNarrative;
+      heldNarrative = undefined;
+      if (held) await held;
       if (failNarrative) {
         failNarrative = false;
         return route.fulfill({ status: 503, body: 'Synthetic failure' });
       }
-      const text = 'The signal flickered once. Orla folded the map under her elbow.';
+      const text = user.revision ? 'Orla folded the map. The radio stayed quiet.'
+        : 'The signal flickered once. Orla folded the map under her elbow.';
       return route.fulfill({ contentType: 'text/event-stream', body: [
         `data: ${JSON.stringify({ choices: [{ delta: { content: text.slice(0, 27) } }] })}\n\n`,
         `data: ${JSON.stringify({ choices: [{ delta: { content: text.slice(27) }, finish_reason: 'stop' }] })}\n\n`,
         'data: [DONE]\n\n',
-      ].join('') });
+      ].join('') }).catch(error => { if (!held) throw error; });
     }
     const content = task === 'post' ? { reply: 'I want the radio to go quiet before she answers.', ideas: [{ text: 'Wait through one silent beat.' }], changes: [] }
       : task === 'brainstorm' ? { text: 'We could give the brass key a previous owner.', ideas: [{ possibility: 'The brass key once belonged to a pilot.', target: null }] }
@@ -35,7 +40,14 @@ async function fakeProvider(page: Page) {
             : { reply: 'A quiet arrival would make room for her answer.', ideas: [], changes: [] };
     return route.fulfill({ json: { choices: [{ message: { content: JSON.stringify(content), reasoning_content: 'hidden-synthetic' }, finish_reason: 'stop' }] } });
   });
-  return { calls, failNext: () => { failNarrative = true; } };
+  return {
+    calls, failNext: () => { failNarrative = true; },
+    holdNext: () => {
+      let resume!: () => void;
+      heldNarrative = new Promise(resolve => { resume = resolve; });
+      return resume;
+    },
+  };
 }
 
 async function setup(page: Page, title: string, model = true) {
@@ -59,7 +71,7 @@ async function setup(page: Page, title: string, model = true) {
 
 function geometry(page: Page, selector = '') {
   return page.evaluate(scope => {
-    const fixed = ['.app-header', '.mobile-panes', ...['.pane-heading', '.reading', '.composer', '.composer-tools', '.composer-input', '.submit']
+    const fixed = ['.app-header', '.mobile-panes', ...['.pane-heading', '.reading', '.composer', '.composer-tools', '.composer-input', '.composer-actions', '.submit']
       .map(name => scope ? scope + ' ' + name : name)];
     return fixed.flatMap(name => Array.from(document.querySelectorAll(name), element => {
       const rect = element.getBoundingClientRect();
@@ -67,6 +79,175 @@ function geometry(page: Page, selector = '') {
     }));
   }, selector);
 }
+
+test('Revise keeps independent drafts, targets the retained turn and recovers a removed turn after lock', async ({ page }, testInfo) => {
+  const mock = await fakeProvider(page);
+  await setup(page, 'Revision drafts');
+  const story = page.getByTestId('story-pane');
+  const coauthor = page.getByTestId('coauthor-pane');
+  const mode = (name: string) => story.locator('.mode').getByRole('button', { name, exact: true });
+  const submit = (name: string) => story.getByRole('button', { name, exact: true });
+  await expect(mode('Revise')).toBeDisabled();
+  await story.getByLabel('Story draft').fill('Orla reached the landing.');
+  await submit('Write').last().click();
+  const original = 'The signal flickered once. Orla folded the map under her elbow.';
+  await expect(story.getByText(original)).toBeVisible();
+  await expect(coauthor.getByText('I want the radio to go quiet before she answers.')).toBeVisible();
+  await story.getByLabel('Story draft').fill('Independent forward draft.');
+  await coauthor.getByRole('textbox').fill('Independent Coauthor draft.');
+  const fixed = await geometry(page);
+  await mode('Revise').click();
+  const instructions = story.getByPlaceholder('Tell Coauthor how to rewrite the last reply...', { exact: true });
+  await expect(story.getByLabel('Original viewpoint: Narrator / No POV')).toBeVisible();
+  await expect(story.getByRole('combobox')).toHaveCount(0);
+  await instructions.fill('Keep the map but remove the flicker.');
+  await mode('Instruction').click();
+  await expect(story.getByLabel('Story draft')).toHaveValue('Independent forward draft.');
+  await mode('Revise').click();
+  await expect(instructions).toHaveValue('Keep the map but remove the flicker.');
+  expect(await geometry(page)).toEqual(fixed);
+  await page.screenshot({ path: testInfo.outputPath('revise-desktop.png') });
+  const desktop = page.viewportSize()!;
+  await page.setViewportSize({ width: 780, height: desktop.height });
+  const split = page.getByRole('separator', { name: 'Resize panes' });
+  for (let i = 0; i < 12; i++) await split.press('ArrowLeft');
+  await expect(split).toHaveAttribute('aria-valuenow', '35');
+  const narrow = await geometry(page);
+  const dock = story.locator('.composer');
+  expect(await dock.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await mode('Instruction').click();
+  expect(await geometry(page)).toEqual(narrow);
+  await mode('Revise').click();
+  await page.setViewportSize(desktop);
+
+  await submit('direct edit').click();
+  const manual = page.getByRole('dialog', { name: 'Edit turn' });
+  await expect(manual.getByLabel('Passage')).toHaveValue(original);
+  expect(await geometry(page)).toEqual(fixed);
+  await page.keyboard.press('Escape');
+  await instructions.dispatchEvent('keydown', { key: 'Enter', ctrlKey: true, isComposing: true });
+  expect(mock.calls.filter(call => call.task === 'narrative')).toHaveLength(1);
+  const finish = mock.holdNext();
+  await instructions.press('Control+Enter');
+  await expect(submit('Cancel')).toBeVisible();
+  await expect(submit('Retry')).toBeDisabled();
+  await expect(submit('Edit')).toBeDisabled();
+  await expect(submit('direct edit')).toBeDisabled();
+  await expect.poll(() => mock.calls.filter(call => call.task === 'narrative').length).toBe(2);
+  expect(await geometry(page)).toEqual(fixed);
+  await submit('Cancel').click();
+  finish();
+  await expect(story.getByText(original)).toBeVisible();
+  await expect(instructions).toHaveValue('Keep the map but remove the flicker.');
+  mock.failNext();
+  await submit('Edit').click();
+  await expect(page.getByRole('alert')).toContainText('503');
+  await expect(story.getByText(original)).toBeVisible();
+  expect(await geometry(page)).toEqual(fixed);
+
+  await submit('Edit').click();
+  await expect(story.getByText('Orla folded the map. The radio stayed quiet.')).toBeVisible();
+  await expect(instructions).toHaveValue('');
+  await expect(coauthor.getByRole('textbox')).toHaveValue('Independent Coauthor draft.');
+  expect(await geometry(page)).toEqual(fixed);
+  expect(mock.calls.filter(call => call.task === 'narrative').at(-1)?.user).toMatchObject({
+    currentAuthorContribution: 'Orla reached the landing.',
+    revision: { action: 'edit', instructions: 'Keep the map but remove the flicker.', previousReply: original },
+  });
+  expect(mock.calls.filter(call => call.task === 'discuss')).toHaveLength(0);
+
+  const reader = await page.context().newPage();
+  try {
+    await reader.route(/https?:\/\/(?!127\.0\.0\.1:4197)/, route => route.abort());
+    await reader.goto('/');
+    await reader.getByLabel('Vault passphrase').fill(passphrase);
+    await reader.getByRole('button', { name: 'Unlock', exact: true }).click();
+    await expect(reader.getByRole('status', { name: 'Read-only tab' })).toBeVisible();
+    await reader.getByRole('button', { name: 'Revision drafts', exact: true }).click();
+    const pane = reader.getByTestId('story-pane');
+    await expect(pane.getByLabel('Revision instructions')).toHaveAttribute('readonly', '');
+    for (const action of ['direct edit', 'Remove', 'Retry', 'Edit']) {
+      await expect(pane.getByRole('button', { name: action, exact: true })).toBeDisabled();
+    }
+  } finally { await reader.close(); }
+
+  await instructions.fill('A draft for the reply before my direct edit.');
+  await submit('direct edit').click();
+  await manual.getByLabel('Passage').fill('Orla slowly closed the map.');
+  await manual.getByRole('button', { name: 'Save passage' }).click();
+  await expect(story.getByText('Orla slowly closed the map.')).toBeVisible();
+  await submit('Retry').click();
+  const stale = page.getByRole('dialog', { name: 'Use these instructions on this version?' });
+  await expect(stale).toContainText('A draft for the reply before my direct edit.');
+  await stale.getByRole('button', { name: 'Use these instructions' }).click();
+  await expect(instructions).toHaveValue('A draft for the reply before my direct edit.');
+  await submit('Retry').click();
+  await expect(instructions).toHaveValue('');
+  const retry = mock.calls.filter(call => call.task === 'narrative').at(-1)!.user;
+  expect(retry.revision).toEqual({ action: 'retry', instructions: 'A draft for the reply before my direct edit.' });
+  expect(JSON.stringify(retry)).not.toContain('Orla slowly closed the map.');
+  await expect(coauthor.getByText('I want the radio to go quiet before she answers.').last()).toBeVisible();
+
+  await story.getByLabel('Actions for turn 1').click();
+  await expect(submit('Edit turn')).toBeVisible();
+  await expect(submit('Regenerate')).toHaveCount(0);
+  await story.getByLabel('Actions for turn 1').click();
+  await submit('Remove').click();
+  const removal = page.getByRole('dialog', { name: 'Remove Turn 1?' });
+  await expect(removal).toContainText('The story will be empty.');
+  await expect(removal).toContainText('Orla reached the landing.');
+  await expect(removal.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+  expect(await geometry(page)).toEqual(fixed);
+  await page.screenshot({ path: testInfo.outputPath('revise-remove-confirmation.png') });
+  await page.keyboard.press('Escape');
+  await expect(story.locator('.turn')).toHaveCount(1);
+  const callsBeforeRemoval = mock.calls.filter(call => call.task === 'narrative' || call.task === 'post').length;
+  await submit('Remove').click();
+  await removal.getByRole('button', { name: 'Remove turn' }).click();
+  await expect(story.locator('.turn')).toHaveCount(0);
+  await expect(mode('Revise')).toBeDisabled();
+  await expect(mode('Instruction')).toHaveAttribute('aria-pressed', 'true');
+  await expect(story.getByLabel('Story draft')).toHaveValue('Independent forward draft.');
+  await expect(coauthor.getByText('I want the radio to go quiet before she answers.')).toHaveCount(0);
+  await page.getByLabel('App menu').click();
+  await page.getByRole('button', { name: 'Lock vault' }).click();
+  await page.getByLabel('Vault passphrase').fill(passphrase);
+  await page.getByRole('button', { name: 'Unlock', exact: true }).click();
+  await page.getByRole('button', { name: 'Revision drafts', exact: true }).click();
+  await story.getByText('Recover removed turn', { exact: true }).click();
+  await submit('Copy recovery text…').click();
+  const copy = page.getByRole('dialog', { name: 'Removed turn recovery' });
+  await expect(copy.getByLabel('Recovery text')).toHaveValue(/Orla reached the landing.[\s\S]*The radio stayed quiet./);
+  await page.keyboard.press('Escape');
+  await submit('Restore turn').click();
+  await expect(story.locator('.turn')).toHaveCount(1);
+  await expect(story.getByText('Recover removed turn')).toHaveCount(0);
+  await expect(coauthor.getByRole('textbox')).toHaveValue('Independent Coauthor draft.');
+  expect(mock.calls.filter(call => call.task === 'narrative' || call.task === 'post')).toHaveLength(callsBeforeRemoval);
+
+  await submit('Add passage').click();
+  const passage = page.getByRole('dialog', { name: 'Add passage' });
+  await passage.getByLabel('Passage').fill('A pasted final passage.');
+  await passage.getByRole('button', { name: 'Save passage' }).click();
+  await mode('Revise').click();
+  await expect(submit('direct edit')).toBeEnabled();
+  await expect(submit('Remove')).toBeEnabled();
+  await expect(submit('Edit')).toBeDisabled();
+  await expect(submit('Retry')).toBeDisabled();
+  await story.getByLabel('Actions for turn 1').click();
+  await expect(submit('Edit turn')).toBeVisible();
+  await expect(submit('Regenerate')).toHaveCount(0);
+  await expect(submit('Fork from here')).toBeVisible();
+  await expect(submit('Diagnostics')).toBeVisible();
+  await submit('Roll back here').click();
+  await page.getByRole('dialog', { name: 'Roll back story' }).getByRole('button', { name: 'Roll back here' }).click();
+  await expect(story.locator('.turn')).toHaveCount(1);
+  await story.getByText('Recover rolled-back passages', { exact: true }).click();
+  await submit('Restore passages').click();
+  await expect(story.locator('.turn')).toHaveCount(2);
+  await expect(story.getByText('A pasted final passage.')).toBeVisible();
+  expect(mock.calls.filter(call => call.task === 'narrative' || call.task === 'post')).toHaveLength(callsBeforeRemoval);
+});
 
 for (const format of ['Export story', 'Export library', 'Export encrypted backup…']) test(`${format} restores saved ideas and automatic Memory under the Hosting CSP`, async ({ page, browser }) => {
   const encrypted = format === 'Export encrypted backup…';
@@ -675,6 +856,71 @@ test('opens and follows the three transcripts at the bottom while Ideas and Memo
 
 test.describe('phone', () => {
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+
+test('Revise fits both themes, three phone widths and a shortened keyboard viewport', async ({ page }, testInfo) => {
+  const mock = await fakeProvider(page);
+  await setup(page, 'A long viewpoint');
+  const story = page.getByTestId('story-pane');
+  const mode = (name: string) => story.locator('.mode').getByRole('button', { name, exact: true });
+  const button = (name: string) => story.getByRole('button', { name, exact: true });
+  const longName = 'Orla of the Windswept Observatory';
+  await page.getByLabel('App menu').click();
+  await page.getByRole('button', { name: 'POV & agency' }).click();
+  await page.getByRole('button', { name: 'Add character' }).click();
+  await page.getByLabel('Character name').last().fill(longName);
+  await page.getByRole('button', { name: 'Save partnership' }).click();
+  await story.getByRole('combobox').click();
+  await page.getByRole('option', { name: 'More…' }).click();
+  await page.getByRole('dialog', { name: 'Viewpoints' }).getByRole('button', { name: longName }).click();
+  await button('Continue').click();
+  await expect(story.locator('.turn .prose')).toContainText('The signal flickered once.');
+  const metrics = () => geometry(page, '.mobile-active');
+  for (const theme of ['light', 'dark']) {
+    await page.getByLabel('App menu').click();
+    await page.getByRole('button', { name: 'Settings' }).click();
+    await page.getByLabel('Theme').selectOption(theme);
+    await page.getByRole('button', { name: 'Save settings' }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    for (const width of [390, 360, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      const fixed = await metrics();
+      await mode('Revise').tap();
+      const instructions = story.getByLabel('Revision instructions');
+      await expect(instructions).not.toBeFocused();
+      await expect(story.getByLabel(`Original viewpoint: ${longName}`)).toBeVisible();
+      await instructions.fill(width === 320 ? 'Let Orla listen to the silence before she closes the map.' : 'Hold a quiet beat.\n'.repeat(30));
+      expect(await metrics()).toEqual(fixed);
+      for (const name of ['direct edit', 'Remove', 'Retry', 'Edit']) {
+        const action = button(name);
+        await expect(action).toBeInViewport({ ratio: 1 });
+        expect((await action.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      }
+      expect(await story.locator('.composer').evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+      if (width === 320) await page.screenshot({ path: testInfo.outputPath(`revise-${theme}-320.png`) });
+      await mode('Write').tap();
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+  }
+
+  await mode('Revise').tap();
+  const instructions = story.getByLabel('Revision instructions');
+  await instructions.focus();
+  await page.setViewportSize({ width: 390, height: 500 });
+  await expect(page.locator('html')).toHaveAttribute('data-keyboard', 'open');
+  const shortened = await metrics();
+  const finish = mock.holdNext();
+  await instructions.press('Control+Enter');
+  await expect.poll(() => mock.calls.filter(call => call.task === 'narrative').length).toBe(2);
+  await expect(button('Cancel')).toBeInViewport({ ratio: 1 });
+  expect(await metrics()).toEqual(shortened);
+  await page.screenshot({ path: testInfo.outputPath('revise-dark-shortened-cancel.png') });
+  finish();
+  await expect(instructions).toHaveValue('');
+  expect(await metrics()).toEqual(shortened);
+  expect(mock.calls.filter(call => call.task === 'narrative').at(-1)?.user).toMatchObject({
+    mode: 'write', currentAuthorContribution: '', revision: { action: 'edit' },
+  });
+});
 
 test('the phone composer follows a panned keyboard viewport', async ({ page }, testInfo) => {
   const provider = await fakeProvider(page);

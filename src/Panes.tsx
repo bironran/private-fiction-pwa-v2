@@ -1,7 +1,7 @@
 import { backgroundProposalCurrent, resolveBackgroundReference } from './background';
 import { StoryFoundations, type BackgroundPanel, type FoundationView } from './BackgroundPane';
 import { Fragment, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
-import { anchorText, automaticNotes, compatibleBatches, currentSummaryRevision, id, ideaDurations, ideaInScope, latest, limitedContinuity, replaceUnique, viewpoints, type Entry, type Idea, type Message, type Proposal, type Source, type Turn, type Workspace } from './domain';
+import { anchorText, automaticNotes, compatibleBatches, currentSummaryRevision, generatedReply, id, ideaDurations, ideaInScope, latest, limitedContinuity, replaceUnique, same, viewpoints, type Entry, type Idea, type Message, type Proposal, type RevisionAction, type Source, type Turn, type Workspace } from './domain';
 import type { Session } from './session';
 import type { GuideEntry } from './Guide';
 import { shortcuts } from './ui';
@@ -10,6 +10,9 @@ export type Panel = { kind: 'settings'; driveData?: boolean; savedBackup?: boole
   { kind: 'guide'; entry: GuideEntry } |
   { kind: 'partnership' | 'personality' | 'viewpoints' | 'new' | 'passage' | 'rename' | 'import' | 'project-text' | 'foundation' | 'extracted-foundation' } |
   { kind: 'edit' | 'rollback'; turn: Turn } | { kind: 'copy'; through?: string; target: 'story' | 'project' } | { kind: 'remove-source'; entry: Entry } |
+  { kind: 'remove-turn'; preview: NonNullable<ReturnType<Session['removalPreview']>> } |
+  { kind: 'removed-text'; text: string } |
+  { kind: 'revision-draft'; story: string; turn: Turn; draft: NonNullable<Session['snapshot']['drafts']['revision']> } |
   { kind: 'idea'; idea?: Idea } | { kind: 'rebuild-memory' | 'unsaved-input' } | { kind: 'proposal'; proposal: Proposal } | { kind: 'diagnostics'; chain?: string } |
   { kind: 'background'; panel: BackgroundPanel } |
   { kind: 'sync-diagnostics'; stream?: string; sequence?: number };
@@ -96,13 +99,26 @@ export function StoryPane({ session, source, active, open }: PaneProps) {
   const mode = drafts.story.trim() ? (drafts.mode === 'instruct' ? 'Instruct' : 'Write') : 'Continue';
   const label = drafts.writing.trim() ? `Discuss and ${mode.toLowerCase()}` : mode;
   const latestTurn = latest(source.turns);
+  const revising = Boolean(drafts.revising && latestTurn);
+  const busy = session.busy('narrative');
+  const locked = session.readOnly || busy;
+  const generated = latestTurn && generatedReply(latestTurn);
+  const removed = session.removedTurnRecovery;
+  const canRestore = removed && same(source.turns.map(turn => turn.version), removed.prefix);
+  const partial = revising ? drafts.revisionPartial : drafts.partial;
+  function revise(action: RevisionAction) {
+    if (!latestTurn || !generated || locked) return;
+    const draft = drafts.revision;
+    if (draft?.text.trim() && (draft.version !== latestTurn.version || draft.turnId !== latestTurn.id)) {
+      open({ kind: 'revision-draft', story: source.id, turn: latestTurn, draft });
+    } else void session.sendRevision(action);
+  }
   function actions(turn: Turn) {
     const post = latestTurn?.version === turn.version && turn.operation ? session.postStatus(turn) : undefined;
     return <details className="turn-menu">
       <summary aria-label={`Actions for turn ${source.turns.indexOf(turn) + 1}`}>···</summary>
       <div className="turn-actions">
         <button type="button" onClick={() => open({ kind: 'edit', turn })}>Edit turn</button>
-        {latestTurn?.version === turn.version && <button type="button" disabled={session.readOnly || session.busy('narrative')} onClick={() => void session.sendNarrative(false, turn)}>Regenerate</button>}
         {latestTurn?.version !== turn.version && <button type="button" onClick={() => open({ kind: 'rollback', turn })}>Roll back here</button>}
         <button type="button" onClick={() => open({ kind: 'copy', target: 'story', through: turn.version })}>Fork from here</button>
         <button type="button" onClick={() => open({ kind: 'diagnostics', chain: turn.operation ?? turn.version })}>Diagnostics</button>
@@ -113,7 +129,7 @@ export function StoryPane({ session, source, active, open }: PaneProps) {
   return <section className={`pane story ${active ? 'mobile-active' : ''}`} aria-label="Story" data-testid="story-pane">
     <header className="pane-heading"><h2 className="eyebrow">Story</h2><button type="button" onClick={() => open({ kind: 'passage' })}>Add passage</button></header>
     <Reading session={session} pane="story" active={active} entries={source.turns.length}
-      addition={stream ? `${stream.id}/${stream.text.length}` : drafts.partial ? `partial/${drafts.partial.length}` : undefined} className="story-reading">
+      addition={stream ? `${stream.id}/${stream.text.length}` : removed?.turn.version ?? (partial ? `partial/${partial.length}` : latestTurn?.version)} className="story-reading">
       {!source.turns.length && !stream && <div className="empty-reading"><h2>The first page</h2><p>Write a passage, give Coauthor an instruction, or add your own prose.</p></div>}
       {[...source.turns, ...(stream && !stream.replace && !source.turns.some(turn => turn.id === stream.id)
         ? [{ id: stream.id, version: '', input: stream.input, prose: stream.text, mode: stream.mode, pov: stream.pov }] : [])].map((turn, index) =>
@@ -122,28 +138,67 @@ export function StoryPane({ session, source, active, open }: PaneProps) {
           {turn.input && (turn.mode === 'write' ? <blockquote>{turn.input}</blockquote> : <details className="instructions"><summary>Instruction</summary><p>{turn.input}</p></details>)}
           <div className="prose">{stream?.replace === turn.version && stream.text ? stream.text : turn.prose}</div>
         </article>)}
-      {drafts.partial && !stream && <details className="card recovery"><summary>Recovered partial reply</summary><div className="prose">{drafts.partial}</div></details>}
+      {partial && !stream && <details className="card recovery"><summary>{revising ? 'Recovered partial revision' : 'Recovered partial reply'}</summary>
+        <p>This partial reply was never saved to the story.</p><div className="prose">{partial}</div></details>}
       {drafts.alternate?.length ? <details className="card recovery"><summary>Recover rolled-back passages</summary>
         {drafts.alternate.map(turn => <p key={turn.id}>{turn.prose}</p>)}<button type="button" className="outline" onClick={() => void session.restore()}>Restore passages</button></details> : null}
+      {removed && <details className="card recovery"><summary>Recover removed turn</summary>
+        <p>{canRestore ? 'Restore the turn, its related Coauthor messages and any still-applicable directions together.'
+          : 'The timeline changed after removal. You can copy the recovery text below.'}</p>
+        {removed.turn.input && <p>{removed.turn.input}</p>}
+        <p className="prose">{removed.turn.prose}</p>
+        {removed.writing.removed.map(message => <p key={message.id}>{message.kind === 'author' ? 'You' : 'Coauthor'} · {message.text}</p>)}
+        {removed.directions.removed.map(direction => <p key={direction.id}>Next reply · {direction.text}</p>)}
+        <button type="button" onClick={() => open({ kind: 'removed-text', text: [
+          removed.turn.input, removed.turn.prose,
+          ...removed.writing.removed.map(message => `${message.kind === 'author' ? 'You' : 'Coauthor'} · ${message.text}`),
+          ...removed.directions.removed.map(direction => `Next reply · ${direction.text}`),
+        ].filter(Boolean).join('\n\n') })}>Copy recovery text…</button>
+        <button type="button" className="outline" disabled={!canRestore || session.readOnly || busy}
+          onClick={() => void session.restoreRemovedTurn()}>Restore turn</button>
+      </details>}
+      {!latestTurn && drafts.revision?.text.trim() && <details className="card recovery"><summary>Saved revision instructions</summary><p>{drafts.revision.text}</p></details>}
     </Reading>
-    <form className="composer" onSubmit={(event: FormEvent) => { event.preventDefault(); void session.sendNarrative(); }}>
+    <form className="composer" onSubmit={(event: FormEvent) => {
+      event.preventDefault();
+      if (revising) revise('edit');
+      else void session.sendNarrative();
+    }}>
       <div className="composer-tools">
         <div className="mode" aria-label="Writing mode">
-          <button type="button" aria-pressed={drafts.mode === 'write'} onClick={() => void session.mode('write')}>Write</button>
-          <button type="button" aria-pressed={drafts.mode === 'instruct'} onClick={() => void session.mode('instruct')}>Instruction</button>
+          <button type="button" aria-pressed={!revising && drafts.mode === 'write'} onClick={() => void session.mode('write')}>Write</button>
+          <button type="button" aria-pressed={!revising && drafts.mode === 'instruct'} onClick={() => void session.mode('instruct')}>Instruction</button>
+          <button type="button" aria-pressed={revising} disabled={!latestTurn} onClick={() => void session.mode('revise')}>Revise</button>
         </div>
-        <PovMenu session={session} source={source} more={() => open({ kind: 'viewpoints' })} />
+        {revising ? <output className="revision-pov truncate" aria-label={`Original viewpoint: ${latestTurn?.pov || 'Narrator / No POV'}`}
+          title={latestTurn?.pov || 'Narrator / No POV'}>{latestTurn?.pov ? `As ${latestTurn.pov}` : 'Narrator / No POV'}</output>
+          : <PovMenu session={session} source={source} more={() => open({ kind: 'viewpoints' })} />}
       </div>
-      <textarea name="story-draft" className={inputClass} aria-label="Story draft" readOnly={session.readOnly} value={drafts.story} onChange={event => session.draft('story', event.target.value)} onKeyDown={shortcuts}
-        placeholder={drafts.mode === 'instruct' ? 'Tell Coauthor what happens next…' : 'Write your next line…'} />
-      <div className="composer-actions">
+      <textarea key={revising ? 'revision' : 'forward'} name={revising ? 'revision-draft' : 'story-draft'} className={inputClass}
+        aria-label={revising ? 'Revision instructions' : 'Story draft'} readOnly={session.readOnly} maxLength={32_000}
+        value={revising ? drafts.revision?.text ?? '' : drafts.story} onChange={event => {
+          if (revising) session.draftRevision(event.target.value);
+          else session.draft('story', event.target.value);
+        }} onKeyDown={shortcuts}
+        placeholder={revising ? 'Tell Coauthor how to rewrite the last reply...' : drafts.mode === 'instruct' ? 'Tell Coauthor what happens next…' : 'Write your next line…'} />
+      {revising && latestTurn ? <div className="composer-actions revision-actions" role="group" aria-label="Revision actions"
+        aria-description={generated ? undefined : 'Edit and Retry require a reply generated by Coauthor.'}>
+        <button type="button" className="direct-edit" disabled={locked} onClick={() => open({ kind: 'edit', turn: latestTurn })}>direct edit</button>
+        {busy ? <button type="button" className="remove-turn" onClick={() => session.cancel()}>Cancel</button>
+          : <button type="button" className="remove-turn warning" disabled={session.readOnly} onClick={() => {
+            const preview = session.removalPreview();
+            if (preview) open({ kind: 'remove-turn', preview });
+          }}>Remove</button>}
+        <button type="button" className="outline" disabled={locked || !generated} onClick={() => revise('retry')}>Retry</button>
+        <button className="primary submit" disabled={locked || !generated}>Edit</button>
+      </div> : <div className="composer-actions">
         <span className="keyboard-hint">Ctrl / ⌘ + Enter to submit</span>
         <div className="aux">
-          {session.busy('narrative') ? <button type="button" onClick={() => session.cancel()}>Cancel</button>
+          {busy ? <button type="button" onClick={() => session.cancel()}>Cancel</button>
             : drafts.retry && <button type="button" onClick={() => void session.sendNarrative(true)}>Retry</button>}
         </div>
-        <button className="primary submit" disabled={session.readOnly || session.busy('narrative')}>{label}</button>
-      </div>
+        <button className="primary submit" disabled={locked}>{label}</button>
+      </div>}
     </form>
   </section>;
 }

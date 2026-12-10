@@ -8,17 +8,18 @@ import type { DriveSync, DriveConflict, Refresh } from './driveSync';
 import type { Stream } from './syncState';
 import { syncFailure, type SyncContext } from './syncDiagnostics';
 import {
-  anchorOf, compatibleBatches, coveredMemory, currentSummaryRevision, eligibleVersions, emptyDerived, emptyDrafts, foundationFields, id, ideaInScope, latest, limitedContinuity, memoryForPrompt, memoryParts, protectedVersion, summaryDiscussion, newSource, proposalIdeaDuration, remapSourceIds, replaceUnique, same, storyIdRemapper, uniqueTitle, viewpoints,
-  type Activity, type Batch, type MemoryChange, type Derived, type Drafts, type Entry, type Globals, type Idea, type IdeaDuration, type IdeaState, type Message, type Proposal, type Receipt, type Settings, type Source, type Task, type Turn, type Workspace,
+  anchorOf, compatibleBatches, coveredMemory, currentSummaryRevision, eligibleVersions, emptyDerived, emptyDrafts, foundationFields, generatedReply, id, ideaInScope, latest, limitedContinuity, memoryForPrompt, memoryParts, protectedVersion, summaryDiscussion, newSource, proposalIdeaDuration, remapSourceIds, replaceUnique, same, storyIdRemapper, uniqueTitle, viewpoints,
+  type Activity, type Batch, type MemoryChange, type Derived, type Drafts, type Entry, type Globals, type Idea, type IdeaDuration, type IdeaState, type Message, type Proposal, type Receipt, type RemovedTurn, type RevisionAction, type RevisionCapture, type Settings, type Source, type Task, type Turn, type Workspace,
 } from './domain';
 import { Diagnostics, type ObservationStatus, type Trace } from './diagnostics';
 import { classifyIdea, postGate, routeReply, type PostGate } from './participation';
 import { backgroundInputBudget, createCompletion, IncompleteStructuredResponse, MissingAIConnection, resolveModel, wire, type Completion } from './provider';
 import { decodeObject, formattingRepairSystem, formattingTokens, preservesFormatting, ResponseValidationError, type ValidationIssue } from './responseJson';
-import { packet, projectSuggestionRequest, type Prompt } from './prompts';
+import { packet, projectSuggestionRequest, type EditorialRequest, type Prompt } from './prompts';
 import { activityKey, activityRebuildLimit, derivedKey, draftKey, globalsKey, sourceKey, type Mutation, Repository } from './repository';
 import { SaveQueue } from './saveQueue';
 import type { PortableStory } from './transfer';
+import { preserveTurnDiscussion, previewRemoval, removeLatest, restoreLatest, sameRemoval, turnDiscussion } from './turnRevision';
 
 type Retry = NonNullable<Drafts['retry']>;
 type Call = { controller: AbortController; scope: string; name: Task; valid: () => boolean; anchor?: string };
@@ -41,6 +42,20 @@ const byId = <T extends { id: string }>(items: T[], target: string) => items.fin
 const replaceItem = <T extends { id: string }>(items: T[], value: T) => byId(items, value.id) ? items.map(item => item.id === value.id ? value : item) : [...items, value];
 const foundationDelay = 2500;
 const limitDraft = (value: string) => value.slice(0, 32_000);
+const sameTarget = (draft: NonNullable<Drafts['revision']>, turn: Turn) => draft.turnId === turn.id && draft.version === turn.version;
+const finishRevision = (drafts: Drafts, capture: RevisionCapture, version: string): Partial<Drafts> => ({
+  revisionRetry: undefined, revisionPartial: undefined,
+  ...(drafts.revision?.turnId === capture.turnId && drafts.revision.version === capture.replace && {
+    revision: drafts.revision.stamp === capture.draftStamp ? undefined : { ...drafts.revision, version },
+  }),
+});
+const forgetRemovedCaptures = ({ retry, revisionRetry }: Drafts, removed: RemovedTurn): Partial<Drafts> => {
+  const lostMessage = (discussion?: string) => removed.writing.removed.some(message => message.id === discussion);
+  return {
+    ...(retry && (retry.after === removed.turn.version || lostMessage(retry.discussion)) && { retry: undefined }),
+    ...(revisionRetry && (revisionRetry.replace === removed.turn.version || lostMessage(revisionRetry.discussion)) && { revisionRetry: undefined }),
+  };
+};
 
 function boundedResponseList(value: unknown, field: string, max: number, issues: ValidationIssue[]) {
   if (Array.isArray(value) && value.length <= max) return value;
@@ -276,8 +291,10 @@ export class Session {
     return [this.unsavedEdit?.input, this.failedFoundation && `Foundation\n${this.failedFoundation.text}`,
       ...(this.draftSaveFailed || this.state.quotaSaveFailed || this.syncDiagnostics.storagePressure() === 'full' ? [
         drafts.story && `Story draft\n${drafts.story}`, drafts.writing && `Writing Coauthor draft\n${drafts.writing}`,
+        drafts.revision?.text && `Revision draft\n${drafts.revision.text}`,
         drafts.brainstorm && `Brainstorm draft\n${drafts.brainstorm}`, drafts.summary?.text && `Summary draft\n${drafts.summary.text}`,
         drafts.partial && `Recovered partial reply\n${drafts.partial}`,
+        drafts.revisionPartial && `Recovered partial revision\n${drafts.revisionPartial}`,
       ] : []),
     ].filter(Boolean).join('\n\n');
   }
@@ -341,7 +358,28 @@ export class Session {
     void this.patchDraft({ [field]: limitDraft(value) }).catch(error => this.error(error));
   }
 
-  mode(mode: Drafts['mode']) { return this.patchDraft({ mode }).catch(error => this.error(error)); }
+  mode(mode: Drafts['mode'] | 'revise') {
+    if (mode === 'revise' && !this.state.source?.turns.length) return;
+    return this.patchDraft(mode === 'revise' ? { revising: true } : { mode, revising: undefined }).catch(error => this.error(error));
+  }
+
+  draftRevision(text: string) {
+    const turn = latest(this.state.source?.turns ?? []);
+    if (!turn) return;
+    const existing = this.state.drafts.revision;
+    const target = existing?.text.trim() ? existing : { turnId: turn.id, version: turn.version };
+    void this.patchDraft({ revision: { ...target, text: limitDraft(text), stamp: id() } }).catch(error => this.error(error));
+  }
+
+  reviewRevision(scope: string, turn: Turn, stamp: string, reuse: boolean) {
+    const { source, drafts } = this.state;
+    if (source?.id !== scope || latest(source.turns)?.version !== turn.version || drafts.revision?.stamp !== stamp) {
+      this.error(new Error('The turn or revision draft changed. Review the current draft again.'));
+      return;
+    }
+    void this.patchDraft({ revision: reuse ? { ...drafts.revision, turnId: turn.id, version: turn.version, stamp: id() } : undefined,
+      revisionRetry: undefined, revisionPartial: undefined }).catch(error => this.error(error));
+  }
   readingPosition(pane: string) {
     return this.readingPositions.get(`${this.state.source?.id}/${pane}`) ?? this.state.drafts.reading?.[pane] ?? 0;
   }
@@ -798,10 +836,25 @@ export class Session {
       const retry = drafts.retry;
       const retained = retry && source.turns.some(turn => turn.operation === retry.operation);
       const discussionSaved = retry?.discussion && byId(source.writing, retry.discussion);
-      const recovered = {
+      const revision = drafts.revisionRetry;
+      const revised = revision && source.turns.find(turn => turn.operation === revision.operation);
+      const target = latest(source.turns);
+      const recovered: Drafts = {
         ...drafts,
-        ...(retained ? { retry: undefined, partial: '', ...(drafts.story.trim() === retry.input && !retry.replace ? { story: '' } : {}) } : {}),
-        ...(discussionSaved && drafts.writing.trim() === retry?.combined ? { writing: '' } : {}),
+        ...(!target && { revising: undefined }),
+        ...(retained && !retry?.replace ? { retry: undefined, partial: '', ...(drafts.story.trim() === retry.input ? { story: '' } : {}) } : {}),
+        ...(discussionSaved && !retry?.replace && drafts.writing.trim() === retry?.combined ? { writing: '' } : {}),
+        ...(revised && finishRevision(drafts, revision, revised.version)),
+        ...(retry?.replace && {
+          retry: undefined, partial: '',
+          ...(!revision && !retained && target?.version === retry.replace && {
+            revisionRetry: { storyId: source.id, turnId: target.id, replace: retry.replace,
+              operation: retry.operation, input: retry.input, mode: retry.mode, pov: retry.pov, discussion: retry.discussion,
+              action: 'retry', instructions: '' },
+            revisionPartial: drafts.partial,
+          }),
+        }),
+        ...(drafts.removed && !source.turns.some(turn => turn.id === drafts.removed!.turn.id) && forgetRemovedCaptures(drafts, drafts.removed)),
       };
       this.pausedRebuild = undefined;
       const scope = entry.id;
@@ -882,13 +935,20 @@ export class Session {
     const oldVersions = kind === 'story' ? original.turns.slice(0, stop) : [];
     return this.create(title, kind, fresh => {
       const versions = new Map(oldVersions.map(turn => [turn.version, id()]));
-      const turnIds = new Map(oldVersions.map(turn => [turn.id, id()]));
+      const turnIds = new Map(original.turns.map(turn => [turn.id, id()]));
+      const discussionTurns = new Map(original.turns.flatMap(turn => turn.discussion ? [[turn.discussion, turn.id] as const] : []));
       const ideaIds = new Map(original.ideas.map(idea => [idea.id, id()]));
       const messages = kind === 'story' ? original.writing.filter(message => (!message.post || versions.has(message.post)) && (original.kind !== 'project' || (options.summaries && message.kind === 'summary'))) : [];
       const messageIds = new Map(messages.map(message => [message.id, id()]));
       const copyAnchor = (anchor: NonNullable<Message['anchor']>) => ({ ...anchor, version: anchor.version ? versions.get(anchor.version) ?? id() : null });
+      const copyTurnLink = (message: Message) => {
+        const related = discussionTurns.get(message.id) ?? message.turnId;
+        if (!related) return;
+        if (!turnIds.has(related)) turnIds.set(related, id());
+        return turnIds.get(related);
+      };
       const turns: Turn[] = oldVersions.map(turn => ({ ...turn, id: turnIds.get(turn.id)!, version: versions.get(turn.version)!,
-        generated: turn.generated || (turn.operation ? true : undefined), operation: undefined,
+        generated: generatedReply(turn) ? true : undefined, operation: undefined,
         discussion: turn.discussion ? messageIds.get(turn.discussion) : undefined }));
       if (original.kind === 'project' && kind === 'story' && options.opening && original.opening.trim()) {
         turns.push({ id: id(), version: id(), input: '', prose: original.opening, mode: 'write', pov: '', operation: undefined, discussion: undefined });
@@ -898,10 +958,13 @@ export class Session {
         startsAfter: oldVersions.length ? (idea.startsAfter ? turnIds.get(idea.startsAfter) ?? id() : null) : latest(turns)?.id ?? null })) : [];
       const writing = messages.map(message => ({
         ...message, id: messageIds.get(message.id)!, operation: undefined, post: message.post ? versions.get(message.post) : undefined,
+        turnId: copyTurnLink(message),
+        replyTo: message.replyTo ? messageIds.get(message.replyTo) : undefined,
         proposals: undefined, anchor: message.anchor ? copyAnchor(message.anchor) : undefined, idea: message.idea ? ideaIds.get(message.idea) : undefined,
       }));
       return { ...fresh, ...(options.background !== false && remapBackground(original, storyIdRemapper())), foundation: original.foundation, partnership: structuredClone(original.partnership), facts: original.facts.map(fact => ({ ...fact, id: id() })),
-        ideas, turns, writing, directions: kind === 'story' ? original.directions.filter(direction => !direction.consumed).map(direction => ({ ...direction, id: id() })) : [],
+        ideas, turns, writing, directions: kind === 'story' ? original.directions.filter(direction => !direction.consumed)
+          .map(direction => ({ ...direction, id: messageIds.get(direction.id) ?? id() })) : [],
         released: turns.slice(0, -1).map(turn => turn.version) };
     });
   }
@@ -1390,7 +1453,7 @@ export class Session {
   }
 
   private prepareRequest(call: Call, chain: string, source: Source, input?: Retry, current?: Message, extra?: unknown,
-    participation?: { post?: PostGate; observation?: string }, custom?: BackgroundPacket,
+    participation?: { post?: PostGate; observation?: string; revision?: EditorialRequest }, custom?: BackgroundPacket,
     captured?: { model: ReturnType<typeof resolveModel>; key: string }) {
     const task = call.name;
     const settings = this.state.globals.settings;
@@ -1430,6 +1493,7 @@ export class Session {
         const response = task === 'narrative' ? await this.queue.duringStream(call.controller.signal, async () => {
           await this.optimizing?.catch(() => {});
           call.controller.signal.throwIfAborted();
+          if (!call.valid()) throw new Error('Operation superseded');
           return complete();
         }) : await complete();
         if (!call.valid()) throw new Error('Operation superseded');
@@ -1506,47 +1570,81 @@ export class Session {
   }
 
   private checkpointPartial() {
-    const text = this.state.stream?.text;
-    if (text) void this.patchDraft({ partial: limitDraft(text) }).catch(error => this.error(error));
+    const stream = this.state.stream;
+    if (stream?.text) void this.patchDraft({ [stream.replace ? 'revisionPartial' : 'partial']: limitDraft(stream.text) }).catch(error => this.error(error));
   }
 
-  async sendNarrative(retry = false, regeneration?: Turn) {
+  async sendNarrative(retry = false) {
     const source = this.state.source;
     if (!source || source.kind !== 'story' || this.readOnly || this.navigating || this.busy('narrative')) return;
     const drafts = this.state.drafts;
+    if (drafts.revising && source.turns.length) return;
+    const available = drafts.retry;
+    const pov = this.currentViewpoint;
+    const after = latest(source.turns)?.version ?? null;
+    const compatible = available && !available.replace && (available.after === undefined || available.after === after);
+    if (retry && !compatible) {
+      this.error(new Error('The story changed since this attempt. Submit the forward draft again to write from the current story.'));
+      return;
+    }
+    const useRetry = compatible && (retry || (available.input === drafts.story.trim() &&
+      available.mode === drafts.mode && available.pov === pov && !drafts.writing.trim()));
+    const combined = useRetry ? available.combined ?? '' : drafts.writing.trim();
+    const input = useRetry ? available : { operation: id(), input: drafts.story.trim(), mode: drafts.mode, pov, after };
+    await this.runNarrative(source, input, combined, Boolean(useRetry));
+  }
+
+  async sendRevision(action: RevisionAction) {
+    const { source, drafts } = this.state;
+    const turn = latest(source?.turns ?? []);
+    if (!source || source.kind !== 'story' || !turn || !generatedReply(turn) || this.readOnly || this.navigating || this.busy('narrative')) return;
+    const draft = drafts.revision;
+    if (draft?.text.trim() && !sameTarget(draft, turn)) {
+      this.error(new Error('Review the saved instructions before using them on this version.'));
+      return;
+    }
+    const instructions = draft?.text.trim() ?? '';
+    const previous = drafts.revisionRetry;
+    const resume = previous?.storyId === source.id && previous.turnId === turn.id && previous.replace === turn.version &&
+      previous.action === action && previous.instructions === instructions && previous.input === turn.input &&
+      previous.mode === turn.mode && previous.pov === turn.pov && previous.discussion === turn.discussion;
+    const revision: RevisionCapture = {
+      storyId: source.id, turnId: turn.id, replace: turn.version, operation: resume ? previous.operation : id(),
+      input: turn.input, mode: turn.mode, pov: turn.pov, discussion: turn.discussion, action, instructions, draftStamp: draft?.stamp,
+    };
+    await this.runNarrative(source, revision, '', false);
+  }
+
+  private async runNarrative(source: Source, input: Retry | RevisionCapture, combined: string, useRetry: boolean) {
+    const revision = 'action' in input ? input : undefined;
     const scope = source.id;
     const generation = this.draftVersions.story;
     const discussionGeneration = this.draftVersions.writing;
-    const availableRetry = drafts.retry;
-    const pov = this.currentViewpoint;
-    const useRetry = retry || Boolean(!regeneration && availableRetry && !availableRetry.replace &&
-      availableRetry.input === drafts.story.trim() && availableRetry.mode === drafts.mode &&
-      availableRetry.pov === pov && !drafts.writing.trim());
-    const combined = !useRetry && !regeneration ? drafts.writing.trim() : availableRetry?.combined ?? '';
-    let input: Retry | undefined = useRetry ? availableRetry : regeneration ? {
-      operation: id(), input: regeneration.input, mode: regeneration.mode, pov: regeneration.pov, replace: regeneration.version, discussion: regeneration.discussion,
-    } : { operation: id(), input: drafts.story.trim(), mode: drafts.mode, pov };
-    if (!input) return;
     let trace: Trace | undefined;
     let requested = false;
-    const expected = latest(source.turns)?.version;
+    const target = latest(source.turns);
+    const expected = target?.version;
     let committed = false;
     let ready = false;
     let observation: Observation | undefined;
-    const call = this.start('narrative', scope, () => committed ||
-      (latest(this.state.source?.turns ?? [])?.version === expected && (!observation || this.observation === observation)));
+    const call = this.start('narrative', scope, () => {
+      const current = latest(this.state.source?.turns ?? []);
+      return committed || (current?.version === expected && (!revision || current?.id === revision.turnId) &&
+        (!observation || this.observation === observation));
+    });
     this.dismiss();
     try {
       await this.settled();
       if (!call.valid()) return;
-      const old = this.state.source!.turns.find(turn => turn.operation === input!.operation);
+      const old = this.state.source!.turns.find(turn => turn.operation === input.operation);
       if (old) {
-        await this.patchDraft({ retry: undefined, partial: '' }, true);
+        await this.patchDraft(revision ? finishRevision(this.state.drafts, revision, old.version) : { retry: undefined, partial: '' }, true);
         return;
       }
-      if (input.replace && expected !== input.replace) throw new Error('The turn selected for regeneration has changed');
-      if (combined && !regeneration) {
-        const previous = this.state.source!.writing.find(message => message.kind === 'author' && message.operation === input!.operation);
+      if (revision) {
+        await this.patchDraft({ revisionRetry: revision, revisionPartial: undefined }, true);
+      } else if (combined) {
+        const previous = this.state.source!.writing.find(message => message.kind === 'author' && message.operation === input.operation);
         const saved: Message = previous ?? { id: input.discussion ?? id(), kind: 'author', text: combined, at: Date.now(), operation: input.operation };
         input = { ...input, discussion: saved.id, combined };
         await this.patchDraft({ retry: input, partial: '' }, true);
@@ -1558,13 +1656,17 @@ export class Session {
         ready = true;
       }
       if (!call.valid()) return;
-      if (input.discussion && !byId(this.state.source!.writing, input.discussion)) throw new Error('The combined message was not saved. Submit both drafts again.');
-      const turnId = regeneration?.id ?? (input.replace ? latest(this.state.source!.turns)?.id : undefined) ?? id();
+      if (!revision && input.discussion && !byId(this.state.source!.writing, input.discussion)) throw new Error('The combined message was not saved. Submit both drafts again.');
+      const turnId = revision?.turnId ?? id();
       const version = id();
       const writtenInput = input;
       const current = this.state.source!;
-      this.lastNarrativeRequest = { scope, version: expected, replacing: Boolean(writtenInput.replace) };
-      if (writtenInput.replace) {
+      const retained = latest(current.turns);
+      if (revision && (!retained || !same(retained, target) || retained.id !== revision.turnId || retained.version !== revision.replace)) {
+        throw new Error('The turn selected for revision changed.');
+      }
+      this.lastNarrativeRequest = { scope, version: expected, replacing: Boolean(revision) };
+      if (revision) {
         this.clearObservation('expired');
         this.cancel('post');
       }
@@ -1573,12 +1675,17 @@ export class Session {
         observation.operation = writtenInput.operation;
         this.diagnostics.observation(observation.trace, 'captured');
       }
-      const promptSource = writtenInput.replace ? { ...current, turns: current.turns.slice(0, -1) } : current;
+      const related = revision && turnDiscussion(current, retained!);
+      const promptSource = related ? { ...current, turns: current.turns.slice(0, -1),
+        writing: current.writing.filter(message => message.id === revision?.discussion || !related.has(message.id)) } : current;
+      const editorial: EditorialRequest | undefined = revision && (revision.action === 'edit'
+        ? { action: 'edit', instructions: revision.instructions, previousReply: retained!.prose }
+        : { action: 'retry', instructions: revision.instructions });
       const inProgress = { id: turnId, replace: writtenInput.replace, input: writtenInput.input, mode: writtenInput.mode, pov: writtenInput.pov };
       this.emit({ stream: { ...inProgress, text: '' } });
-      requested = true;
       const { dispatch } = this.prepareRequest(call, writtenInput.operation, promptSource, writtenInput, undefined, undefined,
-        observation && { observation: observation.text });
+        { observation: observation?.text, revision: editorial });
+      requested = true;
       const result = await dispatch(undefined, undefined, text => {
         this.emit({ stream: { ...inProgress, text } });
       });
@@ -1591,19 +1698,27 @@ export class Session {
         if (value.turns.some(existing => existing.operation === writtenInput.operation)) return value;
         if (observation && !samePostAuthority(current, value)) throw new DOMException('Operation superseded', 'AbortError');
         const previous = latest(value.turns);
-        const released = writtenInput.replace ? value.released.filter(item => item !== writtenInput.replace)
+        if (revision && (!same(previous, target) || value.turns.length !== current.turns.length ||
+            value.turns.some((item, index) => item.version !== current.turns[index].version) || !samePostAuthority(current, value) ||
+            (revision.discussion && !same(byId(value.writing, revision.discussion), byId(current.writing, revision.discussion))))) {
+          throw new Error('The story or accepted guidance changed during revision. Review it before trying again.');
+        }
+        const released = revision ? value.released.filter(item => item !== revision.replace)
           : previous ? [...new Set([...value.released, ...value.turns.map(turn => turn.version)])] : value.released;
         const captured = new Set(current.directions.filter(direction => !direction.consumed || direction.consumed === writtenInput.replace).map(direction => direction.id));
-        return { ...value, turns: writtenInput.replace ? [...value.turns.slice(0, -1), turn] : [...value.turns, turn], released,
+        return { ...value, turns: revision ? [...value.turns.slice(0, -1), turn] : [...value.turns, turn], released,
+          ...(revision && { writing: preserveTurnDiscussion(value, previous!) }),
           directions: value.directions.map(direction => captured.has(direction.id) ? { ...direction, consumed: version } : direction) };
       }, { guard: call.valid, scope });
       committed = true;
       trace.outcome = 'saved locally';
       trace.after = 'narrative admitted';
+      if (this.state.source?.id !== scope || this.closing) return;
       this.emit({ stream: undefined });
-      const clearStory = !regeneration && !writtenInput.replace && this.draftVersions.story === generation &&
+      const clearStory = this.draftVersions.story === generation &&
         (!useRetry || this.state.drafts.story.trim() === writtenInput.input);
-      await this.patchDraft({ retry: undefined, partial: '', ...(clearStory ? { story: '' } : {}) }, true).catch(error => this.error(error));
+      await this.patchDraft(revision ? finishRevision(this.state.drafts, revision, version) :
+        { retry: undefined, partial: '', ...(clearStory ? { story: '' } : {}) }, true).catch(error => this.error(error));
       if (!this.navigating && !this.closing && this.state.source?.id === scope && latest(this.state.source.turns)?.version === version) {
         void this.post(turn);
         this.schedule();
@@ -1613,7 +1728,7 @@ export class Session {
       if (call.valid()) {
         this.checkpointPartial();
         if (!ready && combined) void this.patchDraft({ retry: undefined }).catch(() => {});
-        this.error(error, requested ? input?.operation : undefined);
+        this.error(error, requested ? input.operation : undefined);
       }
       if (this.calls.get('narrative') === call) this.emit({ stream: undefined });
     } finally { this.finish(call); }
@@ -2082,8 +2197,10 @@ export class Session {
       const previous = value.turns.find(turn => turn.version === version);
       if (!previous) throw new Error('The turn has changed');
       const next: Turn = { ...previous, input: input.trim(), prose: prose.trim(), version: id(),
-        generated: previous.generated || (previous.operation ? true : undefined), operation: undefined };
-      return { ...value, turns: replaceItem(value.turns, next), released: value.released.map(item => item === version ? next.version : item) };
+        generated: generatedReply(previous) ? true : undefined, operation: undefined };
+      return { ...value, turns: replaceItem(value.turns, next), writing: preserveTurnDiscussion(value, previous),
+        released: value.released.map(item => item === version ? next.version : item),
+        directions: value.directions.map(direction => direction.consumed === version ? { ...direction, consumed: next.version } : direction) };
     }, true, input ? `Author contribution or instruction\n${input}\n\nPassage\n${prose}` : `Passage\n${prose}`);
   }
 
@@ -2105,7 +2222,7 @@ export class Session {
     try {
       await this.settled();
       const removed = source.turns.slice(index + 1);
-      await this.patchDraft({ alternate: removed }, true);
+      await this.patchDraft({ alternate: removed, removed: undefined }, true);
       await this.saveSource(value => {
         if (!same(value.turns, source.turns)) throw new Error('The timeline changed before rollback');
         const turns = value.turns.slice(0, index + 1);
@@ -2114,6 +2231,78 @@ export class Session {
       });
       this.schedule();
     } catch (error) { this.error(error); }
+  }
+
+  get removedTurnRecovery() {
+    const { source, drafts } = this.state;
+    const removed = drafts.removed;
+    return removed && !source?.turns.some(turn => turn.version === removed.turn.version) ? removed : undefined;
+  }
+
+  removalPreview() {
+    const { source, drafts } = this.state;
+    const removal = source && previewRemoval(source);
+    if (source && removal) return {
+      storyId: source.id, removal, alternate: drafts.alternate, removed: drafts.removed,
+      replacesRecovery: Boolean(drafts.alternate?.length || this.removedTurnRecovery),
+    };
+  }
+
+  async removeLatestTurn(preview: NonNullable<ReturnType<Session['removalPreview']>>) {
+    const { storyId, alternate, removed } = preview;
+    if (this.readOnly || this.navigating || this.closing || this.state.source?.id !== storyId) return false;
+    this.navigating = true;
+    this.cancelAll();
+    const guard = () => !this.closing && this.state.source?.id === storyId;
+    let recovery: RemovedTurn | undefined;
+    try {
+      await this.settled();
+      const current = this.removalPreview();
+      if (!current || !guard() || !sameRemoval(preview.removal, current.removal) ||
+          current.alternate !== alternate || current.removed !== removed) {
+        throw new Error('The turn, related discussion or recovery changed. Open Remove again to review it.');
+      }
+      recovery = current.removal;
+      // The checkpoint precedes the source transaction. While the turn is
+      // still live, the reading pane suppresses this recovery record.
+      await this.patchDraft({ removed: recovery, alternate: undefined }, true);
+      await this.saveSource(value => removeLatest(value, current.removal), { scope: storyId, guard });
+      const drafts = {
+        ...(!recovery.prefix.length && { revising: undefined }),
+        ...forgetRemovedCaptures(this.state.drafts, recovery),
+      };
+      if (Object.keys(drafts).length) await this.patchDraft(drafts, true).catch(error => this.error(error));
+      return true;
+    } catch (error) {
+      if (recovery && guard() && this.state.drafts.removed === recovery) {
+        await this.patchDraft({ removed, alternate }, true).catch(() => {});
+      }
+      this.error(error);
+      return false;
+    } finally {
+      this.navigating = false;
+      this.resumeDriveRefresh();
+      this.schedule();
+    }
+  }
+
+  async restoreRemovedTurn() {
+    const removal = this.removedTurnRecovery;
+    const scope = this.state.source?.id;
+    if (!removal || !scope || this.readOnly || this.navigating || this.closing) return;
+    this.navigating = true;
+    this.cancelAll();
+    const guard = () => !this.closing && this.state.source?.id === scope && this.state.drafts.removed === removal;
+    try {
+      await this.settled();
+      await this.saveSource(value => restoreLatest(value, removal), { scope, guard });
+      if (guard()) await this.patchDraft({ removed: undefined }, true);
+    } catch (error) { this.error(error); }
+    finally {
+      this.navigating = false;
+      this.resumeDriveRefresh();
+      this.schedule();
+    }
   }
 
   async restore() {

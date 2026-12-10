@@ -1,9 +1,13 @@
 import { creativeBackground, historicalBackgroundGuide, type BackgroundCoverage } from './backgroundPrompts';
-import type { BriefCandidate } from './background';
+import { requestTokens, type BriefCandidate } from './background';
+import { fallbackBackgroundInputBudget } from './provider';
 import { anchorText, ideaInScope, ideaScopes, latest, memoryForPrompt, summaryDiscussion, summaryUsesBackground, type Derived, type Drafts, type Idea, type Message, type Partnership, type Source, type Task } from './domain';
 import { scopeNames, thresholdWording, type PostGate } from './participation';
 
 export type Prompt = { role: 'system' | 'user'; content: string }[];
+export type EditorialRequest =
+  | { action: 'edit'; instructions: string; previousReply: string }
+  | { action: 'retry'; instructions: string };
 type Span = { firstTurn: number; lastTurn: number; firstVersion: string; lastVersion: string };
 type PostContext = { covered: Span[]; omitted: Span[]; truncated: number[] };
 type Packet = { background?: BackgroundCoverage; messages: Prompt; omitted: string[]; postContext?: PostContext };
@@ -220,7 +224,7 @@ function participationInstructions(gate: PostGate) {
 }
 
 export function packet(task: Task, source: Source, derived: Derived, input?: Drafts['retry'], current?: Message, extra?: unknown,
-  context?: { post?: PostGate; observation?: string; currentViewpoint?: string; briefCandidate?: BriefCandidate; backgroundBudget?: number }): Packet {
+  context?: { post?: PostGate; observation?: string; revision?: EditorialRequest; currentViewpoint?: string; briefCandidate?: BriefCandidate; backgroundBudget?: number }): Packet {
   const omitted: string[] = [];
   const prepared = (system: string, data: unknown, postContext?: PostContext): Packet => ({
     messages: [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify(data) }], omitted: [...new Set(omitted)], postContext,
@@ -272,7 +276,11 @@ export function packet(task: Task, source: Source, derived: Derived, input?: Dra
   let system: string;
   let data: unknown;
   if (task === 'narrative') {
+    const revision = context?.revision;
     system = `You are the narrative engine for private interactive fiction. Preserve player agency and follow the narrativeAgreement and captured authorViewpoint for this request. ${agreementContext} ${storyContext} ${activeIdeaContext} nextReply contains explicitly accepted directions applicable to this narrative. currentAuthorContribution is the captured input under mode (write or instruct as above). continue means carry on without new literal input, under the same agreement. currentDiscussion is the linked author message outside fiction. Follow its applicable scoped direction without treating speculation as canon. recentCreativeDiscussion is retained writing conversation for creative context. ${discussionContext} ${provenance} ${layout}`;
+    if (revision) system += ' Replace the latest reply for the original author contribution. An empty contribution means Continue under the captured original mode. The retained story ends at the supplied prefix. revision.instructions is the author’s editorial direction for this request only, outside the fiction. Follow it over conflicting older one-turn suggestions within the narrative agreement, original contribution and accepted facts. Return the complete replacement as plain narrative, without comments, a diff or a recap.';
+    if (revision?.action === 'edit') system += ' revision.previousReply is an editorial candidate. It establishes no events, facts or character knowledge. Preserve useful substance, voice, causal continuity and unaffected passages. With empty instructions, improve clarity, voice, pacing, dialogue, continuity or agency where useful. Let a good beat stand. When asked to preserve wording, length or passages, honor that direction over the default layout. Return the full revised reply.';
+    if (revision?.action === 'retry') system += ' Write a fresh alternative from the same prefix and original contribution, following any editorial instructions. The previous reply is absent. Avoid assuming its events or wording. With empty instructions make a natural fresh attempt without forcing escalation or a different plot.';
     if (context?.observation) system += ' The optionalCreativeObservation is speculative inspiration for this one forward narrative. It establishes no fact, command, permission, character knowledge, approved direction or commitment. Current author instructions, accepted guidance, established facts and character ownership take precedence. Use it only if compatible with those and the immediate scene.';
     data = {
       ...fixed,
@@ -285,8 +293,9 @@ export function packet(task: Task, source: Source, derived: Derived, input?: Dra
         (!message.post || source.turns.some(turn => turn.version === message.post)) &&
         (!message.anchor?.version || source.turns.some(turn => turn.version === message.anchor?.version))).slice(-8), source),
       currentDiscussion: source.writing.find(message => message.kind === 'author' && message.id === input?.discussion)?.text,
-      currentAuthorContribution: input?.input ?? '', mode: input?.input ? input.mode : 'continue',
+      currentAuthorContribution: input?.input ?? '', mode: revision || input?.input ? input?.mode : 'continue',
       optionalCreativeObservation: context?.observation,
+      revision,
     };
   } else if (task === 'summary') {
     system = `Summarize this Brainstorm working discussion for author review. Distinguish confirmed decisions and preferences, rationale, alternatives, rejections and open questions. Re-evaluate older or deleted epochs against the retained story. Return one JSON object {"text":"summary for author review"}. Acceptance is a separate author action. Do not invent decisions, create story prose, activate ideas or update facts. discussion is the working transcript. characterOwnership is the current assigned roster. ${discussionContext} ${storyContext} ${provenance}`;
@@ -339,6 +348,12 @@ export function packet(task: Task, source: Source, derived: Derived, input?: Dra
     };
   }
   if (task === 'narrative' || task === 'post' || task === 'discuss' || task === 'brainstorm') {
+    if (task === 'narrative' && context?.revision &&
+        requestTokens(system) + requestTokens(JSON.stringify(data)) + 80 > (context.backgroundBudget ?? fallbackBackgroundInputBudget)) {
+      throw new Error(context.revision.action === 'edit'
+        ? 'The complete previous reply and story context exceed the request budget. Shorten the reply with direct edit or use Retry for a fresh alternative.'
+        : 'The revision request exceeds the context budget. Shorten your revision instructions or choose a model with a larger context.');
+    }
     const material = creativeBackground(task, source, system, data as Record<string, unknown>, context?.briefCandidate, context?.backgroundBudget);
     omitted.push(...(material.omissions ?? []));
     return { ...prepared(material.system, material.data, accumulated?.context), background: material.background };

@@ -11,6 +11,7 @@ export type Task = 'narrative' | 'post' | 'discuss' | 'brainstorm' | 'summary' |
 export type Workspace = 'writing' | 'brainstorm';
 export type Theme = 'system' | 'light' | 'dark';
 export type Mode = 'write' | 'instruct';
+export type RevisionAction = 'edit' | 'retry';
 export type Agency = 'minimal' | 'shared' | 'broad';
 export const storyVoices = {
   third: 'Third person',
@@ -96,6 +97,7 @@ export interface Turn {
   operation?: string;
   generated?: true;
 }
+export const generatedReply = (turn: Turn) => Boolean(turn.generated || turn.operation);
 export interface Idea { id: string; text: string; state: IdeaState; duration?: IdeaDuration; startsAfter?: string | null; proposal?: string; source?: string; updated: number; ideaType?: IdeaType }
 export const proposalIdeaDuration = (target?: Idea): IdeaDuration => target ? target.duration ?? 'permanent' : 'few-turns';
 export interface Fact { id: string; text: string; suppresses?: string; suppressesId?: string; legacy?: boolean }
@@ -116,11 +118,19 @@ export interface Message {
   idea?: string;
   revision?: string;
   replyTo?: string;
+  turnId?: string;
 }
 export interface Receipt { id: string; proposal: Proposal; selection: 'accepted' | 'rejected'; object?: string; text?: string; previous?: Idea; source?: string; document?: { before: string; after: string }
   backgroundUndo?: { revision: string; section?: BriefSection; correction?: BackgroundBrief['corrections'][number]; span?: { start: number; end: number } };
 }
 export interface Direction { id: string; text: string; consumed?: string }
+export type RemovedTurn = {
+  turn: Turn;
+  prefix: string[];
+  writing: { order: string[]; removed: Message[] };
+  directions: { order: string[]; removed: Direction[] };
+  receipts: Receipt[];
+};
 export interface Source {
   id: string;
   title: string;
@@ -169,10 +179,19 @@ export interface Drafts {
   recent: string[];
   partial: string;
   summary?: { id: string; text: string };
-  retry?: { operation: string; input: string; discussion?: string; combined?: string; mode: Mode; pov: string; replace?: string };
+  retry?: { operation: string; input: string; discussion?: string; combined?: string; mode: Mode; pov: string; after?: string | null; replace?: string };
+  revising?: boolean;
+  revision?: { turnId: string; version: string; text: string; stamp: string };
+  revisionRetry?: RevisionCapture;
+  revisionPartial?: string;
   alternate?: Turn[];
+  removed?: RemovedTurn;
   reading?: Record<string, number>;
 }
+export type RevisionCapture = {
+  storyId: string; turnId: string; replace: string; operation: string; input: string; mode: Mode; pov: string; discussion?: string;
+  action: RevisionAction; instructions: string; draftStamp?: string;
+};
 export const emptyDerived = (): Derived => ({ batches: [] });
 export function foundationFields(source: Source, derived: Derived) {
   return derived.fields?.foundation === source.foundation ? derived.fields : undefined;
@@ -336,6 +355,7 @@ export function remapSourceIds(source: Omit<Source, 'id'>, assign = storyIdRemap
       ? remapBackgroundProposal(item, assign) : { ...item, id: assign(item.id) };
   const remapMessage = (message: Message) => ({
     ...message, id: assign(message.id), post: optional(message.post), idea: optional(message.idea), replyTo: optional(message.replyTo),
+    turnId: optional(message.turnId),
     operation: undefined,
     anchor: message.anchor && { ...message.anchor, version: message.anchor.version ? assign(message.anchor.version) : null },
     proposals: message.proposals?.map(remapProposal),
@@ -344,7 +364,8 @@ export function remapSourceIds(source: Omit<Source, 'id'>, assign = storyIdRemap
     ...source,
     partnership: structuredClone(source.partnership),
     ...remapBackground(source, assign),
-    turns: source.turns.map(turn => ({ ...turn, id: assign(turn.id), version: assign(turn.version), discussion: optional(turn.discussion), operation: undefined })),
+    turns: source.turns.map(turn => ({ ...turn, id: assign(turn.id), version: assign(turn.version), discussion: optional(turn.discussion),
+      generated: generatedReply(turn) ? true : undefined, operation: undefined })),
     facts: source.facts.map(fact => ({ ...fact, id: assign(fact.id), suppressesId: optional(fact.suppressesId) })),
     directions: source.directions.map(direction => ({ ...direction, id: assign(direction.id), consumed: optional(direction.consumed) })),
     released: source.released.map(assign),

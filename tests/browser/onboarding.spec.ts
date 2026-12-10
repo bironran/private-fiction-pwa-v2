@@ -224,6 +224,7 @@ test('Guide preserves the writing workspace, grouped menus and origin focus', as
   });
   await createVault(page);
   await press(page, 'Skip for now');
+  await expect(page.getByRole('button', { name: 'New story', exact: true })).toBeFocused();
   const groups = () => page.locator('.app-menu .menu-group').evaluateAll(items =>
     items.map(group => [...group.querySelectorAll('button')].map(button => button.textContent?.trim())));
   const app = ['Settings', 'Guide'];
@@ -460,6 +461,17 @@ test.describe('phone-width Guide', () => {
     await press(page, 'Next');
     for (const heading of ['Writing your story', 'Meet your Coauthor', 'Ideas', 'Brainstorm', 'Foundation and memory', 'POV and agency']) {
       await expect(form.getByRole('heading', { name: heading, exact: true })).toBeVisible();
+      if (heading === 'Writing your story') {
+        const edit = form.getByRole('heading', { name: 'Revise the last reply' });
+        await edit.scrollIntoViewIfNeeded();
+        await expect(edit).toBeInViewport();
+        for (const label of ['Revise', 'Edit', 'Retry', 'direct edit', 'Remove', 'Edit turn']) {
+          await expect(form.getByText(label, { exact: true })).toBeVisible();
+        }
+      }
+      if (heading === 'Meet your Coauthor') {
+        await expect(form.getByText(/use the revision box and keep your Coauthor draft/)).toBeVisible();
+      }
       await press(page, 'Next');
     }
     await expect(form.getByRole('heading', { name: 'Create and reuse story generators with your Coauthor' })).toBeVisible();

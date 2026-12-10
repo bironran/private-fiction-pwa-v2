@@ -177,10 +177,24 @@ summary::-webkit-details-marker { display: none; }
 .composer-tools { justify-content: space-between; }
 .composer-tools strong, .mode button, .pov button { font-size: .86rem; }
 .mode { display: flex; flex-shrink: 0; align-items: center; }
+.story .mode button { padding-inline: 7px; }
 .mode [aria-pressed="true"] { color: var(--accent); font-weight: 700; }
 .composer .composer-input { height: 100%; min-height: 0; max-height: 100%; padding: 10px 13px; resize: none; overflow: auto; }
 .conversation .composer-input::placeholder { color: var(--muted); opacity: 1; }
 .composer-actions .submit { width: 186px; flex: 0 0 auto; height: 100%; white-space: nowrap; }
+.story .composer { container-type: inline-size; }
+.revision-actions { white-space: nowrap; }
+.story .revision-actions button { height: 100%; flex: 0 0 auto; min-width: 44px; padding-inline: 9px; font-size: .86rem; }
+.story .revision-actions .submit { width: auto; min-width: 57px; }
+.revision-actions .direct-edit { margin-inline-end: auto; text-decoration: underline; text-underline-offset: .18em; }
+.revision-actions .remove-turn { width: 66px; }
+.revision-pov { min-width: 0; padding-inline: 7px; color: var(--muted); font-size: .86rem; }
+@container (width < 260px) {
+  .revision-actions { gap: 3px; }
+  .story .revision-actions button { padding-inline: 5px; }
+  .story .revision-actions .submit { min-width: 47px; }
+  .revision-actions .remove-turn { width: 60px; }
+}
 .keyboard-hint { font-size: .8rem; color: var(--muted); min-width: 0; flex: 1 1 auto; white-space: nowrap; overflow: hidden; }
 .aux { margin-inline-start: auto; flex: 0 0 auto; }
 .aux button { font-size: .85rem; }

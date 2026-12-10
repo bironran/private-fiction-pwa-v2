@@ -49,7 +49,7 @@ const proposal = z.discriminatedUnion('kind', [
 ]);
 const message = z.object({ id: tag, kind: z.enum(['author', 'partner', 'epoch', 'summary', 'imported']), text, at: z.number(),
   anchor: anchor.optional(), post: tag.optional(), proposals: z.array(proposal).max(4).optional(),
-  idea: tag.optional(), revision: text.optional(), replyTo: tag.optional() });
+  idea: tag.optional(), revision: text.optional(), replyTo: tag.optional(), turnId: tag.optional() });
 const transferSchema = z.object({
   background: z.array(backgroundPartSchema).refine(parts => new Set(parts.map(part => part.id)).size === parts.length).optional(),
   backgroundBrief: backgroundBriefSchema.optional(),
@@ -90,7 +90,7 @@ export type Transfer = z.infer<typeof transferSchema> & { derived?: Derived };
 export type PortableStory = { source: Source; derived?: Derived };
 
 function snapshotStory({ source, derived }: PortableStory): z.infer<typeof backupStorySchema> {
-  return backupStorySchema.parse({ source, memory: derived && {
+  return backupStorySchema.parse({ source: { ...source, turns: source.turns.map(turn => turn.operation ? { ...turn, generated: true } : turn) }, memory: derived && {
     batches: compatibleBatches(source, derived), fields: foundationFields(source, derived),
     summary: derived.summary && { ...derived.summary, current: derived.summary.revision === currentSummaryRevision(source, derived) },
   } });

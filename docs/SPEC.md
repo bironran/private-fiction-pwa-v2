@@ -89,7 +89,7 @@ The foreground path should feel like writing with a partner, not waiting for a m
 | Narrative | Stream the response into its eventual position. Do not remove the streamed text and redisplay it after saving. |
 | Save | Show local save independently from remote sync. The reply becomes retained story only once; retries cannot append duplicates. |
 | Coauthor | A worthwhile reaction may appear in the right pane. Concrete proposals can appear on their own. A failed or late reaction leaves the saved story reply intact. |
-| Continue | The user can discuss, accept an action, edit, regenerate or write the next turn. Memory catches up independently. |
+| Continue | The user can discuss, accept an action, revise the latest reply or write the next turn. Memory catches up independently. |
 
 ### Accepted call shape [R01]
 
@@ -113,9 +113,13 @@ The two composers retain separate drafts. When the Writing Coauthor draft contai
 
 On combined submission, capture both drafts and the selected POV. First admit and durably save the Writing Coauthor user message in 2.1 without dispatching a standalone discussion completion. Then prepare the ordinary narrative request with that message as current user direction/discussion (not automatically canon), followed by the normal Coauthor Post after narrative admission. Flush relevant pending saves in queue order. Do not send the narrative before the discussion save succeeds; no additional Pre or standalone Coauthor reply is required. The visible conversation shows the user message, then the ordinary Post linked to the resulting turn.
 
-Standalone **Discuss** in Writing sends only its own discussion draft and requests a normal Coauthor reply. It does not submit, clear or modify the Story draft, selected POV or mode. This rule applies on desktop and phone, including keyboard shortcuts. Ctrl/Cmd+Enter in the Story composer invokes the currently labelled action; in Writing Coauthor it invokes Discuss only.
+Standalone **Discuss** in Writing sends only its own discussion draft and requests a normal Coauthor reply. It does not submit, clear or modify the Story draft, selected POV or mode. This rule applies on desktop and phone, including keyboard shortcuts. Ctrl/Cmd+Enter in the forward Story composer invokes the currently labelled action. In Revise it invokes Edit, and in Writing Coauthor it invokes Discuss only.
 
 If the discussion save fails, retain both drafts and do not dispatch the narrative. If it succeeds but the narrative fails or is cancelled, retain the saved discussion, clear only its captured draft, and keep the story input retryable; retry links to the already saved message rather than duplicating it. A later draft edit must never be cleared by completion of an older capture. Retrying the narrative uses the captured direction and source-currentness rules; it does not create another discussion message. [D13, M06]
+
+### Revise the latest turn
+
+**Write**, **Instruction** and **Revise** share the Story composer. Write, Instruct and Continue are the three forward submit labels. In Revise, the Story composer holds a separate optional instruction for the latest reply and displays that turn’s original viewpoint. **Edit** revises the reply using its full retained text as a candidate. **Retry** writes a fresh alternative from the same prefix and original contribution. Both use the same Narrative task and leave the unsent Coauthor draft available. **direct edit** opens Edit turn and **Remove** previews removal of the latest turn and its related Writing discussion (S07). The Guide covers these controls under Writing your story and explains how they interact with Coauthor drafts.
 
 ### One-turn direction without OOC
 
@@ -284,14 +288,14 @@ Keep the newest exchange out of automatic interpretation. Recent prose remains a
 
 ### Normal timing
 
-An exchange consists of the authored input or instruction and its retained narrative reply. After exchange N completes, N is protected. Only full successful admission and durable local save of the next normal forward narrative reply (N+1) releases N. Request capture, dispatch, streaming, partial output, failed validation/save, cancellation, edit or regeneration alone do not release N. Coauthor Post and Drive completion are not prerequisites. After reload, reconstruct eligibility from the surviving timeline; do not persist a large queue. If rollback makes an earlier exchange newest again, hold further extraction of that newest exchange until the next full forward admission. Previously admitted memory citing unchanged surviving sources remains usable. Invalidate results citing replaced/deleted sources.
+An exchange consists of the authored input or instruction and its retained narrative reply. After exchange N completes, N is protected. Only full successful admission and durable local save of the next normal forward narrative reply (N+1) releases N. Capture, streaming, failure, cancellation, revision, removal and restore leave the newest turn protected. Coauthor Post and Drive completion are not prerequisites. After reload, reconstruct eligibility from the surviving timeline. If rollback makes an earlier exchange newest again, hold further extraction of that newest exchange until the next full forward admission. Previously admitted memory citing unchanged surviving sources remains usable. Invalidate results citing replaced or deleted sources.
 
 | Moment | Foreground sees | Worker may process |
 | --- | --- | --- |
 | Turn 12 retained | Foundation + compatible older memory + recent prose, including 12 | Through turn 11 |
 | Turn 13 captured / streaming / failed | Same sources plus new submission; reply not yet durably admitted | Through turn 11 only |
 | Turn 13 fully admitted and durably saved | The saved reply remains visible; Coauthor follows | Turn 12 becomes eligible; never 13 |
-| Turn 13 regenerated | Replacement reply is the current recent prose | No extraction of discarded 13 |
+| Turn 13 revised | Replacement reply is the current recent prose | No extraction of discarded 13 |
 
 ### A single coalescing worker
 
@@ -312,13 +316,15 @@ Memory assigns case-sensitive request-local references `Segment1`, `Segment2` an
 > If 2.2 is missing, corrupt or behind: continue with author-owned material and available recent prose. Disclose a meaningful continuity gap, not every normal one-turn delay. Rebuilding must not become a mandatory full-story call on the foreground path.
 
 <a id="s07"></a>
-## S07 — Editing, regeneration & rollback
+## S07 — Revision, editing & rollback
 
 Keep deliberate author decisions safe while removing the consequences of discarded story versions.
 
 | Action | Required behavior |
 | --- | --- |
-| Edit latest input / regenerate latest reply | Replace the affected exchange version. Do not publish both versions, reuse stale model output or erase the independent Coauthor draft. |
+| Revise with Edit or Retry | Replace the exact latest generated reply under the same logical turn ID and preserve its original contribution, mode and viewpoint. Edit supplies the previous reply as a noncanonical candidate. Retry supplies neither the candidate nor its dependent discussion. Optional instructions apply only to this request. The prior reply stays durable until replacement, then normal Post follows local admission. |
+| direct edit / Edit turn | Open the manual editor without making an AI request. The latest pasted or manual passage can be edited or removed. AI revision requires known generated provenance, including a previously generated reply that was manually edited. |
+| Remove | Preview the latest turn, including its contribution and exact related Writing discussion and unused directions. Checkpoint local recovery first, then remove the confirmed material in one guarded source save. Removing the first turn returns the composer to the previous forward mode. |
 | Edit an older passage | Keep later authored material unless the user chooses rollback. Invalidate derived results that depended on the changed source, not unrelated memory. |
 | Roll back to a turn | Preview the affected story span. Preserve excluded text as a recoverable local alternate until the operation is settled; do not silently delete author decisions. |
 | Cancel a request | Stop generation where supported. Partial text is a local recoverable draft, not committed story and not a synced diagnostic record. |
@@ -331,13 +337,15 @@ Expose “Fork / Save as…” in the story action menu and at a selected turn (
 
 ### Discussion on a replaced reply [R04]
 
-Proposed default: hide or mark the automatic Coauthor reaction as superseded when its story reply is replaced. If author discussion follows it, preserve that discussion with a compact “Based on an earlier version” notice. Do not silently remove a conversation the user has participated in.
+Mark the automatic Coauthor reaction as superseded when its story reply is replaced. Preserve author discussion with a compact “Based on an earlier version” notice where applicable. Capture logical turn associations on exactly linked historical Writing rows while preserving their display anchors. Remove uses the turn’s explicit combined-message link before considering version anchors, and follows Post and explicit reply links. Old historical rows without exact lineage stay historical. Accepted Brainstorm summaries and independent or imported discussion stay.
 
 Accepted ideas, foundation edits and direct corrections are separate author decisions. Narrative rollback preserves them by default and identifies those linked to the removed span. Undoing an accepted action is an explicit action with its own delta; it is not an automatic side effect of changing a story reply.
 
+Remove preserves accepted durable changes and their receipts. Unaccepted proposals on removed messages leave the active story. An unused Next reply direction from the removed discussion is removed with it, and a direction already used stays consumed. The encrypted device-local recovery restores the turn, its ordered discussion and still-applicable directions together when the prefix still matches. Recovery remains readable if the timeline has changed. Restore and Remove make no Narrative or Post request.
+
 ### Representative causal example
 
-State: foundation F7; story through 12; automatic memory through 11. The user accepts “Mara uses dry humor” into F8, then regenerates reply 12. The new narrative request receives F8, the replacement input and surviving memory. The old reply and its stale Post are not current. No extraction from the discarded reply becomes published memory. F8 remains because it was deliberately accepted.
+State: foundation F7; story through 12; automatic memory through 11. The user accepts “Mara uses dry humor” into F8, then chooses Revise → Edit for reply 12. The request receives F8, the original author input and surviving memory, plus reply 12 as an editorial candidate. The candidate and its old Post supply no current canon. Published memory excludes the discarded reply. F8 remains because the author deliberately accepted it.
 
 If turn 10 is edited instead, invalidate the automatic facts that cite its replaced text and any dependent derived summaries. The request may fall back to raw eligible prose while that portion is repaired. An unchanged character fact from the foundation is unaffected.
 
@@ -397,7 +405,7 @@ Agency remains explicit: who controls which character’s dialogue, action and i
 
 ### Recent POV combobox (R03)
 
-The writing composer shows an always-available compact combobox (e.g. “As Mara ▾”). Opening it lists the three most recently selected distinct eligible character viewpoints for this story, most recent first, plus a permanent **Narrator / No POV** option and **More…**. Fewer than three prior choices means fewer rows. Selecting a character updates recency without duplicates. The current selection is indicated, even when no character history exists. More… opens the full eligible-character chooser with “Edit POV & agency…” for roster and arrangement changes. Narrator / No POV leaves the per-turn viewpoint and header blank and respects the story’s narration and character control settings. Selecting an option preserves the draft and applies to future turns. Past turn viewpoints remain attached to their turns. Filter stale or ineligible names against current ownership. Only author-controlled characters are eligible. Maintain keyboard navigation, Escape dismissal, accessible names and touch targets. The selected viewpoint, including Narrator / No POV, is saved with the story in 2.1. Store recent selections as device-local convenience metadata. [D12, D14, M07]
+In Write and Instruction, the Story composer shows a compact combobox (e.g. “As Mara ▾”). Opening it lists the three most recently selected distinct eligible character viewpoints for this story, most recent first, plus a permanent **Narrator / No POV** option and **More…**. Fewer than three prior choices means fewer rows. Selecting a character updates recency without duplicates. The current selection is indicated, even when no character history exists. More… opens the full eligible-character chooser with “Edit POV & agency…” for roster and arrangement changes. Narrator / No POV leaves the per-turn viewpoint and header blank and respects the story’s narration and character control settings. Selecting an option preserves the draft and applies to future turns. Past turn viewpoints remain attached to their turns. Filter stale or ineligible names against current ownership. Only author-controlled characters are eligible. Maintain keyboard navigation, Escape dismissal, accessible names and touch targets. The selected viewpoint, including Narrator / No POV, is saved with the story in 2.1. Store recent selections as device-local convenience metadata. Revise displays the latest turn’s original viewpoint in the same row. [D12, D14, M07]
 
 ### Coauthor personality [R05]
 
@@ -416,10 +424,10 @@ The same editor saves **Automatic conversation** (Quiet, Natural, Chatty) and **
 
 | Shortcut (proposed) | Effect |
 | --- | --- |
-| Ctrl / Cmd + Enter | Submit the focused composer using its labelled action: Story may combine the unsent Writing Coauthor draft; Writing Coauthor discusses alone; Brainstorm discusses or summarizes. Plain Enter remains a newline. |
+| Ctrl / Cmd + Enter | Submit the focused composer. Forward Story may combine the unsent Writing Coauthor draft, Revise invokes Edit, Writing Coauthor discusses alone and Brainstorm discusses or summarizes. Plain Enter remains a newline. |
 | Alt + 1 / Alt + 2 | Focus Story / Coauthor where present; in Brainstorm, Coauthor / current right panel. |
 | Alt + B | Switch Writing / Brainstorm without submitting or losing a draft. |
-| Escape | Close a drawer or inline editor after protecting unsaved edits; never delete or regenerate. |
+| Escape | Close a drawer or inline editor after protecting unsaved edits. |
 | Ctrl / Cmd + Z | Native text undo in an editor. Never map this to story rollback. |
 
 ### Responsive and accessible
@@ -431,6 +439,8 @@ Proposed desktop split: about 58/42 for Writing, 49/51 for Brainstorm; allow res
 Provide touch targets at least 44 CSS pixels in the implemented phone layout; visual mockups do not prove that criterion. Every action is keyboard reachable, focused clearly, and named for screen readers. Status is not conveyed by color alone. At 200% zoom, drawers and composers remain usable. Keyboard-shortened viewport: when the on-screen keyboard opens, hide top header, workspace tabs, pane title and other nonessential chrome; keep only the active scroller and bottom composer with submit and essential viewpoint/write/instruction controls. Restore chrome and reading position when the keyboard closes; no remount or draft loss. Use actual visual viewport/keyboard signals where supported, not a fixed width/height guess alone; landscape and ordinary short desktop windows must not be mistaken for an open phone keyboard. Respect safe-area insets. Real installed-PWA and physical keyboard behavior require device testing. Both dark and light modes must work. [M04, M05]
 
 ### Stable vertical geometry (final owner amendment; mandatory)
+
+Revise shares the Story toolbar, textarea and action row. The row holds **direct edit**, **Remove**, **Retry** and **Edit**. During Narrative, **Cancel** takes the Remove slot and the other revision actions are disabled. Keep the single row reachable on narrow and keyboard-shortened viewports.
 
 At a fixed available viewport and zoom, the app shell, header, pane headings, mobile navigation, reading scrollers, composer docks, input boxes, tool rows and submit controls must retain their vertical positions and dimensions across app-state changes. This is a product requirement, not merely a styling preference. No conditional banners/rows or auto-growing editors that push the reading area up or down. Use fixed-height composer rows and a scrollable draft editor; size for the longest supported label (Discuss and continue / Narrator / No POV), and keep slot heights unchanged across focus, typing, draft presence, mode changes, view selection, streaming, save/sync states, errors, retries, compaction, acceptance/rejection, summary refresh and proposal arrival. Use the existing status slot or overlays/popovers that do not reflow the shell. Inline cards and narrative text may naturally expand within their reading scroller; they must not resize that scroller or move the composer. Scroll Story and the two Coauthor transcripts independently as new content arrives. Ideas and Memory retain their reading positions. Switching between the two mobile writing tabs must preserve the same chrome and dock geometry at a given viewport. The combined button label alone conveys an unsent Coauthor draft; never add an extra pending-discussion row or shortcut.
 
@@ -523,6 +533,8 @@ Create and verify the replacement state for this stream, publish its checkpoint,
 ### Local drafts and interrupted generation
 
 Persist recoverable user drafts and useful partial narrative text as bounded encrypted local snapshots. They are device-local only: never sync drafts, partial output or draft recovery state, even on explicit local checkpoint, lock or workspace switch. They are not AI-Comms records or canonical story. Only deliberately submitted/retained author source is synced. When a reply is retained, move its visible result into the durable source transaction and clear the superseded draft. Close/reload must not convert an unknown request outcome into an automatic duplicate send.
+
+The Revise selection, last forward mode and revision instructions are local to the story. Revision instructions target an exact logical turn and version. Review is required before reusing instructions on a different version. Forward and revision retry captures are independent. Repeating the same failed revision intent reuses its operation ID. Durable replacement clears its captured instructions and preserves newer text. Recovery for Remove is device-local and excluded from transfers, as are the revision draft and its retry capture.
 
 > No-change activity should be nearly silent: reading, opening a panel, an idle worker and viewing diagnostics do not create author revisions or remote writes. Opening a story may change stream 3 and resume pending 2.2 work, not 2.1. Stable packs should remain byte-identical across unrelated edits.
 
@@ -682,7 +694,7 @@ Test the behavior a writer experiences, and distinguish mechanical correctness f
 | A01 | Write → Post → discuss → write | Stable streamed story, distinct drafts, accepted direction reaches the next actual request. Combined submission saves discussion first with no standalone reply; Discuss alone never sends the story. |
 | A02 | Idea and foundation cards | Now/Later semantics, visible delta, rejection/no-op, same object in chat and Brainstorm. |
 | A03 | Rapid foundation edits, out-of-order calls | Debounce edits; cancel/fence old extraction; newest raw document reaches the next request; earlier result cannot overwrite later admission. |
-| A04 | Regenerate / edit / rollback / fork | Discarded prose does not publish memory; accepted decisions survive; independent fork does not change original. Turn 12 remains protected until turn 13 is fully admitted and locally saved. |
+| A04 | Revise / edit / remove / rollback / fork | Edit and Retry replace one exact version and preserve its input, viewpoint and independent drafts. Remove and local restore carry exact related discussion alongside the turn. Accepted decisions survive. Forks are independent. Turn 12 stays protected until forward turn 13 is admitted and locally saved. |
 | A05 | Delete or corrupt 2.2 | Writing and source save still work; continuity limitation is honest; rebuild respects corrections. |
 | A06 | Reload or lock with a draft | Device-local draft survives where checkpoint succeeded, never appears on other device; no replayed unknown AI send. |
 | A07 | Clean and dirty unlock / open one of many stories | Clean reconnect produces zero remote mutations. Dirty reconnect drains existing obligations, verifies exact receipts and preserves divergence without opening unrelated bodies. Opening one story reads its 2.1 and may update 3 and eligible 2.2. |
@@ -696,12 +708,12 @@ Test the behavior a writer experiences, and distinguish mechanical correctness f
 | A15 | Provider portability | Encrypted provider key available on second unlocked device; separate Drive login; no secret in logs or exports. |
 | A16 | Internal model/personality seams | Single visible model and active personality; resolver accepts distinct internal role identities in tests; personality data supports multiple definitions, one active. |
 | A17 | Summary and idea lifecycle | Debounced summary after admitted reply, immediate Summarize on empty input, cancellation/generation fence, one floating candidate, accept immutable snapshot then fresh candidate after next reply. Structured Brainstorm ideas appear immediately without acceptance; invalid candidates do not save, lifecycle asynchronous. |
-| A18 | Combined send failures | Desktop/mobile labels for all three modes; ordered durable discussion → narrative → Post, no standalone reply, duplicate-safe retry, newer drafts preserved. Discuss alone preserves story input; no Brainstorm draft submitted. No additional banner/hint/shortcut; only button label changes. |
-| A19 | Stable vertical geometry | At fixed viewport/zoom measure header, pane, scroller and composer rectangles across typing, long text, all submit labels, POV changes, focus, overlays, streaming, proposal/summary updates, save/error/retry/sync/compaction statuses and mobile tab changes; no state-driven height or vertical position changes. Test dark/light and keyboard-shortened viewport separately; no extra draft indicator. |
+| A18 | Combined send failures | Verify all three forward labels, durable discussion → narrative → Post, duplicate-safe retry and preservation of newer drafts. Discuss alone preserves Story input. Revise leaves unsent Coauthor and Brainstorm drafts independent. The forward button label is the only combined-send indication. |
+| A19 | Stable vertical geometry | At fixed viewport and zoom compare header, panes, scrollers and composer across Write, Instruction and Revise, all submit labels, long drafts and viewpoints, focus, overlays, streaming and Cancel, errors, background updates and mobile tab changes. Repeat in both themes and at keyboard-shortened height. |
 | A20 | Sync diagnostics | Observe a queued publication, a lost response and verification of the same receipt. Check closed and unverified streams, local sync storage, privacy, bounded retention and session reset. Ordinary Diagnostics stays independent. Opening, filtering and exporting the built desktop and phone-width dialog leaves network, storage and workspace geometry idle. |
 | A21 | Deferred and failed remote refresh | Discover an update during a narrative or pending author save. Resume when safe, merge independent changes, and keep divergent versions and device drafts. Fail one stream’s refresh, publish another stream, and keep the failure visible without rechecking it on that save. Clear it on a successful recheck. |
 | A22 | Local sync storage pressure | Enforce a browser quota and keep the previous author state and pending publications. Download the encrypted device-only backup and copy the failed edit separately. Check whether the receipt can be saved under pressure, then free space and drain the queue without duplicate uploads. Verify that referenced packs and exact receipts survive restart. |
-| A23 | Coauthor participation | Check captured gate, fallback, quiet, visible, idea-only and one-turn routes. Hold, cancel, retry, regenerate and switch sources. Verify Post span, ungated requests, scoped preferences, no hidden durable data, and unchanged desktop and phone-width geometry. |
+| A23 | Coauthor participation | Check captured gate, fallback, quiet, visible, idea-only and one-turn routes. Hold, cancel, retry, revise and switch sources. Verify Post span, ungated requests, scoped preferences, no hidden durable data, and unchanged desktop and phone-width geometry. |
 
 ### Quality and performance evidence
 

@@ -22,6 +22,11 @@ export function GuideChapter({ chapter }: { chapter: number }) {
         <p><strong>Instruct</strong> tells the AI what you want to happen without inserting your instruction into the story.<br /><em>Have Mara discover something unexpected inside.</em></p>
         <p><strong>Continue</strong> lets the AI continue the scene when you leave the input empty.</p>
       </div>
+      <h4>Revise the last reply</h4>
+      <p>Choose <strong>Revise</strong> next to Write and Instruction. You can leave the box empty or tell Coauthor what to change.</p>
+      <p><strong>Edit</strong> uses the existing reply as a starting point. For example, “Keep the conversation, but make her response more restrained.”</p>
+      <p><strong>Retry</strong> writes a fresh alternative from the story up to that reply. Both keep your original contribution and viewpoint.</p>
+      <p>Use <strong>direct edit</strong> to change the text yourself, or <strong>Remove</strong> to remove the latest turn and its related Coauthor discussion. Saved ideas and accepted Memory changes stay. To edit an earlier turn, open its ··· menu and choose <strong>Edit turn</strong>.</p>
     </>;
     case 1: return <>
       <p>Coauthor is your creative partner. Discuss the unfolding story, explore alternatives, ask for feedback or steer what happens next.</p>
@@ -30,7 +35,7 @@ export function GuideChapter({ chapter }: { chapter: number }) {
         <p><strong>You</strong><br />I want this scene to feel tense, but without an actual confrontation yet.</p>
         <p><strong>Coauthor</strong><br />Perhaps Mara notices a second cup of coffee, still warm. That creates tension without revealing too much.</p>
       </div>
-      <p><strong>Discuss</strong> sends your message without advancing the story. To use your direction for the next passage, leave it in the Coauthor composer and submit the Story composer with <strong>Discuss and write</strong>, <strong>Discuss and instruct</strong> or <strong>Discuss and continue</strong>. This uses your direction without a separate discussion request.</p>
+      <p><strong>Discuss</strong> sends your message without advancing the story. To use your direction for the next passage, leave it in the Coauthor composer and submit the Story composer with <strong>Discuss and write</strong>, <strong>Discuss and instruct</strong> or <strong>Discuss and continue</strong>. This uses your direction without a separate discussion request. In <strong>Revise</strong>, <strong>Edit</strong> and <strong>Retry</strong> use the revision box and keep your Coauthor draft in its own composer.</p>
       <p>Use <strong>Coauthor personality</strong> to customize how Coauthor speaks and suggests ideas.</p>
     </>;
     case 2: return <>
@@ -74,7 +79,7 @@ export function GuideChapter({ chapter }: { chapter: number }) {
           <VoiceExampleLink key={voice} voice={voice}>{storyVoices[voice]}</VoiceExampleLink>)}
         <VoiceExampleLink voice="third">Narrative voice examples</VoiceExampleLink>
       </div>
-      <p><strong>POV</strong> is whose perspective you contribute from. Select an author-controlled character or <strong>Narrator / No POV</strong> in the Story composer. The selected voice still applies.</p>
+      <p><strong>POV</strong> is whose perspective you contribute from. Select an author-controlled character or <strong>Narrator / No POV</strong> for Write and Instruction. Revise uses the original turn’s viewpoint. The selected voice still applies.</p>
       <p><strong>Ownership</strong> determines which characters you and Coauthor control.</p>
       <p><strong>Agency</strong> governs how freely AI writes for your characters.</p>
       <ul>

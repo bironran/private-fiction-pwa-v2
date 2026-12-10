@@ -483,13 +483,13 @@ function ImportPanel({ session, close, switchWorkspace }: Props) {
   </Dialog>;
 }
 
-function UnsavedInputPanel({ session, close }: Props) {
+function CopyTextPanel({ title, value, close }: { title: string; value: string; close: () => void }) {
   const text = useRef<HTMLTextAreaElement>(null);
   const [copyStatus, setCopyStatus] = useState('');
-  return <Dialog title="Unsaved input" close={close}>
-    <label>Recovery text<textarea name="recovery-text" ref={text} className="foundation" readOnly value={session.unsavedInput} /></label>
+  return <Dialog title={title} close={close}>
+    <label>Recovery text<textarea name="recovery-text" ref={text} className="foundation" readOnly value={value} /></label>
     <button type="button" className="outline" onClick={async () => {
-      try { await navigator.clipboard.writeText(session.unsavedInput); setCopyStatus('Copied.'); }
+      try { await navigator.clipboard.writeText(value); setCopyStatus('Copied.'); }
       catch { text.current?.focus(); text.current?.select(); setCopyStatus('Text selected. Use your device’s Copy command.'); }
     }}>Copy text</button>
     <p role="status">{copyStatus}</p>
@@ -503,7 +503,8 @@ export function Panels(props: Props) {
   if (panel.kind === 'settings') return <SettingsPanel {...props} />;
   if (panel.kind === 'guide') return <Guide key={panel.entry} entry={panel.entry} session={session} close={close} />;
   if (panel.kind === 'remove-source') return <RemoveSourceDialog session={session} entry={panel.entry} close={close} />;
-  if (panel.kind === 'unsaved-input') return <UnsavedInputPanel {...props} />;
+  if (panel.kind === 'unsaved-input') return <CopyTextPanel title="Unsaved input" value={session.unsavedInput} close={close} />;
+  if (panel.kind === 'removed-text') return <CopyTextPanel title="Removed turn recovery" value={panel.text} close={close} />;
   if (panel.kind === 'rebuild-memory' && source) return <Dialog title="Rebuild automatic memory?" close={close}>
     <p>This clears automatically extracted details and rebuilds them from retained story passages and the foundation. They may be incomplete while the rebuild runs. Your story, foundation, and corrections are kept.</p>
     <div className="actions">
@@ -637,10 +638,45 @@ export function Panels(props: Props) {
       {button('Accept wording', session.readOnly)}
     </form></Dialog>;
   }
+  if (panel.kind === 'revision-draft') {
+    const review = (reuse: boolean) => {
+      session.reviewRevision(panel.story, panel.turn, panel.draft.stamp, reuse);
+      close();
+    };
+    return <Dialog title="Use these instructions on this version?" close={close}>
+      <p>You wrote these instructions for an earlier reply. Review them before applying them to the current reply.</p>
+      <p className="card">{panel.draft.text}</p>
+      <div className="actions">
+        <button type="button" data-dialog-focus onClick={close}>Cancel</button>
+        <button type="button" disabled={session.readOnly} onClick={() => review(false)}>Discard instructions</button>
+        <button type="button" className="primary" disabled={session.readOnly} onClick={() => review(true)}>Use these instructions</button>
+      </div>
+    </Dialog>;
+  }
+  if (panel.kind === 'remove-turn') {
+    const { removal, replacesRecovery } = panel.preview;
+    const messages = removal.writing.removed.length;
+    const directions = removal.directions.removed.length;
+    return <Dialog title={`Remove Turn ${removal.prefix.length + 1}?`} close={close}>
+      <p>This removes the latest turn, including your contribution{messages ? ` and ${messages} related Coauthor ${messages === 1 ? 'message' : 'messages'}` : ''}.
+        {' '}Saved ideas and Memory changes stay. You can recover the removed material on this device.</p>
+      {!removal.prefix.length && <p>The story will be empty.</p>}
+      {directions > 0 && <p>Also removes {directions} unused next-reply {directions === 1 ? 'direction' : 'directions'} from this discussion.</p>}
+      {replacesRecovery && <p>This replaces the previous recovery saved on this device.</p>}
+      {removal.turn.input && <div className="card"><small>{removal.turn.mode === 'instruct' ? 'Instruction' : 'Author contribution'}</small><p>{removal.turn.input}</p></div>}
+      <p className="card prose">{removal.turn.prose}</p>
+      <div className="actions">
+        <button type="button" data-dialog-focus onClick={close}>Cancel</button>
+        <button type="button" className="outline warning" disabled={session.readOnly}
+          onClick={() => void session.removeLatestTurn(panel.preview).then(close)}>Remove turn</button>
+      </div>
+    </Dialog>;
+  }
   if (panel.kind === 'rollback') {
     const sequence = source.turns.findIndex(turn => turn.version === panel.turn.version);
     return <Dialog title="Roll back story" close={close}>
       <p>Keep through Turn {sequence + 1}. The following passages remain in local recovery. Accepted ideas and memory changes stay saved.</p>
+      {(session.removedTurnRecovery || session.snapshot.drafts.alternate?.length) ? <p>This replaces the previous recovery saved on this device.</p> : null}
       {source.turns.slice(sequence + 1).map(turn => <p className="card prose" key={turn.id}>{turn.prose}</p>)}
       <button type="button" className="primary" disabled={session.readOnly} onClick={() => void session.rollback(panel.turn.version).then(close)}>Roll back here</button>
     </Dialog>;

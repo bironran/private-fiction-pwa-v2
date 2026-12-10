@@ -8,6 +8,7 @@ export function Dialog({ title, heading = title, subtitle, className, id, header
   useLayoutEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
+    dialog.querySelector<HTMLElement>('[data-dialog-focus]')?.focus({ preventScroll: true });
     return () => { dialog.close(); };
   }, []);
   return <dialog ref={ref} id={id} className={className} aria-label={title} onCancel={event => {

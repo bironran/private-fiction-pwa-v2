@@ -1,13 +1,13 @@
 import 'fake-indexeddb/auto';
 import { expect, test, vi } from 'vitest';
 import type { Envelope } from '../src/crypto';
-import { automaticNotes, compatibleBatches, coveredMemory, currentSummaryRevision, emptyDrafts, id, ideaInScope, memoryParts, type Activity, type Source, type Task, type Turn } from '../src/domain';
+import { automaticNotes, compatibleBatches, coveredMemory, currentSummaryRevision, eligibleVersions, emptyDrafts, id, ideaInScope, memoryParts, type Activity, type Message, type Proposal, type Source, type Task, type Turn } from '../src/domain';
 import { activityKey, derivedKey, draftKey, LocalDatabase, Repository, sourceKey } from '../src/repository';
 import { Session } from '../src/session';
 import { createCompletion, type Completion, type wire } from '../src/provider';
 import type { Prompt } from '../src/prompts';
 import type { ValidationIssue } from '../src/responseJson';
-import { encodeTransfer } from '../src/transfer';
+import { decodeTransfer, encodeTransfer } from '../src/transfer';
 
 const emptyPost = JSON.stringify({ reply: '', ideas: [], changes: [] });
 type ReleasedSegment = { segmentId: string; part: number; count: number; input: string; prose: string; precedingProse?: string };
@@ -38,6 +38,320 @@ async function story(complete: Completion, configured = false) {
   await session.create('A rooftop garden', 'story');
   return { local, repo, session, scope: session.snapshot.source!.id };
 }
+
+test('revision packets separate editorial intent from the original exchange and carry only retained material forward', async () => {
+  const requests: { task: Task; data: Record<string, unknown> }[] = [];
+  const { local, repo, session, scope } = await story(async ({ task, messages }) => {
+    requests.push({ task, data: JSON.parse(messages[1].content) });
+    if (task === 'memory') return '{"notes":[]}';
+    return task === 'narrative' ? `A retained version ${requests.filter(item => item.task === 'narrative').length}.` : emptyPost;
+  });
+  const prefix = fixtureTurn('prefix', 'Surviving prefix.');
+  const original: Turn = { ...fixtureTurn('original', 'Original reply sentinel.'), generated: true,
+    mode: 'instruct', input: 'Hold the door closed.', pov: 'Mara', discussion: 'combined' };
+  await session.changeSource(source => ({
+    ...source, turns: [prefix, original], released: [prefix.version], facts: [{ id: 'fact', text: 'A durable author correction.' }],
+    writing: [
+      { id: 'combined', kind: 'author', text: 'Original discussion direction.', at: 1, anchor: { version: prefix.version, ordinal: 1, preview: prefix.prose } },
+      { id: 'old-post', kind: 'partner', text: 'Superseded Post text.', at: 2, post: original.version },
+      { id: 'old-talk', kind: 'author', text: 'Dependent discussion text.', at: 3, anchor: { version: original.version, ordinal: 2, preview: original.prose } },
+      { id: 'old-reply', kind: 'partner', text: 'Dependent linked reply.', at: 4, replyTo: 'old-talk' },
+    ],
+  }));
+  session.draft('story', 'Unsent forward draft.');
+  session.draft('writing', 'Unsent Coauthor draft.');
+  await session.mode('revise');
+  for (const [action, line] of [['edit', ''], ['retry', ''], ['edit', 'Keep this wording.'], ['retry', 'Start with silence.']] as const) {
+    const previous = session.snapshot.source!.turns.at(-1)!;
+    session.draftRevision(line);
+    await session.sendRevision(action);
+    const saved = (await repo.source(scope)).turns.at(-1)!;
+    expect(saved).toMatchObject({ id: original.id, input: original.input, mode: original.mode, pov: original.pov, discussion: 'combined' });
+    expect(saved.version).not.toBe(previous.version);
+    const narrative = requests.findLast(request => request.task === 'narrative')!.data;
+    expect(narrative).toMatchObject({ currentAuthorContribution: original.input, mode: 'instruct', currentDiscussion: 'Original discussion direction.',
+      recent: [{ prose: prefix.prose }], corrections: ['A durable author correction.'] });
+    expect(narrative.revision).toEqual(action === 'edit' ? { action, instructions: line, previousReply: previous.prose } : { action, instructions: line });
+    expect(JSON.stringify(narrative.recentCreativeDiscussion)).not.toMatch(/Dependent|Superseded|Unsent/);
+    await vi.waitFor(() => expect(session.postStatus(saved)).toBe('admitted'));
+    const post = requests.findLast(request => request.task === 'post')!.data;
+    expect(post).not.toHaveProperty('revision');
+    expect(post.recent).toEqual(expect.arrayContaining([expect.objectContaining({ version: saved.version, prose: saved.prose })]));
+    expect(session.snapshot.drafts).toMatchObject({ revising: true, story: 'Unsent forward draft.', writing: 'Unsent Coauthor draft.' });
+    expect(session.snapshot.drafts.revision).toBeUndefined();
+  }
+  expect(requests.map(request => request.task)).toEqual(['narrative', 'post', 'narrative', 'post', 'narrative', 'post', 'narrative', 'post']);
+  const exported = encodeTransfer({ source: await repo.source(scope) });
+  expect(exported).not.toMatch(/Keep this wording|Start with silence|Unsent|revising|revisionRetry/);
+  const [imported] = await decodeTransfer(new Blob([exported]));
+  expect(imported.writing.find(message => message.text === 'Dependent discussion text.')?.turnId).toBe(imported.turns.at(-1)?.id);
+  expect(imported.turns.at(-1)?.id).not.toBe(original.id);
+
+  const settings = session.snapshot.globals.settings;
+  await session.settings({ ...settings, keys: { venice: 'unit-only-key' } });
+  await session.mode('write');
+  session.draft('writing', '');
+  await session.sendNarrative();
+  const forward = requests.findLast(request => request.task === 'narrative')!.data;
+  expect(forward).not.toHaveProperty('revision');
+  expect(JSON.stringify(forward)).not.toMatch(/Original reply sentinel|Superseded Post text|Dependent discussion text|Dependent linked reply|Start with silence/);
+  expect(forward.recent).toEqual(expect.arrayContaining([expect.objectContaining({ prose: 'A retained version 4.' })]));
+  const memory = () => JSON.stringify(requests.filter(request => request.task === 'memory').map(request => request.data));
+  await vi.waitFor(() => expect(memory()).toContain('A retained version 4.'), { timeout: 4000 });
+  expect(memory()).not.toMatch(/revision|Original reply sentinel|Start with silence/);
+  await session.lock();
+  local.db.close();
+});
+
+test('revision failures, cancellation and draft edits preserve the original reply and the separate combined retry', async () => {
+  let next: 'fail' | 'hold' | 'save' = 'fail';
+  let finish!: (reply: string) => void;
+  const { local, repo, session, scope } = await story(async ({ task, onText, messages }) => {
+    if (task !== 'narrative') return emptyPost;
+    onText?.('An unfinished preview.');
+    if (next === 'hold') return new Promise(resolve => { finish = resolve; });
+    if (next === 'fail') throw new Error('Synthetic interruption');
+    const data = JSON.parse(messages[1].content);
+    expect(data.currentAuthorContribution).toBe('');
+    expect(data.mode).toBe('write');
+    return 'A complete reply.';
+  });
+  const original = { ...fixtureTurn('original', 'Saved original.'), operation: 'original-operation' };
+  await session.changeSource(source => ({ ...source, turns: [original] }));
+  session.draft('story', 'Forward input.');
+  session.draft('writing', 'Send this combined direction.');
+  await session.sendNarrative();
+  const failedForward = session.snapshot.drafts.retry!;
+  expect(failedForward.discussion).toBeTruthy();
+  session.draft('writing', 'An unsent newer Coauthor message.');
+  await session.mode('revise');
+  session.draftRevision('Keep the conversation.');
+  await session.sendRevision('edit');
+  const failed = session.snapshot.drafts.revisionRetry!;
+  expect(failed).toMatchObject({ action: 'edit', turnId: original.id, replace: original.version });
+  expect((await repo.source(scope)).turns).toEqual([original]);
+  expect(session.snapshot.drafts.revisionPartial).toBe('An unfinished preview.');
+  const reopening = session.snapshot.globals.entries[0];
+  await session.open();
+  await session.open(reopening);
+  expect(session.snapshot.drafts).toMatchObject({ revising: true, revision: { text: 'Keep the conversation.' }, retry: failedForward });
+
+  next = 'hold';
+  const cancelled = session.sendRevision('edit');
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  expect(session.snapshot.drafts.revisionRetry?.operation).toBe(failed.operation);
+  session.cancel();
+  finish('Late reply after cancellation.');
+  await cancelled;
+  expect((await repo.source(scope)).turns).toEqual([original]);
+
+  const update = repo.update.bind(repo);
+  let failSave = true;
+  vi.spyOn(repo, 'update').mockImplementation((key, operations) => {
+    if (failSave && key === sourceKey(scope)) {
+      failSave = false;
+      return Promise.reject(new Error('Synthetic source write failure'));
+    }
+    return update(key, operations);
+  });
+  next = 'save';
+  await session.sendRevision('retry');
+  const changed = session.snapshot.drafts.revisionRetry!;
+  expect(changed.operation).not.toBe(failed.operation);
+  expect((await repo.source(scope)).turns).toEqual([original]);
+  expect(session.snapshot.drafts.revision?.text).toBe('Keep the conversation.');
+
+  next = 'hold';
+  finish = undefined!;
+  const revision = session.sendRevision('retry');
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  expect(session.snapshot.drafts.revisionRetry?.operation).toBe(changed.operation);
+  session.draftRevision('Keep the conversation. Add a pause.');
+  finish('A complete revised reply.');
+  await revision;
+  const saved = await repo.source(scope);
+  expect(saved.turns).toHaveLength(1);
+  expect(saved.turns[0]).toMatchObject({ id: original.id, operation: changed.operation, input: '', prose: 'A complete revised reply.' });
+  expect(saved.writing.map(message => message.id)).toEqual([failedForward.discussion]);
+  expect(session.snapshot.drafts).toMatchObject({
+    retry: failedForward, story: 'Forward input.', writing: 'An unsent newer Coauthor message.',
+    revision: { text: 'Keep the conversation. Add a pause.', version: saved.turns[0].version },
+  });
+  expect(session.snapshot.drafts.revisionRetry).toBeUndefined();
+  await session.mode('write');
+  await session.sendNarrative(true);
+  expect(session.snapshot.error).toContain('story changed since this attempt');
+  expect((await repo.source(scope)).turns).toHaveLength(1);
+
+  await session.mode('revise');
+  finish = undefined!;
+  const superseded = session.sendRevision('edit');
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  await session.editTurn(saved.turns[0].version, '', 'An author edit during generation.');
+  finish('The late result must stay out of the source.');
+  await superseded;
+  await session.sendRevision('edit');
+  expect(session.snapshot.error).toContain('Review the saved instructions');
+  expect((await repo.source(scope)).turns[0].prose).toBe('An author edit during generation.');
+  expect(session.snapshot.drafts.revision?.text).toBe('Keep the conversation. Add a pause.');
+  await session.lock();
+  local.db.close();
+});
+
+test('Edit sends the complete candidate or gives a budget error before dispatch', async () => {
+  const complete = vi.fn<Completion>().mockResolvedValue('A fresh alternative.');
+  const { local, repo, scope, session } = await story(complete);
+  const original = { ...fixtureTurn('original', 'An unusually long candidate. '.repeat(3200)), generated: true as const };
+  await session.changeSource(source => ({ ...source, turns: [original] }));
+  const settings = session.snapshot.globals.settings;
+  await session.settings({ ...settings, model: { provider: 'venice', id: 'synthetic-model-with-fallback-budget' } });
+  await session.mode('revise');
+  session.draftRevision('Keep everything except the last line.');
+  await session.sendRevision('edit');
+  expect(complete).not.toHaveBeenCalled();
+  expect(session.snapshot.error).toContain('The complete previous reply and story context exceed the request budget.');
+  expect((await repo.source(scope)).turns[0]).toEqual(original);
+  expect(session.snapshot.drafts.revision?.text).toBe('Keep everything except the last line.');
+  await session.sendRevision('retry');
+  expect(complete).toHaveBeenCalled();
+  expect(JSON.parse(complete.mock.calls[0][0].messages[1].content).revision).toEqual({ action: 'retry', instructions: 'Keep everything except the last line.' });
+  await session.lock();
+  local.db.close();
+});
+
+test('remove and encrypted recovery use exact Writing links and preserve independent decisions', async () => {
+  const complete = vi.fn<Completion>().mockResolvedValue(emptyPost);
+  const { local, repo, session, scope } = await story(complete);
+  const first: Turn = { ...fixtureTurn('first', 'Retained first passage.'), discussion: 'first-combined' };
+  const old: Turn = { ...fixtureTurn('second-a', 'Earlier version of second passage.'), generated: true,
+    discussion: 'second-combined', input: 'Saved second contribution.' };
+  const anchor = (turn: Turn) => ({ version: turn.version, preview: turn.prose, ordinal: turn.id === first.id ? 1 : 2 });
+  const proposal = { id: 'saved-fact', kind: 'fact', text: 'A durable accepted fact.' } satisfies Proposal;
+  const scoped = { id: 'scoped-direction', kind: 'next', text: 'An unused scoped direction.' } satisfies Proposal;
+  const writing: Message[] = [
+    { id: 'first-combined', kind: 'author', text: 'A surviving combined message.', anchor: anchor(old), at: 1 },
+    { id: 'second-combined', kind: 'author', text: 'Second combined message anchored to the first.', anchor: anchor(first), at: 2 },
+    { id: 'old-post', kind: 'partner', text: 'Old automatic reaction.', post: old.version, at: 3 },
+    { id: 'old-author', kind: 'author', text: 'Earlier exact discussion.', anchor: anchor(old), at: 4 },
+    { id: 'independent', kind: 'author', text: 'Independent Writing discussion.', anchor: anchor(first), at: 5 },
+    { id: 'old-reply', kind: 'partner', text: 'Explicitly linked earlier reply.', replyTo: 'old-author', at: 6, proposals: [
+      proposal, scoped, { id: 'pending-idea', kind: 'idea', state: 'later', text: 'Pending idea.' },
+    ] },
+    { id: 'history', kind: 'partner', text: 'Historical row of unknown lineage.', at: 7, anchor: { ...anchor(old), version: 'unknown-history' } },
+    { id: 'imported', kind: 'imported', text: 'Imported general conversation.', at: 8, anchor: anchor(old) },
+    { id: 'summary', kind: 'summary', text: 'Accepted Brainstorm summary.', at: 9, anchor: anchor(old) },
+  ];
+  await session.changeSource(source => ({
+    ...source, turns: [first, old], released: [first.version], writing,
+    receipts: [
+      { id: proposal.id, proposal, selection: 'accepted', object: 'fact', text: proposal.text },
+      { id: scoped.id, proposal: scoped, selection: 'accepted', object: 'direction', text: scoped.text },
+    ],
+    ideas: [{ id: 'idea', text: 'An independent saved idea.', state: 'later', updated: 11 }],
+    foundation: 'Author-owned Foundation.',
+    facts: [{ id: 'fact', text: proposal.text }],
+    directions: [{ id: 'direction', text: scoped.text }, { id: 'independent', text: 'Unrelated direction.' },
+      { id: 'second-combined', text: 'Already used direction.', consumed: old.version }],
+    brainstorm: [writing.at(-1)!],
+  }));
+  await session.editTurn(old.version, old.input, 'Manually revised second passage.');
+  const target = session.snapshot.source!.turns.at(-1)!;
+  expect(target.generated).toBe(true);
+  await session.changeSource(source => ({
+    ...source, writing: [...source.writing, { id: 'current-post', kind: 'partner', text: 'Current reaction.', at: 10, post: target.version },
+      { id: 'current-author', kind: 'author', anchor: anchor(target), text: 'For the next reply, let it be quiet.', at: 11 }],
+    directions: [...source.directions, { id: 'current-author', text: 'Let it be quiet.' }],
+  }));
+  const full = await repo.source(scope);
+  await session.mode('revise');
+  session.draftRevision('Local instructions for the removed turn.');
+  const preview = session.removalPreview()!;
+  const ids = (rows: { id: string }[]) => rows.map(item => item.id);
+  expect(ids(preview.removal.writing.removed)).toEqual(['second-combined', 'old-post', 'old-author', 'old-reply', 'current-post', 'current-author']);
+  expect(ids(preview.removal.directions.removed)).toEqual(['direction', 'current-author']);
+  expect(await session.removeLatestTurn(preview)).toBe(true);
+  const remaining = await repo.source(scope);
+  expect(remaining.turns).toEqual([first]);
+  expect(ids(remaining.writing)).toEqual(['first-combined', 'independent', 'history', 'imported', 'summary']);
+  expect(ids(remaining.directions)).toEqual(['independent', 'second-combined']);
+  expect(remaining.directions.at(-1)?.consumed).toBe(target.version);
+  expect(eligibleVersions(remaining)).toEqual([]);
+  expect(remaining).toMatchObject({ brainstorm: full.brainstorm, foundation: full.foundation, facts: full.facts, receipts: full.receipts, ideas: full.ideas });
+  expect(encodeTransfer({ source: remaining })).not.toMatch(/Manually revised second passage|Earlier exact discussion|Local instructions for the removed turn/);
+  expect((await repo.drafts(scope)).removed?.turn).toEqual(target);
+
+  await session.lock();
+  const reader = await Repository.unlock(local, 'synthetic writing test');
+  const globals = await reader.globals();
+  const reopened = new Session(reader, globals, await reader.read<Activity>(activityKey), complete);
+  await reopened.open(globals.entries[0]);
+  expect(reopened.removedTurnRecovery?.turn).toEqual(target);
+  await reopened.restoreRemovedTurn();
+  await reopened.restoreRemovedTurn();
+  expect(await reader.source(scope)).toEqual(full);
+  expect((await reader.drafts(scope)).removed).toBeUndefined();
+  expect(complete).not.toHaveBeenCalled();
+  expect(eligibleVersions(await reader.source(scope))).toEqual([first.version]);
+  expect(reopened.snapshot.drafts.revision?.text).toBe('Local instructions for the removed turn.');
+
+  await reopened.removeLatestTurn(reopened.removalPreview()!);
+  await reopened.undo(full.receipts.find(receipt => receipt.id === scoped.id)!);
+  await reopened.restoreRemovedTurn();
+  const undone = await reader.source(scope);
+  expect(ids(undone.directions)).not.toContain('direction');
+  expect(ids(undone.receipts)).not.toContain(scoped.id);
+  expect(undone.writing.find(message => message.id === 'old-reply')?.proposals?.map(item => item.id)).not.toContain(scoped.id);
+
+  await reopened.removeLatestTurn(reopened.removalPreview()!);
+  await reopened.appendPassage('A different second turn.');
+  await reopened.restoreRemovedTurn();
+  expect(reopened.snapshot.error).toContain('timeline changed');
+  expect(reopened.removedTurnRecovery?.turn).toEqual(target);
+  expect((await reader.source(scope)).turns.at(-1)?.prose).toBe('A different second turn.');
+  await reopened.lock();
+  local.db.close();
+});
+
+test('remove rejects a changed preview and leaves a sole passage intact on either checkpoint or source failure', async () => {
+  const complete = vi.fn<Completion>().mockResolvedValue(emptyPost);
+  const { local, repo, session, scope } = await story(complete);
+  await session.mode('instruct');
+  await session.appendPassage('A manually pasted passage.');
+  await session.mode('revise');
+  await session.sendRevision('edit');
+  expect(complete).not.toHaveBeenCalled();
+  const stale = session.removalPreview()!;
+  const version = stale.removal.turn.version;
+  await session.changeSource(source => ({ ...source, writing: [{ id: 'new', kind: 'author', at: 1, text: 'New discussion.',
+    anchor: { version, ordinal: 1, preview: '' } }] }));
+  expect(await session.removeLatestTurn(stale)).toBe(false);
+  const capture = session.removalPreview()!;
+  const update = repo.update.bind(repo);
+  let failKey: string | undefined;
+  vi.spyOn(repo, 'update').mockImplementation((key, operations) => {
+    if (failKey === key) {
+      failKey = undefined;
+      return Promise.reject(new Error('Synthetic write failure'));
+    }
+    return update(key, operations);
+  });
+  for (const key of [draftKey(scope), sourceKey(scope)]) {
+    failKey = key;
+    expect(await session.removeLatestTurn(capture)).toBe(false);
+    expect((await repo.source(scope)).turns).toEqual([capture.removal.turn]);
+    expect(session.removedTurnRecovery).toBeUndefined();
+  }
+  expect(await session.removeLatestTurn(capture)).toBe(true);
+  expect(session.snapshot.drafts).toMatchObject({ mode: 'instruct', revising: undefined });
+  expect((await repo.source(scope)).turns).toEqual([]);
+  expect((await repo.source(scope)).writing).toEqual([]);
+  await session.restoreRemovedTurn();
+  expect((await repo.source(scope)).turns).toEqual([capture.removal.turn]);
+  expect((await repo.source(scope)).writing.map(message => message.id)).toEqual(['new']);
+  expect(complete).not.toHaveBeenCalled();
+  await session.lock();
+  local.db.close();
+});
 
 test('a recovered unshown Post survives a failed and cancelled narrative and is consumed only on durable admission', async () => {
   const observation = 'The cup between them is more revealing than either answer.';
@@ -83,7 +397,7 @@ test('a recovered unshown Post survives a failed and cancelled narrative and is 
   await session.sendNarrative(true);
   expect(trace().post?.observation).toBe('consumed');
   await vi.waitFor(() => expect(postCount).toBe(2));
-  await session.sendNarrative(false, session.snapshot.source!.turns[1]);
+  await session.sendRevision('retry');
   await vi.waitFor(() => expect(postCount).toBe(3));
   expect(requests.filter(request => request.task === 'narrative').map(item => item.input.optionalCreativeObservation))
     .toEqual([undefined, observation, observation, observation, undefined]);
@@ -325,7 +639,7 @@ test('memory release follows only a durable forward narrative and accepts no-op 
   expect(session.snapshot.source?.released).toEqual([first.version]);
   await vi.waitFor(() => expect(session.snapshot.derived.batches).toEqual([{ sources: [first.version], notes: [] }]), { timeout: 3500 });
   const second = session.snapshot.source!.turns[1];
-  await session.sendNarrative(false, second);
+  await session.sendRevision('retry');
   expect(session.snapshot.source?.turns[1].version).not.toBe(second.version);
   expect(session.snapshot.source?.released).toEqual([first.version]);
   await session.rollback(first.version);
