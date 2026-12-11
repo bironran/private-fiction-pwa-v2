@@ -3,6 +3,8 @@ import { AIConnection, useAIConnection } from './AIConnection';
 import { DriveConnection } from './DriveConnection';
 import { chapters, GuideChapter } from './GuideChapters';
 import { Icon, type IconName } from './Icon';
+import { ShowcaseDialog, ShowcaseVideoCard } from './Showcase';
+import { showcaseVideos, writingVideo } from './showcaseVideos';
 import type { Session } from './session';
 import { Dialog } from './ui';
 
@@ -40,6 +42,7 @@ export function Guide({ entry, session, close }: { entry: GuideEntry; session: S
   const [saveError, setSaveError] = useState('');
   const [savingTheme, setSavingTheme] = useState(false);
   const [themeError, setThemeError] = useState('');
+  const [showcaseOpen, setShowcaseOpen] = useState(false);
   const connection = useAIConnection(session);
   const active = useRef(true);
   const content = useRef<HTMLDivElement>(null);
@@ -51,6 +54,7 @@ export function Guide({ entry, session, close }: { entry: GuideEntry; session: S
   const themeLabel = dark ? 'Switch to light theme' : 'Switch to dark theme';
   const canEdit = !session.readOnly;
   const chapter = typeof page === 'number' ? chapters[page] : undefined;
+  const chapterVideo = chapter && showcaseVideos.find(video => video.guideDestination === chapter.id);
 
   useLayoutEffect(() => {
     active.current = true;
@@ -122,6 +126,11 @@ export function Guide({ entry, session, close }: { entry: GuideEntry; session: S
       <h3 ref={heading} tabIndex={-1}>{title}</h3>
       {page === 'welcome' && <>
         <p>Your private space to write stories, imagine new worlds and develop ideas with your AI Coauthor.</p>
+        <ShowcaseVideoCard video={writingVideo} welcome />
+        <button type="button" className="guide-link" aria-haspopup="dialog" onClick={event => {
+          event.currentTarget.focus({ preventScroll: true });
+          setShowcaseOpen(true);
+        }}>Discover Private Fiction</button>
         <ul className="guide-overview">
           {overview.map(({ title, text, icon }) => <li key={icon}><Icon name={icon} /><span><strong>{title}</strong><small>{text}</small></span></li>)}
         </ul>
@@ -155,6 +164,7 @@ export function Guide({ entry, session, close }: { entry: GuideEntry; session: S
         <p className="guide-note">Keep your vault passphrase and a separate encrypted backup. Manage sync and backups in <strong>Settings → Drive &amp; data</strong>.</p>
       </>}
       {typeof page === 'number' && <GuideChapter chapter={page} />}
+      {chapterVideo && <ShowcaseVideoCard key={chapterVideo.concept} video={chapterVideo} />}
     </div>
     <footer className="guide-footer">
       {saveError && <p className="warning" role="alert">{saveError}</p>}
@@ -183,5 +193,7 @@ export function Guide({ entry, session, close }: { entry: GuideEntry; session: S
           : <button type="button" className="primary" onClick={() => go(page + 1)}>Next</button>}
       </>}
     </footer>
+    {showcaseOpen && <ShowcaseDialog close={() => setShowcaseOpen(false)} startLabel="Continue setup"
+      start={() => setShowcaseOpen(false)} />}
   </Dialog>;
 }

@@ -2,15 +2,15 @@ import { storyVoices } from './domain';
 import { Icon, type IconName } from './Icon';
 import { VoiceExampleLink } from './VoiceExamples';
 
-export const chapters: { title: string; icon: IconName }[] = [
-  { title: 'Writing your story', icon: 'pencil' },
-  { title: 'Meet your Coauthor', icon: 'conversation' },
-  { title: 'Ideas', icon: 'bulb' },
-  { title: 'Brainstorm', icon: 'conversation' },
-  { title: 'Foundation and memory', icon: 'book' },
-  { title: 'POV and agency', icon: 'users' },
-  { title: 'Create and reuse story generators with your Coauthor', icon: 'copy' },
-];
+export const chapters = [
+  { id: 'writing', title: 'Writing your story', icon: 'pencil' },
+  { id: 'coauthor', title: 'Meet your Coauthor', icon: 'conversation' },
+  { id: 'ideas', title: 'Ideas', icon: 'bulb' },
+  { id: 'brainstorm', title: 'Brainstorm', icon: 'conversation' },
+  { id: 'foundation', title: 'Foundation and memory', icon: 'book' },
+  { id: 'pov', title: 'POV and agency', icon: 'users' },
+  { id: 'generators', title: 'Create and reuse story generators with your Coauthor', icon: 'copy' },
+] as const satisfies readonly { id: string; title: string; icon: IconName }[];
 
 export function GuideChapter({ chapter }: { chapter: number }) {
   switch (chapter) {
@@ -66,6 +66,8 @@ export function GuideChapter({ chapter }: { chapter: number }) {
       <p>Describe your world, characters, relationships, premise and writing preferences in ordinary language.</p>
       <p className="card guide-example">Mara is a retired detective in a small coastal town. She hides her anxiety behind dry humor. Keep dialogue understated and tension gradual.</p>
       <p>Edit the foundation yourself, or ask Coauthor in Writing or Brainstorm to suggest changes. Review changes before accepting them. Brainstorm gives you room to develop the larger foundation.</p>
+      <h4>Background material</h4>
+      <p>Open <strong>Background</strong> to bring in existing material about your world. Review the Brief before using it. Coauthor can use the reviewed context to explore new directions with you.</p>
       <h4>Remembered details</h4>
       <p>Private Fiction automatically remembers useful details as your story develops. Memory catches up independently of writing.</p>
       <p className="guide-note"><small>Remembered detail</small><br />Mara keeps a spare key beneath the garden bench.</p>

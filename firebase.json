@@ -42,6 +42,10 @@
             "value": "strict-origin-when-cross-origin"
           },
           {
+            "key": "X-DNS-Prefetch-Control",
+            "value": "off"
+          },
+          {
             "key": "Permissions-Policy",
             "value": "camera=(), geolocation=(), microphone=(), payment=(), usb=()"
           },
@@ -55,7 +59,7 @@
           },
           {
             "key": "Content-Security-Policy",
-            "value": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://accounts.google.com/gsi/client; style-src 'self' https://accounts.google.com/gsi/style 'sha256-88QphsXJQwxKP9xXR175ZSMzpaq6Swzj9u3QQ+G2Wig='; style-src-attr 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.venice.ai https://openrouter.ai https://accounts.google.com/gsi/ https://www.googleapis.com https://huggingface.co https://router.huggingface.co; frame-src https://accounts.google.com/gsi/; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+            "value": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://accounts.google.com/gsi/client; style-src 'self' https://accounts.google.com/gsi/style 'sha256-88QphsXJQwxKP9xXR175ZSMzpaq6Swzj9u3QQ+G2Wig='; style-src-attr 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.venice.ai https://openrouter.ai https://accounts.google.com/gsi/ https://www.googleapis.com https://huggingface.co https://router.huggingface.co; frame-src https://accounts.google.com/gsi/ https://www.youtube-nocookie.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
           },
           {
             "key": "Cache-Control",

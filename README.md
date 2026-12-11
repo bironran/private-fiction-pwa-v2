@@ -1,8 +1,23 @@
 # Private Fiction v2
 
-Private Fiction is a local-first fiction workspace with an encrypted writing vault. Write beside Coauthor, develop ideas and a foundation in Brainstorm, and reuse starting projects.
+**Write the story. Talk about the story.**
 
-Use the [official app](https://private-fiction.top/) or host an independent instance.
+**Two conversations. One creative partner.**
+
+Write the narrative in Story and talk it through with Coauthor. Explore possibilities, disagree and decide together what happens next. The creative conversation can shape the fiction while staying outside it.
+
+Private Fiction is free and open source. It stores writing in a local encrypted vault and supports writing offline. AI assistance is optional. The provider you select may charge for inference and has its own privacy and content policies.
+
+[Open the official app](https://private-fiction.top/) · [Visit the official YouTube channel](https://www.youtube.com/channel/UCykh7lxqaqxYbytBXPHyNIw/)
+
+## See Private Fiction in action
+
+| Video | What you’ll see |
+| --- | --- |
+| <a href="https://www.youtube.com/watch?v=a-Ooq5RODeE"><img src="public/showcase/writing.webp" width="200" alt="Watch Meet your AI coauthor on YouTube"></a> | **Meet your AI coauthor** · Writing · 1:12<br>Pause the scene to talk with Coauthor, then see how one creative decision shapes the next passage. |
+| <a href="https://www.youtube.com/watch?v=hWnG1Aa7j6k"><img src="public/showcase/brainstorm.webp" width="200" alt="Watch Explore possibilities together on YouTube"></a> | **Explore possibilities together** · Brainstorm · 1:06<br>Follow a hunch with Coauthor and save a possibility for later. |
+| <a href="https://www.youtube.com/watch?v=VJP6QNtsfYs"><img src="public/showcase/story-builder.webp" width="200" alt="Watch Every story starts somewhere on YouTube"></a> | **Every story starts somewhere** · Story Builder · 1:14<br>Turn a single premise into a world and an opening you both helped shape. |
+| <a href="https://www.youtube.com/watch?v=LAmrR6IonA0"><img src="public/showcase/story-builder-background.webp" width="200" alt="Watch Return to a world you love on YouTube"></a> | **Return to a world you love** · Story Builder + Background · 1:18<br>Bring an established world into the conversation and decide where its story goes next. |
 
 ## Run locally
 

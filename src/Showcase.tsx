@@ -1,0 +1,93 @@
+import { useEffect, useId, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { showcaseChannelUrl, showcasePlayerOrigin, showcaseVideos, type ShowcaseVideo } from './showcaseVideos';
+import { Dialog } from './ui';
+import './showcase.css';
+
+const disclosure = 'Playback connects to YouTube.';
+
+function VideoPlayer({ video, close }: { video: ShowcaseVideo; close: () => void }) {
+  const [offline, setOffline] = useState(() => !navigator.onLine);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const disconnect = () => setOffline(true);
+    window.addEventListener('offline', disconnect);
+    return () => window.removeEventListener('offline', disconnect);
+  }, []);
+
+  return <Dialog title={video.title} className="showcase-player" close={close}>
+    {offline || failed
+      ? <p role="status" className="showcase-player-notice">{offline
+        ? 'Video playback needs an internet connection. Try again when you’re back online.'
+        : 'The video player is unavailable.'}</p>
+      : <iframe title={`${video.title} · YouTube player`}
+        src={`${showcasePlayerOrigin}/embed/${video.youtubeId}?autoplay=1&cc_load_policy=1&playsinline=1&rel=0`}
+        referrerPolicy="strict-origin" allow="autoplay; encrypted-media" allowFullScreen
+        onError={() => setFailed(true)} />}
+    <p>{video.description}</p>
+    <div className="showcase-player-links">
+      <a href={video.watchUrl} target="_blank" rel="noopener noreferrer">Watch on YouTube</a>
+      {!offline && !failed && <small>Use this link if the player is blocked or unavailable.</small>}
+    </div>
+  </Dialog>;
+}
+
+export function ShowcaseVideoCard({ video, variant = 'compact', disclosureId, welcome = false }: {
+  video: ShowcaseVideo; variant?: 'feature' | 'gallery' | 'compact'; disclosureId?: string; welcome?: boolean;
+}) {
+  const [playing, setPlaying] = useState(false);
+  const noteId = useId();
+  const durationId = useId();
+  const title = welcome ? 'Meet your Coauthor' : video.title;
+  return <article className={`showcase-video showcase-video-${variant}`}>
+    <button type="button" className="showcase-play" aria-label={`Play ${title}`}
+      aria-haspopup="dialog" aria-describedby={`${durationId} ${disclosureId ?? noteId}`} onClick={event => {
+        event.currentTarget.focus({ preventScroll: true });
+        setPlaying(true);
+      }}>
+      <span className="showcase-thumb">
+        <img src={video.thumbnail} alt="" loading={variant === 'feature' ? 'eager' : 'lazy'}
+          decoding="async" onError={event => { event.currentTarget.hidden = true; }} />
+        <span className="showcase-play-badge"><span aria-hidden="true">▶ Play</span><span id={durationId}>{video.duration}</span></span>
+      </span>
+      <span className="showcase-video-copy">
+        <span className="showcase-concept">{welcome ? 'Optional introduction' : video.label}</span>
+        <span className="showcase-video-title">{title}</span>
+        <span className="showcase-video-description">{welcome ? 'See what writing together feels like.' : video.description}</span>
+        {!disclosureId && <small id={noteId}>{disclosure}</small>}
+      </span>
+    </button>
+    {playing && createPortal(<VideoPlayer video={video} close={() => setPlaying(false)} />, document.body)}
+  </article>;
+}
+
+type ShowcaseAction = { startLabel: string; start: () => void };
+
+export function Showcase({ startLabel, start, inDialog = false }: ShowcaseAction & { inDialog?: boolean }) {
+  const noteId = useId();
+  const [intro, ...more] = showcaseVideos;
+  const Tagline = inDialog ? 'h3' : 'h1';
+  return <section className="showcase" aria-label="Discover Private Fiction">
+    <header className="showcase-intro">
+      {!inDialog && <p className="showcase-intro-label">Discover Private Fiction</p>}
+      <Tagline>Write the story.<br /><span>Talk about the story.</span></Tagline>
+      <p className="showcase-subtitle">Two conversations. One creative partner.</p>
+      <p>Write what happens in Story. Talk it through with Coauthor, where you can disagree, explore possibilities and decide together what happens next. Your conversation can shape the fiction while staying outside it.</p>
+      <div className="showcase-actions">
+        <button type="button" className="primary" onClick={start}>{startLabel}</button>
+        <a href={showcaseChannelUrl} target="_blank" rel="noopener noreferrer">Visit our YouTube channel <span aria-hidden="true">↗</span></a>
+      </div>
+    </header>
+    <small className="showcase-disclosure" id={noteId}>{disclosure}</small>
+    <ShowcaseVideoCard video={intro} variant="feature" disclosureId={noteId} />
+    <div className="showcase-gallery">
+      {more.map(video => <ShowcaseVideoCard key={video.concept} video={video} variant="gallery" disclosureId={noteId} />)}
+    </div>
+  </section>;
+}
+
+export function ShowcaseDialog({ close, ...action }: ShowcaseAction & { close: () => void }) {
+  return createPortal(<Dialog title="Discover Private Fiction" className="showcase-dialog" close={close}>
+    <Showcase {...action} inDialog />
+  </Dialog>, document.body);
+}

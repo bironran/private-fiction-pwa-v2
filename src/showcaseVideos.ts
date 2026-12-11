@@ -1,0 +1,50 @@
+export const showcaseChannelUrl = 'https://www.youtube.com/channel/UCykh7lxqaqxYbytBXPHyNIw/';
+export const showcasePlayerOrigin = 'https://www.youtube-nocookie.com';
+
+type ShowcaseConcept = 'writing' | 'brainstorm' | 'story-builder' | 'story-builder-background';
+type GuideDestination = 'coauthor' | 'brainstorm' | 'generators' | 'foundation';
+
+export interface ShowcaseVideo {
+  concept: ShowcaseConcept;
+  label: string;
+  title: string;
+  description: string;
+  duration: string;
+  youtubeId: string;
+  watchUrl: string;
+  thumbnail: string;
+  guideDestination: GuideDestination;
+}
+
+function video(details: Omit<ShowcaseVideo, 'watchUrl' | 'thumbnail'>): ShowcaseVideo {
+  return {
+    ...details,
+    watchUrl: `https://www.youtube.com/watch?v=${details.youtubeId}`,
+    thumbnail: `/showcase/${details.concept}.webp`,
+  };
+}
+
+export const writingVideo = video({
+  concept: 'writing', label: 'Writing', title: 'Meet your AI coauthor', duration: '1:12',
+  youtubeId: 'a-Ooq5RODeE', guideDestination: 'coauthor',
+  description: 'Pause the scene to talk with Coauthor. See how one creative decision shapes the next passage.',
+});
+
+export const showcaseVideos: readonly ShowcaseVideo[] = [
+  writingVideo,
+  video({
+    concept: 'brainstorm', label: 'Brainstorm', title: 'Explore possibilities together', duration: '1:06',
+    youtubeId: 'hWnG1Aa7j6k', guideDestination: 'brainstorm',
+    description: 'Follow a hunch with Coauthor and save a possibility for later.',
+  }),
+  video({
+    concept: 'story-builder', label: 'Story Builder', title: 'Every story starts somewhere', duration: '1:14',
+    youtubeId: 'VJP6QNtsfYs', guideDestination: 'generators',
+    description: 'Turn a single premise into a world and an opening you both helped shape.',
+  }),
+  video({
+    concept: 'story-builder-background', label: 'Story Builder + Background', title: 'Return to a world you love', duration: '1:18',
+    youtubeId: 'LAmrR6IonA0', guideDestination: 'foundation',
+    description: 'Bring an established world into the conversation and decide where its story goes next.',
+  }),
+];

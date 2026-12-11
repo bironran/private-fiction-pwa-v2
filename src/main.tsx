@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { App } from './App';
 import { LocalDatabase, Repository, activityKey, databaseName } from './repository';
 import { Session } from './session';
@@ -7,6 +7,7 @@ import { authorizeDrive, driveAccessToken, driveClientId, driveConfigured, loadD
 import { DriveFiles, type Locator } from './driveFiles';
 import { SyncDiagnostics, syncFailure, type SyncContext } from './syncDiagnostics';
 import { Dialog } from './ui';
+import { Showcase, ShowcaseDialog } from './Showcase';
 import type { Activity } from './domain';
 import type { DriveAuthorization } from './repository';
 import './style.css';
@@ -48,7 +49,10 @@ function VaultGate() {
   const [driveReady, setDriveReady] = useState(false);
   const [cloud, setCloud] = useState<{ files: DriveFiles; authorization: DriveAuthorization; vaults: Locator[]; selected: string; context: SyncContext }>();
   const [active, setActive] = useState<{ session: Session; release: () => void; newVault?: boolean }>();
+  const [showcaseOpen, setShowcaseOpen] = useState(false);
+  const passphrase = useRef<HTMLInputElement>(null);
   const existing = Boolean(vaultId);
+  const discovering = vaultId === null && !restore;
   useEffect(() => {
     void LocalDatabase.open().then(async db => { setVaultId((await db.header())?.vault ?? null); setLocal(db); })
       .catch(() => setError('This browser could not open encrypted local storage.'));
@@ -192,12 +196,12 @@ function VaultGate() {
     </form>
     : <form className="gate-card" onSubmit={unlock}>
       <div className="wordmark" aria-hidden="true">pf.</div>
-      <h1>Private Fiction</h1>
+      {discovering ? <h2>Private Fiction</h2> : <h1>Private Fiction</h1>}
       {buildTimes && <small className="build-time">Built <time dateTime={buildTimes.instant}>
         <span>{buildTimes.local}</span>{' '}<span>({buildTimes.utc})</span>
       </time></small>}
       <p>{vaultId === undefined ? 'Opening local storage…' : existing ? 'Unlock your writing vault.' : 'Create an encrypted vault on this device.'}</p>
-      <label>Vault passphrase<input name="vault-passphrase" type="password" autoComplete={existing ? 'current-password' : 'new-password'} value={password} onChange={event => setPassword(event.target.value)} required /></label>
+      <label>Vault passphrase<input ref={passphrase} name="vault-passphrase" type="password" autoComplete={existing ? 'current-password' : 'new-password'} value={password} onChange={event => setPassword(event.target.value)} required /></label>
       {vaultId === null && <label>Confirm passphrase<input name="vault-confirmation" type="password" autoComplete="new-password" value={confirmation} onChange={event => setConfirmation(event.target.value)} required /></label>}
       <button className="primary" disabled={!local || working}>{working && !deleteTarget ? 'Opening…' : existing ? 'Unlock' : 'Create vault'}</button>
       {vaultId && <button type="button" className="warning" disabled={working} onClick={() => setDeleteTarget(vaultId)}>Delete vault</button>}
@@ -210,7 +214,17 @@ function VaultGate() {
     </form>;
 
   return <div className="gate">
-    <main className="gate-main">{gateForm}</main>
+    <main className={discovering ? 'gate-main gate-main-discovery' : 'gate-main'}>
+      {discovering && <Showcase startLabel="Start using Private Fiction" start={() => passphrase.current?.focus()} />}
+      <div className="gate-entry">
+        {gateForm}
+        {!discovering && !restore && <button type="button" className="guide-link" aria-haspopup="dialog"
+          onClick={event => {
+            event.currentTarget.focus({ preventScroll: true });
+            setShowcaseOpen(true);
+          }}>Discover Private Fiction</button>}
+      </div>
+    </main>
     <footer className="gate-footer">
       <nav aria-label="Private Fiction information">
         <a href="/info/about.html">About</a>
@@ -218,6 +232,11 @@ function VaultGate() {
         <a href="/info/terms.html">Terms of Usage</a>
       </nav>
     </footer>
+    {showcaseOpen && <ShowcaseDialog close={() => setShowcaseOpen(false)}
+      startLabel={existing ? 'Unlock your vault' : 'Start using Private Fiction'} start={() => {
+        setShowcaseOpen(false);
+        requestAnimationFrame(() => passphrase.current?.focus());
+      }} />}
     {deleteTarget && <Dialog title="Delete vault from this browser?" className="vault-delete" close={() => { if (!working) setDeleteTarget(undefined); }}>
       <p>This permanently removes your local vault, including drafts and any writing that hasn’t synced. Any Google Drive copy and exported backups are kept.</p>
       <div className="actions">

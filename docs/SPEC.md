@@ -1,6 +1,6 @@
 # Private Fiction v2 — Accepted product specification
 
-**Baseline:** R03 + final owner amendment (December 7, 2026), with Coauthor participation R02, Prompt Clarity R01, Memory Validation R01, Onboarding Guide R01 and Background Brief R02
+**Baseline:** R03 + final owner amendment (December 7, 2026), with Coauthor participation R02, Prompt Clarity R01, Memory Validation R01, Onboarding Guide R01, Background Brief R02 and the optional public showcase
 
 **Status:** accepted for implementation. This document controls product semantics; `AGENTS.md` and `docs/IMPLEMENTATION.md` control execution scope and authority.
 
@@ -77,6 +77,12 @@ Story editing, regeneration, rollback, direct Memory/Ideas editing, reusable sta
 > Scope boundary: this is a single-author, multi-device writing app—not a real-time multiplayer editor, campaign simulator, generic agent platform or universal document database. Offline reading and editing remain useful without AI or Drive.
 
 Both light and dark themes are mandatory, with equivalent controls, readable prose, cards, deltas and focus states. Provide a compact Light / Dark / System theme choice; no generalized theme editor. Generous story typography and restrained accents remain. [D01, D03, D06, D10, M05]
+
+### Discover Private Fiction
+
+“Write the story. Talk about the story.” and “Two conversations. One creative partner.” describe the separation between the narrative and the author’s creative conversation with Coauthor. Discussion can shape what the author writes or chooses to keep while staying outside the fiction.
+
+The public entry screen offers four short films before vault creation, unlock, provider setup or Google authorization. Writing leads, followed by Brainstorm, Story Builder and Story Builder with Background. The entry screen leads directly to vault creation or restore, and returning writers can unlock from the usual form or open discovery separately. Onboarding offers the optional Writing introduction before the AI setup step. The Guide places one contextual film in each of Meet your Coauthor, Brainstorm, Foundation and memory, and the reusable story generators chapter. The written Guide and setup work offline, with all their existing controls available even when playback fails. Closing a film restores focus and reading position. Watching has no effect on configuration, story state, inference or sync.
 
 <a id="s02"></a>
 ## S02 — Main writing: the everyday loop
@@ -649,6 +655,8 @@ On unlock, a vault with completed Drive setup can reuse an unexpired token encry
 
 Send only the selected story/project’s necessary context to its chosen AI provider. Explain that AI requests disclose that supplied material to the provider; vault encryption is not a promise that the provider cannot read its input. No diagnostics telemetry, remote analytics or automatic uploads of request logs are part of this design.
 
+Showcase cards use small, local title-card images. The app makes no video service requests before an explicit Play or outbound YouTube link. Play discloses the connection and opens the selected public video on the privacy-enhanced YouTube embedding origin. Send an origin-only referrer and the public video identifier, with no story paths or content, vault data or credentials. Remove the iframe when its surface closes or the vault locks. Display an offline message and provide a direct watch link for unavailable players. Video media stays outside the application and its service-worker cache.
+
 Render model and author content as inert text or a tightly controlled presentation subset. Do not execute scripts, HTML actions or arbitrary tool instructions from narrative/Coauthor output. The permitted action vocabulary is application-defined and targets only the current project’s authorized objects.
 
 > Security hard gates: no credential leakage; no silent author-data loss; no stale response rewriting current authority; no cross-vault/namespace writes; no unauthenticated authoritative content. Model literary scores are not security gates.
@@ -728,6 +736,7 @@ Test the behavior a writer experiences, and distinguish mechanical correctness f
 | A21 | Deferred and failed remote refresh | Discover an update during a narrative or pending author save. Resume when safe, merge independent changes, and keep divergent versions and device drafts. Fail one stream’s refresh, publish another stream, and keep the failure visible without rechecking it on that save. Clear it on a successful recheck. |
 | A22 | Local sync storage pressure | Enforce a browser quota and keep the previous author state and pending publications. Download the encrypted device-only backup and copy the failed edit separately. Check whether the receipt can be saved under pressure, then free space and drain the queue without duplicate uploads. Verify that referenced packs and exact receipts survive restart. |
 | A23 | Coauthor participation | Check captured gate, fallback, quiet, visible, idea-only and one-turn routes. Hold, cancel, retry, revise and switch sources. Verify Post span, ungated requests, scoped preferences, no hidden durable data, and unchanged desktop and phone-width geometry. |
+| A24 | Optional showcase | Open discovery before vault or provider setup. Check the four contextual destinations, no video requests before Play, strict origin-only referrer, removal on close or lock, and keyboard focus and scroll restoration. Repeat in both themes and verify offline setup and Guide use. |
 
 ### Quality and performance evidence
 
