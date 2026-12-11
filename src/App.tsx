@@ -231,8 +231,8 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
         <div className="actions"><button type="button" className="outline" disabled={session.readOnly} onClick={() => openPanel({ kind: 'import' })}>Import</button>
           <button className="primary" type="button" ref={newStory} disabled={session.readOnly} onClick={() => openPanel({ kind: 'new' })}>New story</button></div></div>
       {(['story', 'project'] as const).map(kind => {
-        const entries = globals.entries.filter(entry => entry.kind === kind && !entry.deleted).sort((a, b) =>
-          Math.max(b.updated, state.activity.opened[b.id]?.time ?? 0) - Math.max(a.updated, state.activity.opened[a.id]?.time ?? 0));
+        const entries = globals.entries.filter(entry => entry.kind === kind && !entry.deleted)
+          .sort((a, b) => session.storyUpdatedAt(b) - session.storyUpdatedAt(a));
         return <section className="shelf" key={kind}><h2>{kind === 'story' ? 'Stories' : 'Reusable story generators'}</h2>
           {entries.length ? <div className="books">{entries.map((entry, index) => <button type="button" className="book" key={entry.id} onClick={() => void openSource(entry)}>
             <span aria-hidden="true" className={`book-mark tone-${index % 3}`}>{entry.title.slice(0, 1)}</span><span>{entry.title}</span>
@@ -285,11 +285,10 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
         <button type="button" aria-label="Dismiss storage warning" onClick={() => setDismissedPressure(storagePressure)}>×</button>
       </div>}
     {(state.error || session.draftSaveFailed || session.editSaveFailed) && <div className="error-toast recovery-toast" role="alert">
-      <span>{state.error || (session.editSaveFailed ? 'An edit still needs a local save.' : 'The drafts still need a local save.')}</span>
+      <span>{state.error || (session.editSaveFailed ? 'An edit still needs a local save.' : 'Recovery information still needs a local save.')}</span>
       {state.needsAIConnection && <button type="button" onClick={() => openPanel({ kind: 'guide', entry: 'ai' })}>Guide</button>}
-      {session.foundationSaveFailed && <button type="button" onClick={() => void session.saveFoundation()}>Retry foundation save</button>}
       {session.editSaveFailed && <><button type="button" onClick={() => void session.retryEdit()}>Retry edit</button><button type="button" onClick={session.discardEdit.bind(session)}>Discard unsaved edit</button></>}
-      {session.draftSaveFailed && <button type="button" onClick={() => void session.retryDraftSave()}>Retry draft save</button>}
+      {session.draftSaveFailed && <button type="button" onClick={() => void session.retryDraftSave()}>Retry recovery save</button>}
       {session.unsavedInput && <button type="button" onClick={() => openPanel({ kind: 'unsaved-input' })}>Copy unsaved input…</button>}
       {(state.quotaSaveFailed || storagePressure === 'full') && <button type="button" onClick={() => openPanel({ kind: 'settings', driveData: true, savedBackup: true })}>Back up saved writing…</button>}
       {state.errorChain && <button type="button" onClick={() => openPanel({ kind: 'diagnostics', chain: state.errorChain })}>View diagnostics</button>}

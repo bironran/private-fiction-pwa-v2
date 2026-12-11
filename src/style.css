@@ -196,6 +196,7 @@ summary::-webkit-details-marker { display: none; }
   .revision-actions .remove-turn { width: 60px; }
 }
 .keyboard-hint { font-size: .8rem; color: var(--muted); min-width: 0; flex: 1 1 auto; white-space: nowrap; overflow: hidden; }
+.summary-hint { font-size: .8rem; color: var(--muted); min-width: 0; flex: 1 1 auto; line-height: 1.2; text-align: end; }
 .aux { margin-inline-start: auto; flex: 0 0 auto; }
 .aux button { font-size: .85rem; }
 .pov { position: relative; display: flex; min-width: 0; max-width: 55%; justify-content: flex-end; }
@@ -218,6 +219,8 @@ p.epoch { color: var(--muted); }
 .summary-card textarea { margin-block: 9px; }
 .material-reading h3 { margin-block: 12px 8px; }
 .foundation { min-height: 235px; }
+.material-editor-actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin: .55rem 0 1rem; }
+.material-editor-actions a { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); margin-inline-end: auto; }
 .library { min-width: 0; overflow: auto; overflow-x: hidden; overscroll-behavior: contain; padding: clamp(22px, 6vw, 92px); }
 .library-heading { max-width: 1050px; margin: 0 auto 32px; display: flex; align-items: flex-end; gap: 12px; justify-content: space-between; }
 .library-heading h1 { margin-top: 12px; }

@@ -40,19 +40,20 @@ async function removeStory(page: Page) {
   await expect(page.getByRole('heading', { name: 'Library', exact: true })).toBeVisible();
 }
 
-test('Brainstorm typing saves once on this device and Foundation typing publishes once', async ({ page }) => {
+test('opening and typing stay read-only on Drive until Foundation is explicitly saved', async ({ page }) => {
   test.skip(!process.env.VITE_GOOGLE_DRIVE_CLIENT_ID, 'Requires the synthetic OAuth client ID in the production build');
   const fixture = new DriveFixture();
   await routes(page, fixture);
-  type Writes = { draft: number; source: number };
+  type Writes = { draft: number; source: number; globals: number; activity: number };
   await page.addInitScript(() => {
-    const writes: Writes = { draft: 0, source: 0 };
+    const writes: Writes = { draft: 0, source: 0, globals: 0, activity: 0 };
     Object.assign(window, { typingWrites: writes });
     const put = IDBObjectStore.prototype.put;
     IDBObjectStore.prototype.put = function (value, key) {
       const request = put.call(this, value, key);
       if (typeof key === 'string') {
-        const field = key.startsWith('device/') ? 'draft' : /^2\.1\/[^/]+$/.test(key) ? 'source' : undefined;
+        const field = key.startsWith('device/') ? 'draft' : /^2\.1\/[^/]+$/.test(key) ? 'source' :
+          key === '1' ? 'globals' : key === '3' ? 'activity' : undefined;
         if (field) this.transaction.addEventListener('complete', () => writes[field]++, { once: true });
       }
       return request;
@@ -67,36 +68,65 @@ test('Brainstorm typing saves once on this device and Foundation typing publishe
   await page.getByRole('button', { name: 'New story' }).click();
   await page.getByLabel('Title', { exact: true }).fill('The harbor key');
   await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await addPassage(page, 'The water was still.');
+  await page.getByLabel('App menu').click();
+  await page.getByRole('button', { name: 'POV & agency' }).click();
+  await page.getByRole('button', { name: 'Add character' }).click();
+  await page.getByRole('textbox', { name: 'Character name' }).fill('Nila');
+  await page.getByRole('button', { name: 'Save partnership' }).click();
+  await page.getByRole('button', { name: 'Open library' }).click();
+  await page.getByRole('button', { name: 'New story' }).click();
+  await page.getByLabel('Title', { exact: true }).fill('The harbor generator');
+  await page.getByLabel('Start with').selectOption('project');
+  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await page.getByRole('button', { name: 'Open library' }).click();
+  await page.getByRole('button', { name: 'The harbor key', exact: true }).click();
   const connected = await settings(page);
   await connected.getByRole('button', { name: 'Connect Google Drive' }).click();
   await expect(connected.getByRole('status', { name: 'Drive status' })).toHaveText('Synced');
   await connected.getByRole('button', { name: 'Close dialog' }).click();
-  await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm' }).click();
-
   const initial = await writes();
-  const driveEvents = fixture.events.length;
+  const driveMutations = () => fixture.events.filter(event => ['POST', 'PATCH', 'PUT', 'DELETE'].includes(event.method)).length;
+  const initialMutations = driveMutations();
+  const story = page.getByTestId('story-pane');
+  await story.locator('.mode').getByRole('button', { name: 'Instruction' }).click();
+  await story.locator('.mode').getByRole('button', { name: 'Revise' }).click();
+  await story.getByRole('textbox', { name: 'Revision instructions' }).fill('Move the last line.');
+  await story.locator('.mode').getByRole('button', { name: 'Write' }).click();
+  await story.getByRole('combobox', { name: /^Viewpoint:/ }).click();
+  await page.getByRole('option', { name: 'More…' }).click();
+  await page.getByRole('button', { name: 'Nila', exact: true }).click();
+  await expect(story.getByRole('combobox')).toHaveAccessibleName('Viewpoint: Nila');
+  await page.getByLabel('Story draft').fill('A forward draft.');
+  await page.getByLabel('Writing Coauthor draft').fill('A Writing discussion draft.');
+  const workspaces = page.getByRole('navigation', { name: 'Workspaces' });
+  await workspaces.getByRole('button', { name: 'Brainstorm' }).click();
   const draft = page.getByLabel('Brainstorm draft');
   await draft.pressSequentially('Whose key?', { delay: 300 });
   await expect(draft).toHaveValue('Whose key?');
-  expect(await writes()).toEqual(initial);
-  const afterDraft = { ...initial, draft: initial.draft + 1 };
-  await expect.poll(writes).toEqual(afterDraft);
-  expect(fixture.events).toHaveLength(driveEvents);
-
+  await page.getByRole('button', { name: 'Open library' }).click();
+  await page.getByRole('button', { name: 'The harbor generator', exact: true }).click();
+  await draft.fill('A reusable-generator discussion draft.');
+  await page.getByRole('button', { name: 'Memory', exact: true }).click();
+  await page.getByLabel('Foundation', { exact: true }).fill('A generator foundation draft.');
+  await page.getByLabel('Opening', { exact: true }).fill('A generator opening draft.');
+  await page.getByRole('button', { name: 'Open library' }).click();
+  await page.getByRole('button', { name: 'The harbor key', exact: true }).click();
+  await expect(page.getByLabel('Story draft')).toHaveValue('A forward draft.');
+  await expect(page.getByLabel('Writing Coauthor draft')).toHaveValue('A Writing discussion draft.');
+  await workspaces.getByRole('button', { name: 'Brainstorm' }).click();
+  await expect(draft).toHaveValue('Whose key?');
   await page.getByRole('button', { name: 'Memory', exact: true }).click();
   const sourceUploads = () => fixture.events.filter(event => event.method === 'POST' && event.slot?.startsWith('2.1/')).length;
   const initialUploads = sourceUploads();
-  await page.getByLabel('Foundation', { exact: true }).pressSequentially('The harbor', { delay: 300 });
-  expect(await writes()).toEqual(afterDraft);
-  expect(fixture.events).toHaveLength(driveEvents);
-  await expect.poll(writes).toEqual({ ...afterDraft, source: initial.source + 1 });
+  const foundation = page.getByLabel('Foundation', { exact: true });
+  await foundation.pressSequentially('The harbor', { delay: 300 });
+  await page.waitForTimeout(1200);
+  expect(await writes()).toEqual(initial);
+  expect(driveMutations()).toBe(initialMutations);
+  await foundation.press('Control+Enter');
+  await expect.poll(writes).toEqual({ ...initial, source: initial.source + 1 });
   await expect.poll(sourceUploads).toBe(initialUploads + 1);
-
-  await draft.fill('Who had the key before?');
-  await page.getByRole('button', { name: 'Open library' }).click();
-  await page.getByRole('button', { name: 'The harbor key', exact: true }).click();
-  await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm' }).click();
-  await expect(draft).toHaveValue('Who had the key before?');
 });
 
 test('a completed Drive purge disappears from Settings and stays hidden after unlock', async ({ page }) => {
@@ -265,7 +295,6 @@ test('desktop and phone profile restore selectively, keep both versions, and ope
   await page.getByRole('button', { name: 'New story' }).click();
   await page.getByLabel('Title', { exact: true }).fill('A lighthouse');
   await page.getByRole('button', { name: 'Create', exact: true }).click();
-  await addPassage(page, 'The tide reached the steps.');
   await page.getByLabel('App menu').click();
   await page.getByRole('button', { name: 'POV & agency' }).click();
   await page.getByRole('button', { name: 'Add character' }).click();
@@ -275,6 +304,7 @@ test('desktop and phone profile restore selectively, keep both versions, and ope
   await page.getByRole('combobox', { name: /^Viewpoint:/ }).click();
   await page.getByRole('option', { name: 'More…' }).click();
   await page.getByRole('button', { name: 'Nila', exact: true }).click();
+  await addPassage(page, 'The tide reached the steps.');
   await page.getByRole('button', { name: 'Open library' }).click();
   await page.getByRole('button', { name: 'New story' }).click();
   await page.getByLabel('Title', { exact: true }).fill('Island generator');
@@ -284,7 +314,8 @@ test('desktop and phone profile restore selectively, keep both versions, and ope
   await page.getByRole('button', { name: 'Memory', exact: true }).click();
   await page.getByLabel('Foundation', { exact: true }).fill('An island where the lamps never dim.');
   await page.getByLabel('Opening', { exact: true }).fill('The ferry reached the island.');
-  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByRole('button', { name: 'Save foundation' }).click();
+  await page.getByRole('button', { name: 'Save opening' }).click();
   await page.getByRole('button', { name: 'Open library' }).click();
   await page.getByRole('button', { name: 'A lighthouse', exact: true }).click();
   let desktopSettings = await settings(page);

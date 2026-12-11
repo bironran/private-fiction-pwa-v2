@@ -22,6 +22,7 @@ import type { PortableStory } from './transfer';
 import { preserveTurnDiscussion, previewRemoval, removeLatest, restoreLatest, sameRemoval, turnDiscussion } from './turnRevision';
 
 type Retry = NonNullable<Drafts['retry']>;
+type MaterialField = 'foundation' | 'opening';
 type Call = { controller: AbortController; scope: string; name: Task; valid: () => boolean; anchor?: string };
 type State = {
   globals: Globals; activity: Activity; source?: Source; derived: Derived; drafts: Drafts;
@@ -143,6 +144,10 @@ export class Session {
   private readonly queue: SaveQueue<Mutation>;
   private readonly calls = new Map<Task, Call>();
   private readonly readingPositions = new Map<string, number>();
+  private readonly openDrafts = new Map<string, Drafts>();
+  private readonly materialInputs = new Map<string, string>();
+  private readonly pendingViewpoints = new Map<string, string>();
+  private readonly storyChanges = new Map<string, number>();
   readonly diagnostics = new Diagnostics();
   private drive?: DriveSync;
   private driveOnOpen?: Promise<void>;
@@ -156,7 +161,6 @@ export class Session {
   private deferredDrive = new Map<Stream, { reason?: Refresh['deferred']; failure?: string; context: SyncContext }>();
   private refreshTimer?: ReturnType<typeof setTimeout>;
   private timer?: ReturnType<typeof setTimeout>;
-  private summaryTimer?: ReturnType<typeof setTimeout>;
   private optimizing?: Promise<boolean>;
   private loadingDerived?: ReturnType<Repository['derived']>;
   private foundationDebounce = 0;
@@ -171,8 +175,6 @@ export class Session {
   private pendingSaves = new Map<Promise<void>, string>();
   private unsavedDraft?: string;
   private unsavedEdit?: { stream: Stream; retry: () => Promise<unknown>; input?: string };
-  private failedFoundation?: { story: string; text: string };
-  private pendingViewpoint?: { scope: string; name: string };
   private postAuthorityRevision = 0;
   private observation?: Observation;
   private lastNarrativeRequest?: { scope: string; version: string | undefined; replacing: boolean };
@@ -193,17 +195,20 @@ export class Session {
     }
     repo.onPublication = stream => this.scheduleDrive(stream);
     this.queue = new SaveQueue(async (key, operations) => {
-      await repo.update(key, operations);
+      const changed = await repo.update(key, operations);
+      if (changed && key.startsWith('2.1/')) this.storyChanges.set(key.slice(4), Date.now());
       if (key === globalsKey) this.emit({ globals: await repo.globals() });
       if (key === activityKey) this.emit({ activity: await repo.read(activityKey) });
       if (this.state.source) {
         const active = this.state.source.id;
         if (key === sourceKey(active)) {
           const durable = await repo.source(active);
-          const buffered = this.failedFoundation;
-          const effective = buffered?.story === active ? { ...durable, foundation: buffered.text } : durable;
-          if (this.state.source?.foundation !== effective.foundation) this.deferFoundation();
-          this.emit({ source: effective });
+          for (const field of ['foundation', 'opening'] as const) {
+            const input = `${active}/${field}`;
+            if (this.materialInputs.get(input) === durable[field]) this.materialInputs.delete(input);
+          }
+          if (this.state.source?.foundation !== durable.foundation) this.deferFoundation();
+          this.emit({ source: durable });
         }
         if (key === derivedKey(active)) this.emit({ derived: (await repo.derived(active)).value, damaged: false });
       }
@@ -277,18 +282,16 @@ export class Session {
     if (all) saves.push(this.queue.flush());
     else if (!background) this.checkpoint();
     await Promise.all(saves);
-    if (this.failedFoundation) throw new Error('Save the foundation before continuing');
-    if (!background && scope && this.unsavedDraft === scope) throw new Error('Save the drafts before continuing');
+    if (!background && scope && this.unsavedDraft === scope) throw new Error('Save the recovery information before continuing');
     if (this.unsavedEdit) throw new Error('Retry or discard the unsaved edit before continuing');
   }
   async retryDraftSave() {
-    try { await this.patchDraft({}, true); this.dismiss(); } catch (error) { this.error(error); }
+    try { await this.checkpointRecovery({}); this.dismiss(); } catch (error) { this.error(error); }
   }
   get editSaveFailed() { return Boolean(this.unsavedEdit); }
-  get foundationSaveFailed() { return Boolean(this.failedFoundation); }
   get unsavedInput() {
     const { drafts } = this.state;
-    return [this.unsavedEdit?.input, this.failedFoundation && `Foundation\n${this.failedFoundation.text}`,
+    return [this.unsavedEdit?.input,
       ...(this.draftSaveFailed || this.state.quotaSaveFailed || this.syncDiagnostics.storagePressure() === 'full' ? [
         drafts.story && `Story draft\n${drafts.story}`, drafts.writing && `Writing Coauthor draft\n${drafts.writing}`,
         drafts.revision?.text && `Revision draft\n${drafts.revision.text}`,
@@ -331,36 +334,60 @@ export class Session {
   private saveSource(apply: (value: Source) => Source, options: { guard?: () => boolean; immediate?: boolean; scope?: string } = {}) {
     const active = options.scope ?? this.state.source?.id;
     if (!active) return Promise.reject(new Error('Open a story first'));
-    return this.queueChange(sourceKey(active), apply, options.guard, options.immediate ?? true);
+    const selected = this.pendingViewpoints.get(active);
+    let included = false;
+    return this.queueChange<Source>(sourceKey(active), value => {
+      const next = apply(value);
+      included = selected !== undefined && !same(next, value) && (!selected || viewpoints(next).includes(selected));
+      return included ? { ...next, partnership: { ...next.partnership, selectedViewpoint: selected } } : next;
+    }, options.guard, options.immediate ?? true).then(() => {
+      if (included && this.state.source?.id === active && this.state.source.partnership.selectedViewpoint === selected &&
+          this.pendingViewpoints.get(active) === selected) this.pendingViewpoints.delete(active);
+    });
   }
   private saveDerived(scope: string, apply: (value: Derived) => Derived, guard: () => boolean) {
     return this.queueChange(derivedKey(scope), apply, guard, false);
   }
 
-  private patchDraft(patch: Partial<Drafts>, immediate = false) {
+  private patchDraft(patch: Partial<Drafts>) {
+    const scope = this.state.source?.id;
+    if (!scope) return;
+    const snapshot = { ...this.state.drafts, ...patch };
+    this.openDrafts.set(scope, snapshot);
+    this.emit({ drafts: snapshot });
+  }
+
+  private checkpointRecovery(patch: Partial<Drafts>, immediate = true) {
     const scope = this.state.source?.id;
     if (!scope || this.readOnly) return Promise.resolve();
-    const snapshot = { ...this.state.drafts, ...patch };
-    this.emit({ drafts: snapshot });
-    return this.queueChange<Drafts>(draftKey(scope), () => snapshot, undefined, immediate).then(() => {
-      if (this.state.drafts === snapshot && this.unsavedDraft === scope) {
+    this.patchDraft(patch);
+    const { retry, partial, revisionRetry, revisionPartial, alternate, removed } = this.state.drafts;
+    return this.queueChange<Drafts>(draftKey(scope), saved => ({
+      ...saved, retry, partial, revisionRetry, revisionPartial, alternate, removed,
+      ...(patch.story === '' && { story: '' }),
+      ...(patch.writing === '' && { writing: '' }),
+      ...(patch.brainstorm === '' && { brainstorm: '' }),
+      ...('revision' in patch && !patch.revision && { revision: undefined }),
+      ...('summary' in patch && !patch.summary && { summary: undefined }),
+    }), undefined, immediate).then(() => {
+      if (this.unsavedDraft === scope) {
         this.unsavedDraft = undefined;
         this.emit();
       }
     }, error => {
-      if (this.state.drafts === snapshot) this.unsavedDraft = scope;
+      this.unsavedDraft = scope;
       throw error;
     });
   }
 
   draft(field: 'story' | Workspace, value: string) {
     this.draftVersions[field]++;
-    void this.patchDraft({ [field]: limitDraft(value) }).catch(error => this.error(error));
+    this.patchDraft({ [field]: limitDraft(value) });
   }
 
   mode(mode: Drafts['mode'] | 'revise') {
     if (mode === 'revise' && !this.state.source?.turns.length) return;
-    return this.patchDraft(mode === 'revise' ? { revising: true } : { mode, revising: undefined }).catch(error => this.error(error));
+    this.patchDraft(mode === 'revise' ? { revising: true } : { mode, revising: undefined });
   }
 
   draftRevision(text: string) {
@@ -368,7 +395,7 @@ export class Session {
     if (!turn) return;
     const existing = this.state.drafts.revision;
     const target = existing?.text.trim() ? existing : { turnId: turn.id, version: turn.version };
-    void this.patchDraft({ revision: { ...target, text: limitDraft(text), stamp: id() } }).catch(error => this.error(error));
+    this.patchDraft({ revision: { ...target, text: limitDraft(text), stamp: id() } });
   }
 
   reviewRevision(scope: string, turn: Turn, stamp: string, reuse: boolean) {
@@ -377,7 +404,7 @@ export class Session {
       this.error(new Error('The turn or revision draft changed. Review the current draft again.'));
       return;
     }
-    void this.patchDraft({ revision: reuse ? { ...drafts.revision, turnId: turn.id, version: turn.version, stamp: id() } : undefined,
+    void this.checkpointRecovery({ revision: reuse ? { ...drafts.revision, turnId: turn.id, version: turn.version, stamp: id() } : undefined,
       revisionRetry: undefined, revisionPartial: undefined }).catch(error => this.error(error));
   }
   readingPosition(pane: string) {
@@ -387,8 +414,7 @@ export class Session {
     this.readingPositions.set(`${this.state.source?.id}/${pane}`, top);
   }
   private selectedViewpoint(source: Source) {
-    const name = this.pendingViewpoint?.scope === source.id ? this.pendingViewpoint.name :
-      source.partnership.selectedViewpoint ?? (this.state.drafts.pov || undefined);
+    const name = this.pendingViewpoints.get(source.id) ?? source.partnership.selectedViewpoint ?? (this.state.drafts.pov || undefined);
     return name === '' || (name && viewpoints(source).includes(name)) ? name : undefined;
   }
 
@@ -397,20 +423,14 @@ export class Session {
     return source ? this.selectedViewpoint(source) ?? '' : '';
   }
 
-  async pov(name: string) {
+  pov(name: string) {
     const source = this.state.source;
     if (!source || this.readOnly || this.navigating || (name && !viewpoints(source).includes(name))) return;
     const recent = (name ? [name, ...this.state.drafts.recent.filter(value => value !== name)] : this.state.drafts.recent).slice(0, 12);
-    const selection = this.pendingViewpoint = { scope: source.id, name };
-    try {
-      const saving = this.changeSource(value => value.partnership.selectedViewpoint === name ? value :
-        { ...value, partnership: { ...value.partnership, selectedViewpoint: name } }, false);
-      await Promise.all([saving, this.patchDraft({ recent }).catch(error => this.error(error))]);
-    } finally {
-      if (this.pendingViewpoint === selection) { this.pendingViewpoint = undefined; this.emit(); }
-    }
+    this.pendingViewpoints.set(source.id, name);
+    this.patchDraft({ recent });
   }
-  editSummary(summary: NonNullable<Drafts['summary']>) { return this.patchDraft({ summary }).catch(error => this.error(error)); }
+  editSummary(summary: NonNullable<Drafts['summary']>) { this.patchDraft({ summary }); }
 
   get driveConnected() { return Boolean(this.drive); }
   get driveConnecting() { return Boolean(this.driveAttempt) || this.drivePreparing; }
@@ -583,7 +603,7 @@ export class Session {
     const scope = this.state.source?.id;
     const activeSource = Boolean(scope && stream === sourceKey(scope));
     const activeDerived = Boolean(scope && stream === derivedKey(scope));
-    if (this.closing || this.closed || this.unsavedEdit?.stream === stream || (activeSource && this.failedFoundation) ||
+    if (this.closing || this.closed || this.unsavedEdit?.stream === stream ||
         ((stream === globalsKey || activeSource || activeDerived) && this.navigating) ||
         (activeSource && this.optimizing) || [...this.pendingSaves.values()].includes(stream)) return false;
     return !(stream === globalsKey || activeSource) ||
@@ -711,9 +731,6 @@ export class Session {
       this.schedule();
     }
     if (patch.source && this.state.source?.id !== patch.source.id) delete patch.source;
-    if (patch.source && this.failedFoundation?.story === patch.source.id) {
-      patch.source = { ...patch.source, foundation: this.failedFoundation.text };
-    }
     if (patch.derived && this.state.source?.id !== scope) { delete patch.derived; delete patch.damaged; }
     if (this.drive === drive && !this.closing) {
       if (patch.source) this.clearObservation('expired');
@@ -832,7 +849,7 @@ export class Session {
       }
       const source = await this.repo.source(entry.id);
       if (this.closing) return;
-      const drafts = await this.repo.drafts(entry.id).catch(() => emptyDrafts());
+      const drafts = this.openDrafts.get(entry.id) ?? await this.repo.drafts(entry.id).catch(() => emptyDrafts());
       const retry = drafts.retry;
       const retained = retry && source.turns.some(turn => turn.operation === retry.operation);
       const discussionSaved = retry?.discussion && byId(source.writing, retry.discussion);
@@ -861,7 +878,7 @@ export class Session {
       const loading = this.loadingDerived = this.repo.derived(scope);
       this.emit({ source, drafts: recovered, derived: emptyDerived(), damaged: false, stream: undefined, error: '', needsAIConnection: false, quotaSaveFailed: false,
         ...(this.state.syncNotice?.stream === this.syncDiagnostics.streamAlias(stream) && { syncNotice: undefined }) });
-      if (!same(recovered, drafts)) void this.patchDraft(recovered).catch(error => this.error(error));
+      this.openDrafts.set(scope, recovered);
       void loading.then(({ value, damaged }) => {
         if (this.loadingDerived !== loading || this.closing) return;
         this.loadingDerived = undefined;
@@ -877,14 +894,6 @@ export class Session {
         const streams = new Set<Stream>([...(hadSource ? [sourceKey(scope)] : []), derivedKey(scope)]);
         void this.runDrive(undefined, this.syncDiagnostics.begin('open', sourceKey(scope)), streams);
       }, 0);
-      if (!this.readOnly) {
-        const stamp = id();
-        void this.queueChange<Activity>(activityKey, previous => ({
-          ...previous,
-          opened: Object.fromEntries(Object.entries({ ...previous.opened, [scope]: { time: Date.now(), stamp } })
-            .sort(([, a], [, b]) => b.time - a.time).slice(0, 36)),
-        })).catch(error => this.error(error));
-      }
     } catch (error) { this.error(error); } finally { this.navigating = false; this.resumeDriveRefresh(); }
   }
 
@@ -1026,9 +1035,13 @@ export class Session {
     } finally { this.syncDiagnostics.activeRun(context, false); }
   }
 
+  storyUpdatedAt(entry: Entry, activity = this.state.activity) {
+    return Math.max(entry.updated, activity.opened[entry.id]?.time ?? 0, this.storyChanges.get(entry.id) ?? 0);
+  }
+
   private foldActivity(globals: Globals, activity: Activity): Globals {
     return { ...globals, entries: globals.entries.map(entry => ({
-      ...entry, updated: Math.max(entry.updated, activity.opened[entry.id]?.time ?? 0),
+      ...entry, updated: this.storyUpdatedAt(entry, activity),
     })) };
   }
 
@@ -1099,8 +1112,11 @@ export class Session {
   async rename(title: string) {
     const source = this.state.source;
     if (!source || !title.trim()) return;
-    await this.changeGlobals(globals => ({ ...globals, entries: globals.entries.map(entry =>
-      entry.id === source.id ? { ...entry, title: uniqueTitle(title, globals.entries.filter(other => other.id !== entry.id)) } : entry) }), `Title\n${title}`);
+    await this.changeGlobals(globals => ({ ...globals, entries: globals.entries.map(entry => {
+      if (entry.id !== source.id) return entry;
+      const name = uniqueTitle(title, globals.entries.filter(other => other.id !== entry.id));
+      return entry.title === name ? entry : { ...entry, title: name, updated: Date.now() };
+    }) }), `Title\n${title}`);
   }
 
   private deferFoundation() {
@@ -1110,29 +1126,35 @@ export class Session {
     this.cancel('memory');
   }
 
-  foundation(text: string) {
+  materialInput(field: MaterialField) {
     const source = this.state.source;
-    if (!source || this.readOnly) return;
-    const scope = source.id;
-    const revision = limitDraft(text);
-    this.failedFoundation = { story: scope, text: revision };
-    this.deferFoundation();
-    if (source.foundation !== revision && this.busy('background-analysis')) this.cancelBackground('The foundation changed during analysis. Start a new reading when you are ready.');
-    this.emit({ source: { ...source, foundation: revision } });
-    this.cancel('narrative');
-    this.cancel('post');
-    this.cancel('summary');
-    void this.saveSource(value => ({ ...value, foundation: revision }), { immediate: false }).then(() => {
-      if (this.failedFoundation?.story === scope && this.failedFoundation.text === revision) this.failedFoundation = undefined;
-      this.schedule();
-      this.resumeDriveRefresh();
-    }).catch(error => this.error(error));
+    return source ? this.materialInputs.get(`${source.id}/${field}`) ?? source[field] : '';
   }
 
-  async saveFoundation() {
-    const pending = this.failedFoundation;
-    if (pending) this.foundation(pending.text);
-    try { await this.settled(); if (pending) this.dismiss(); } catch (error) { this.error(error); }
+  editMaterial(field: MaterialField, text: string) {
+    const source = this.state.source;
+    if (!source || this.readOnly) return;
+    const key = `${source.id}/${field}`;
+    const input = limitDraft(text);
+    const saving = [...this.pendingSaves.values()].includes(sourceKey(source.id));
+    if (input === source[field] && !saving) this.materialInputs.delete(key);
+    else this.materialInputs.set(key, input);
+    this.emit();
+  }
+
+  async saveMaterial(field: MaterialField) {
+    const source = this.state.source;
+    if (!source || this.readOnly || this.navigating) return false;
+    const key = `${source.id}/${field}`;
+    const text = this.materialInputs.get(key);
+    if (text === undefined || source[field] === text) return true;
+    if (field === 'foundation') {
+      if (this.busy('background-analysis')) this.cancelBackground('The foundation changed during analysis. Start a new reading when you are ready.');
+      this.cancel('narrative');
+      this.cancel('post');
+      this.cancel('summary');
+    }
+    return this.changeSource(value => ({ ...value, [field]: text }), true, `${field === 'foundation' ? 'Foundation' : 'Opening'}\n${text}`);
   }
 
   async changeSource(apply: (value: Source) => Source, immediate = true, input?: string): Promise<boolean> {
@@ -1447,7 +1469,6 @@ export class Session {
   }
   private cancelAll() {
     clearTimeout(this.timer);
-    clearTimeout(this.summaryTimer);
     this.clearObservation('expired');
     for (const task of this.calls.keys()) this.cancel(task);
   }
@@ -1571,7 +1592,7 @@ export class Session {
 
   private checkpointPartial() {
     const stream = this.state.stream;
-    if (stream?.text) void this.patchDraft({ [stream.replace ? 'revisionPartial' : 'partial']: limitDraft(stream.text) }).catch(error => this.error(error));
+    if (stream?.text) void this.checkpointRecovery({ [stream.replace ? 'revisionPartial' : 'partial']: limitDraft(stream.text) }, false).catch(error => this.error(error));
   }
 
   async sendNarrative(retry = false) {
@@ -1638,21 +1659,21 @@ export class Session {
       if (!call.valid()) return;
       const old = this.state.source!.turns.find(turn => turn.operation === input.operation);
       if (old) {
-        await this.patchDraft(revision ? finishRevision(this.state.drafts, revision, old.version) : { retry: undefined, partial: '' }, true);
+        await this.checkpointRecovery(revision ? finishRevision(this.state.drafts, revision, old.version) : { retry: undefined, partial: '' });
         return;
       }
       if (revision) {
-        await this.patchDraft({ revisionRetry: revision, revisionPartial: undefined }, true);
+        await this.checkpointRecovery({ revisionRetry: revision, revisionPartial: undefined });
       } else if (combined) {
         const previous = this.state.source!.writing.find(message => message.kind === 'author' && message.operation === input.operation);
         const saved: Message = previous ?? { id: input.discussion ?? id(), kind: 'author', text: combined, at: Date.now(), operation: input.operation };
         input = { ...input, discussion: saved.id, combined };
-        await this.patchDraft({ retry: input, partial: '' }, true);
+        await this.checkpointRecovery({ retry: input, partial: '' });
         if (!previous) await this.saveSource(value => byId(value.writing, saved.id) ? value : this.applyAuthorMessage(value, saved, 'writing'), { guard: call.valid, scope });
         ready = true;
-        if (this.draftVersions.writing === discussionGeneration && this.state.drafts.writing.trim() === combined) await this.patchDraft({ writing: '' }, true);
+        if (this.draftVersions.writing === discussionGeneration && this.state.drafts.writing.trim() === combined) await this.checkpointRecovery({ writing: '' });
       } else {
-        await this.patchDraft({ retry: input, partial: '' }, true);
+        await this.checkpointRecovery({ retry: input, partial: '' });
         ready = true;
       }
       if (!call.valid()) return;
@@ -1717,8 +1738,8 @@ export class Session {
       this.emit({ stream: undefined });
       const clearStory = this.draftVersions.story === generation &&
         (!useRetry || this.state.drafts.story.trim() === writtenInput.input);
-      await this.patchDraft(revision ? finishRevision(this.state.drafts, revision, version) :
-        { retry: undefined, partial: '', ...(clearStory ? { story: '' } : {}) }, true).catch(error => this.error(error));
+      await this.checkpointRecovery(revision ? finishRevision(this.state.drafts, revision, version) :
+        { retry: undefined, partial: '', ...(clearStory ? { story: '' } : {}) }).catch(error => this.error(error));
       if (!this.navigating && !this.closing && this.state.source?.id === scope && latest(this.state.source.turns)?.version === version) {
         void this.post(turn);
         this.schedule();
@@ -1727,7 +1748,7 @@ export class Session {
       if (trace) trace.outcome = call.valid() ? 'rejected or local save failed' : 'superseded';
       if (call.valid()) {
         this.checkpointPartial();
-        if (!ready && combined) void this.patchDraft({ retry: undefined }).catch(() => {});
+        if (!ready && combined) void this.checkpointRecovery({ retry: undefined }, false).catch(() => {});
         this.error(error, requested ? input.operation : undefined);
       }
       if (this.calls.get('narrative') === call) this.emit({ stream: undefined });
@@ -1829,10 +1850,9 @@ export class Session {
     const source = this.state.source;
     const text = retryMessage?.text ?? linkedText ?? this.state.drafts[workspace].trim();
     if (!source || this.readOnly || this.navigating) return;
-    if (!text && workspace === 'brainstorm') return this.summarize();
     const task = workspace === 'writing' ? 'discuss' : 'brainstorm';
     if (!text || this.busy(task)) return;
-    if (workspace === 'brainstorm') { clearTimeout(this.summaryTimer); this.cancel('summary'); }
+    if (workspace === 'brainstorm') this.cancel('summary');
     const scope = source.id;
     const generation = this.draftVersions[workspace];
     const author: Message = retryMessage ?? { id: id(), kind: 'author', text, at: Date.now(), idea: linkedIdea, operation: id() };
@@ -1845,7 +1865,7 @@ export class Session {
       await this.settled();
       if (!retryMessage) {
         await this.saveSource(value => this.applyAuthorMessage(value, author, workspace), { guard: call.valid });
-        if (!linkedText && this.draftVersions[workspace] === generation) await this.patchDraft({ [workspace]: '' }, true);
+        if (!linkedText && this.draftVersions[workspace] === generation) await this.checkpointRecovery({ [workspace]: '' });
       }
       if (!call.valid()) return;
       const current = this.state.source!;
@@ -1868,7 +1888,6 @@ export class Session {
       }, { guard: call.valid });
       trace.outcome = 'admitted';
       trace.after = 'discussion saved';
-      if (workspace === 'brainstorm') this.scheduleSummary();
     } catch (error) {
       if (trace) this.recordReplyFailure(trace, call.valid(), validated, error);
       if (call.valid()) this.error(error, author.operation ?? author.id);
@@ -1888,19 +1907,12 @@ export class Session {
     }
   }
 
-  private scheduleSummary() {
-    clearTimeout(this.summaryTimer);
-    this.summaryTimer = setTimeout(() => void this.summarize(false), 850);
-  }
-
-  async summarize(explicit = true) {
+  async summarize() {
     const source = this.state.source;
     if (!source || this.readOnly || this.navigating) return;
-    clearTimeout(this.summaryTimer);
-    if (!explicit && !this.hasProvider()) return;
-    if (this.busy('brainstorm')) return;
-    try { await this.saveBarrier({ background: !explicit }); } catch (error) { this.error(error); return; }
-    if (this.state.source?.id !== source.id || this.failedFoundation || this.busy('brainstorm')) return;
+    if (this.busy('brainstorm') || this.busy('summary')) return;
+    try { await this.settled(); } catch (error) { this.error(error); return; }
+    if (this.state.source?.id !== source.id || this.busy('brainstorm') || this.busy('summary')) return;
     const current = this.state.source;
     const revision = currentSummaryRevision(current, this.state.derived);
     const call = this.start('summary', current.id, () => this.state.source !== undefined && currentSummaryRevision(this.state.source, this.state.derived) === revision);
@@ -1940,7 +1952,7 @@ export class Session {
         const accepted: Message = { id: summary.id, kind: 'summary', at: Date.now(), anchor: summary.anchor, revision: JSON.stringify([value.turns.slice(-8).map(turn => turn.version), summaryDiscussion(value).map(item => item.id)]), text };
         return { ...value, writing: [...value.writing, accepted], brainstorm: [...value.brainstorm, accepted] };
       });
-      await this.patchDraft({ summary: undefined });
+      await this.checkpointRecovery({ summary: undefined });
     } catch (error) { this.error(error); }
   }
 
@@ -1959,7 +1971,7 @@ export class Session {
     if (this.closed || this.navigating || this.readOnly || !this.hasProvider()) return;
     if (Date.now() < this.foundationDebounce) { this.schedule(); return; }
     const source = this.state.source;
-    if (!source || this.loadingDerived || this.failedFoundation || this.busy('memory') || this.busy('foundation')) return;
+    if (!source || this.loadingDerived || this.busy('memory') || this.busy('foundation')) return;
     if (this.startingRebuild === source.id || this.pausedRebuild === source.id) return;
     if (this.busy('narrative') || this.busy('post') || this.busy('discuss') || this.busy('brainstorm') || this.busy('summary')) {
       this.schedule();
@@ -2018,7 +2030,7 @@ export class Session {
     const needsFoundation = Boolean(source.foundation.trim()) && !foundationFields(source, derived);
     if (!exchanges.length && !needsFoundation) {
       if (rebuilding) {
-        const finished = () => currentRebuild() && this.state.source === source && this.state.derived === derived && !this.failedFoundation;
+        const finished = () => currentRebuild() && this.state.source === source && this.state.derived === derived;
         try { await this.clearRebuild(source.id, finished); }
         catch (error) {
           if (finished()) this.pauseRebuild(source.id, error);
@@ -2222,7 +2234,7 @@ export class Session {
     try {
       await this.settled();
       const removed = source.turns.slice(index + 1);
-      await this.patchDraft({ alternate: removed, removed: undefined }, true);
+      await this.checkpointRecovery({ alternate: removed, removed: undefined });
       await this.saveSource(value => {
         if (!same(value.turns, source.turns)) throw new Error('The timeline changed before rollback');
         const turns = value.turns.slice(0, index + 1);
@@ -2265,17 +2277,17 @@ export class Session {
       recovery = current.removal;
       // The checkpoint precedes the source transaction. While the turn is
       // still live, the reading pane suppresses this recovery record.
-      await this.patchDraft({ removed: recovery, alternate: undefined }, true);
+      await this.checkpointRecovery({ removed: recovery, alternate: undefined });
       await this.saveSource(value => removeLatest(value, current.removal), { scope: storyId, guard });
       const drafts = {
         ...(!recovery.prefix.length && { revising: undefined }),
         ...forgetRemovedCaptures(this.state.drafts, recovery),
       };
-      if (Object.keys(drafts).length) await this.patchDraft(drafts, true).catch(error => this.error(error));
+      if (Object.keys(drafts).length) await this.checkpointRecovery(drafts).catch(error => this.error(error));
       return true;
     } catch (error) {
       if (recovery && guard() && this.state.drafts.removed === recovery) {
-        await this.patchDraft({ removed, alternate }, true).catch(() => {});
+        await this.checkpointRecovery({ removed, alternate }).catch(() => {});
       }
       this.error(error);
       return false;
@@ -2296,7 +2308,7 @@ export class Session {
     try {
       await this.settled();
       await this.saveSource(value => restoreLatest(value, removal), { scope, guard });
-      if (guard()) await this.patchDraft({ removed: undefined }, true);
+      if (guard()) await this.checkpointRecovery({ removed: undefined });
     } catch (error) { this.error(error); }
     finally {
       this.navigating = false;
@@ -2313,7 +2325,7 @@ export class Session {
         if (source.turns.some(turn => turns.some(old => old.id === turn.id))) throw new Error('The saved alternate overlaps the current story. Copy the recovery text instead.');
         return { ...source, turns: [...source.turns, ...turns] };
       });
-      await this.patchDraft({ alternate: undefined }, true);
+      await this.checkpointRecovery({ alternate: undefined });
       this.schedule();
     } catch (error) { this.error(error); }
   }
@@ -2353,8 +2365,11 @@ export class Session {
       await this.queue.flush();
       this.diagnostics.clear();
       this.readingPositions.clear();
+      this.openDrafts.clear();
+      this.materialInputs.clear();
+      this.pendingViewpoints.clear();
+      this.storyChanges.clear();
       this.repo.clear();
-      this.failedFoundation = undefined;
       this.unsavedEdit = undefined;
       this.deferredDrive.clear();
       this.pendingSaves.clear();

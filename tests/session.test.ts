@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import { expect, test, vi } from 'vitest';
 import type { Envelope } from '../src/crypto';
-import { automaticNotes, compatibleBatches, coveredMemory, currentSummaryRevision, eligibleVersions, emptyDrafts, id, ideaInScope, memoryParts, type Activity, type Message, type Proposal, type Source, type Task, type Turn } from '../src/domain';
+import { automaticNotes, compatibleBatches, coveredMemory, currentSummaryRevision, eligibleVersions, id, ideaInScope, memoryParts, type Activity, type Message, type Proposal, type Source, type Task, type Turn } from '../src/domain';
 import { activityKey, derivedKey, draftKey, LocalDatabase, Repository, sourceKey } from '../src/repository';
 import { Session } from '../src/session';
 import { createCompletion, type Completion, type wire } from '../src/provider';
@@ -292,7 +292,7 @@ test('remove and encrypted recovery use exact Writing links and preserve indepen
   expect((await reader.drafts(scope)).removed).toBeUndefined();
   expect(complete).not.toHaveBeenCalled();
   expect(eligibleVersions(await reader.source(scope))).toEqual([first.version]);
-  expect(reopened.snapshot.drafts.revision?.text).toBe('Local instructions for the removed turn.');
+  expect(reopened.snapshot.drafts.revision).toBeUndefined();
 
   await reopened.removeLatestTurn(reopened.removalPreview()!);
   await reopened.undo(full.receipts.find(receipt => receipt.id === scoped.id)!);
@@ -535,9 +535,10 @@ test('an idea-only Post can be edited in Later and discussed using its exact sav
     ] });
   });
   await session.changeSource(source => ({ ...source, partnership: { ...source.partnership, characters: [{ name: 'Lena', owner: 'author' }] } }));
-  await repo.update(draftKey(scope), [{ apply: () => ({ ...emptyDrafts(), pov: 'Lena' }) }]);
-  await session.open(session.snapshot.globals.entries[0]);
+  session.pov('Lena');
+  expect((await repo.source(scope)).partnership.selectedViewpoint).toBeUndefined();
   await session.sendNarrative();
+  expect((await repo.source(scope)).partnership.selectedViewpoint).toBe('Lena');
   await vi.waitFor(() => expect(session.snapshot.source?.writing.at(-1)).toMatchObject({ text: '', proposals: [{ text }] }));
   const presented = session.snapshot.source!.writing.at(-1)!.proposals![0];
   proposalId = presented.id;
@@ -660,12 +661,12 @@ test('foundation cancellation and missing memory allow the newest raw foundation
     return 'The lift arrived empty.';
   };
   const { local, session } = await story(complete, true);
-  session.foundation('First foundation');
-  await session.saveFoundation();
+  session.editMaterial('foundation', 'First foundation');
+  await session.saveMaterial('foundation');
   await vi.waitFor(() => expect(pending).toHaveLength(1), { timeout: 3500 });
-  session.foundation('An intermediate revision');
-  session.foundation('A lift in the coal tower.');
-  await session.saveFoundation();
+  session.editMaterial('foundation', 'An intermediate revision');
+  session.editMaterial('foundation', 'A lift in the coal tower.');
+  await session.saveMaterial('foundation');
   await new Promise(resolve => setTimeout(resolve, 1250));
   expect(pending).toHaveLength(1);
   await vi.waitFor(() => expect(pending).toHaveLength(2), { timeout: 3500 });
@@ -782,27 +783,30 @@ test('buffers every queued device write until the stream ends', async () => {
   expect(session.snapshot.stream?.text).toBe('A partial line.');
   expect(commits).not.toHaveBeenCalled();
   expect(session.snapshot.saving).toBe(false);
-  expect((await repo.drafts(scope)).story).toBe('Open the hatch.');
+  expect((await repo.drafts(scope)).story).toBe('');
+  expect((await repo.drafts(scope)).retry?.input).toBe('Open the hatch.');
   expect((await repo.drafts(scope)).partial).toBe('');
   finish('The hatch opened.');
   await Promise.all([writing, edit, flush]);
-  expect((await repo.drafts(scope)).story).toBe('Next draft during the stream.');
+  expect((await repo.drafts(scope)).story).toBe('');
+  expect(session.snapshot.drafts.story).toBe('Next draft during the stream.');
   expect((await repo.source(scope)).turns[0].prose).toBe('The hatch opened.');
   expect((await repo.source(scope)).facts[0].text).toBe('The hatch is brass.');
   await session.lock();
   local.db.close();
 });
 
-test('automatic Brainstorm summary can run with the next draft still buffered', async () => {
+test('requested Brainstorm summary leaves the next draft in session memory', async () => {
   const { local, repo, scope, session } = await story(async ({ task }) => {
     expect(task).toBe('summary');
     expect((await repo.drafts(scope)).brainstorm).toBe('');
     return '{"text":"The key remains a possibility."}';
   }, true);
   session.draft('brainstorm', 'Could the key have another use?');
-  await session.summarize(false);
+  await session.summarize();
   expect(session.snapshot.derived.summary?.text).toBe('The key remains a possibility.');
-  expect((await repo.drafts(scope)).brainstorm).toBe('Could the key have another use?');
+  expect((await repo.drafts(scope)).brainstorm).toBe('');
+  expect(session.snapshot.drafts.brainstorm).toBe('Could the key have another use?');
   await session.lock();
   local.db.close();
 });
@@ -977,8 +981,8 @@ test('Foundation and Summary report the failing fields then save only the correc
   const summary = vi.fn(async () => summary.mock.calls.length === 1 ? '{"text":false}' : '{"text":"Consider the ferry at dawn."}');
   const complete = vi.fn<Completion>(async ({ task }) => task === 'foundation' ? foundation() : summary());
   const { local, session } = await story(complete, true);
-  session.foundation('Mara and Orla share a boat.');
-  await session.saveFoundation();
+  session.editMaterial('foundation', 'Mara and Orla share a boat.');
+  await session.saveMaterial('foundation');
   await vi.waitFor(() => expect(session.diagnostics.list()[0]?.outcome).toBe('admitted'), { timeout: 4600 });
   expect(session.snapshot.derived.fields?.characters).toEqual(['Mara', 'Orla']);
   expect(complete.mock.calls.map(([call]) => call.task)).toEqual(['foundation', 'foundation']);
@@ -1397,8 +1401,8 @@ test('Foundation and accepted Brief edits fence pending analysis and proposal ta
 
     await session.analyzeBackground();
     const earlierCandidate = session.snapshot.backgroundCandidate!;
-    session.foundation('In this story, the ferryman has waived the toll.');
-    await session.saveFoundation();
+    session.editMaterial('foundation', 'In this story, the ferryman has waived the toll.');
+    await session.saveMaterial('foundation');
     expect(session.backgroundCandidateCurrent).toBe(false);
     expect(await session.acceptBackground(earlierCandidate)).toBe(false);
     session.rejectBackground(earlierCandidate.id);

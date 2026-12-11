@@ -11,7 +11,7 @@ import { VoiceExampleLink } from './VoiceExamples';
 import { importanceLabels, importanceRank, type Importance } from './participation';
 import { sourceKey } from './repository';
 import type { Transfer } from './transfer';
-import { Dialog, download } from './ui';
+import { Dialog, download, shortcuts } from './ui';
 import { SyncDiagnosticsPanel } from './SyncDiagnosticsPanel';
 
 type Props = { panel: Panel; open: (panel: Panel) => void; close: () => void; session: Session; title?: string;
@@ -530,16 +530,19 @@ export function Panels(props: Props) {
   }
   if (panel.kind === 'foundation') return <Dialog title="Edit foundation" close={close}><form onSubmit={event => {
     event.preventDefault();
-    session.foundation(field(new FormData(event.currentTarget), 'foundation'));
-    void session.flush().then(close, () => {});
-  }}><label>Foundation<textarea name="foundation" autoFocus className="foundation" maxLength={32_000} defaultValue={source.foundation} readOnly={session.readOnly} /></label>
+    session.editMaterial('foundation', field(new FormData(event.currentTarget), 'foundation'));
+    void session.saveMaterial('foundation').then(saved => { if (saved) close(); });
+  }}><label>Foundation<textarea name="foundation" autoFocus className="foundation" maxLength={32_000}
+    defaultValue={session.materialInput('foundation')} onKeyDown={shortcuts} readOnly={session.readOnly} /></label>
     {button('Save foundation', session.readOnly)}</form></Dialog>;
   if (panel.kind === 'project-text' && source.kind === 'project') return <Dialog title="Use existing text" close={close}><form onSubmit={event => {
     event.preventDefault();
     const opening = field(new FormData(event.currentTarget), 'opening');
-    void session.changeSource(value => ({ ...value, opening }), true, `Opening\n${opening}`).then(close);
+    session.editMaterial('opening', opening);
+    void session.saveMaterial('opening').then(saved => { if (saved) close(); });
   }}><p>Paste prose to use as the project opening and as context for Coauthor’s suggestions.</p>
-    <label>Existing text<textarea name="opening" autoFocus className="foundation" maxLength={32_000} defaultValue={source.opening} readOnly={session.readOnly} /></label>
+    <label>Existing text<textarea name="opening" autoFocus className="foundation" maxLength={32_000}
+      defaultValue={session.materialInput('opening')} onKeyDown={shortcuts} readOnly={session.readOnly} /></label>
     {button('Save project text', session.readOnly)}</form></Dialog>;
   if (panel.kind === 'partnership') return <PartnershipPanel {...props} source={source} />;
   if (panel.kind === 'viewpoints') return <Dialog title="Viewpoints" close={close}>

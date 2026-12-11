@@ -319,7 +319,7 @@ test('mixed Background and Brief survive generator setup and reach first writing
   const departure = 'In this story the council waived the sound toll. The old obligation still matters to Iria.';
   const latestFoundation = charter.replace('Keep Iria direct in private.', 'Keep Iria terse in private.') + '\n\n' + departure;
   await page.getByLabel('Foundation', { exact: true }).fill(latestFoundation);
-  await memory(page).getByRole('button', { name: 'Save', exact: true }).click();
+  await memory(page).getByRole('button', { name: 'Save foundation' }).click();
   await material(page, 'Brief').click();
   await expect(memory(page).getByText('Accepted brief · v3')).toBeVisible();
   await expect(memory(page).locator('.background-notice.warning')).toHaveCount(0);
@@ -330,6 +330,7 @@ test('mixed Background and Brief survive generator setup and reach first writing
   expect(downstream.input.openingDraft).toBe(opening);
   expect(downstream.input.backgroundBrief).toEqual(setupRequest.input.backgroundBrief);
   expect(fullText(downstream.input.background!)).toEqual(exact);
+  await button(page, 'Summarize').click();
   await expect.poll(() => mock.captured.find(item => item.stage === 'summary' &&
     item.input.discussion.some((message: { text: string }) => message.text.includes('waiver agreed')))?.input.historicalBackgroundGuide?.interpretation)
     .toContain(themeText);
@@ -480,9 +481,18 @@ test('Background stays inside the phone workspace and append or cancellation pre
   expect(mock.captured.filter(item => item.stage === 'plan')).toHaveLength(1);
   await page.getByRole('navigation', { name: 'Panes' }).getByRole('button', { name: 'Memory', exact: true }).click();
   await page.setViewportSize({ width: 320, height: 430 });
+  await material(page, 'Background').click();
+  await button(page, 'Analyze again…').click();
+  await expect(dialog(page, 'Regenerate background brief')).toContainText('The accepted brief stays in use');
+  await expect(button(page, 'Regenerate & review')).toBeVisible();
+  expect(mock.captured.filter(item => item.stage === 'plan')).toHaveLength(1);
+  await dialog(page, 'Regenerate background brief').getByRole('button', { name: 'Cancel', exact: true }).click();
+  await material(page, 'Brief').click();
   let release!: () => void;
   mock.hold(new Promise(resolve => { release = resolve; }));
   await button(page, 'Regenerate…').click();
+  await expect(dialog(page, 'Regenerate background brief')).toBeVisible();
+  expect(mock.captured.filter(item => item.stage === 'plan')).toHaveLength(1);
   await button(page, 'Regenerate & review').click();
   await expect.poll(() => mock.captured.filter(item => item.stage === 'plan').length).toBe(2);
   await button(page, 'Cancel analysis').click();

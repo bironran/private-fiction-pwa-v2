@@ -295,6 +295,7 @@ export function BackgroundDialog({ session, source, panel, close, change, discus
     change({ view: 'progress' });
     void session.analyzeBackground(comments);
   };
+  const analyzeAddedMaterial = () => accepted ? change({ view: 'regenerate' }) : analyze();
   const reachedCandidate = panel.view === 'progress' && !run && !failure && candidate && candidate.id !== startingCandidate;
   if (reference || panel.view === 'passage') return <Dialog title="Source passage" className="background-dialog" close={reference ? () => setReference(undefined) : close}>
     <Passage source={source} reference={reference ?? (panel as { reference: BackgroundReference }).reference} />
@@ -304,17 +305,18 @@ export function BackgroundDialog({ session, source, panel, close, change, discus
     const part = panel.view === 'part' ? panel.part : undefined;
     return <Dialog title={part ? 'Background part' : 'Paste background'} className="background-dialog" close={close}>
       <PartEditor part={part} otherBytes={sourceBytes(parts.filter(item => item.id !== part?.id))} scope={source.id} session={session} close={close}
-        analyze={!part && session.snapshot.globals.settings.keys[provider]?.trim() ? analyze : undefined} remove={part && (() =>
+        analyze={!part && session.snapshot.globals.settings.keys[provider]?.trim() ? analyzeAddedMaterial : undefined} remove={part && (() =>
         void session.changeBackground(source.id, capturedParts, items => items.filter(item => item.id !== part.id)).then(saved => { if (saved) close(); }))} />
     </Dialog>;
   }
   if (panel.view === 'import') return <Dialog title="Import text or ZIP" className="background-dialog" close={close}>
-    <ImportEditor source={source} session={session} close={close} analyze={analyze} />
+      <ImportEditor source={source} session={session} close={close} analyze={analyzeAddedMaterial} />
   </Dialog>;
   if (panel.view === 'analyze' || panel.view === 'regenerate') return <Dialog title={panel.view === 'regenerate' ? 'Regenerate background brief' : 'Analyze background'}
     className="background-dialog" close={close}>
     <form onSubmit={event => { event.preventDefault(); analyze(); }}>
       <p>Coauthor will study the original material and choose focused readings. You can review the brief before accepting it.</p>
+      {panel.view === 'regenerate' && <p>The accepted brief stays in use until you review and accept a replacement.</p>}
       <p className="muted">{partsLabel(parts.length)} · ~{format(tokens)} source tokens. Most readings use 3–5 requests. Large material can use up to 7 stages in batches, plus one possible retry per stage. Analysis uses your selected provider and may incur charges.</p>
       <LargeWarning tokens={tokens} />
       {panel.view === 'regenerate' && <label>Comments (optional)<textarea name="background-comments" value={comments} maxLength={8000}

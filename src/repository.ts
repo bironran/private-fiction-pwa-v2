@@ -601,7 +601,7 @@ export class Repository {
         op.discarded?.();
         return false;
       });
-      if (!active.length) return;
+      if (!active.length) return false;
       let value = current.value;
       active = active.filter(operation => {
         try { value = operation.apply(value); return true; }
@@ -612,7 +612,7 @@ export class Repository {
         }
       });
       const guard = () => active.every(op => !op.guard || op.guard());
-      if (same(current.value, value)) return;
+      if (same(current.value, value)) return false;
       try {
         if (key === activityKey) {
           const pending: Snapshot[] = [{ stream: activityKey, head: value as Activity, packs: [] }];
@@ -627,7 +627,7 @@ export class Repository {
           this.count(result.records);
           this.notify(pending);
         }
-        return;
+        return true;
       } catch (error) {
         if (!(error instanceof SupersededSave)) throw error;
         // Recompute from the same base so an unrelated edit in the group can survive.

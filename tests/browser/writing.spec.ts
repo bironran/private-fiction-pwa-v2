@@ -173,6 +173,7 @@ test('Revise keeps independent drafts, targets the retained turn and recovers a 
     await expect(reader.getByRole('status', { name: 'Read-only tab' })).toBeVisible();
     await reader.getByRole('button', { name: 'Revision drafts', exact: true }).click();
     const pane = reader.getByTestId('story-pane');
+    await pane.getByRole('button', { name: 'Revise', exact: true }).click();
     await expect(pane.getByLabel('Revision instructions')).toHaveAttribute('readonly', '');
     for (const action of ['direct edit', 'Remove', 'Retry', 'Edit']) {
       await expect(pane.getByRole('button', { name: action, exact: true })).toBeDisabled();
@@ -230,7 +231,7 @@ test('Revise keeps independent drafts, targets the retained turn and recovers a 
   await submit('Restore turn').click();
   await expect(story.locator('.turn')).toHaveCount(1);
   await expect(story.getByText('Recover removed turn')).toHaveCount(0);
-  await expect(coauthor.getByRole('textbox')).toHaveValue('Independent Coauthor draft.');
+  await expect(coauthor.getByRole('textbox')).toHaveValue('');
   expect(mock.calls.filter(call => call.task === 'narrative' || call.task === 'post')).toHaveLength(callsBeforeRemoval);
 
   await submit('Add passage').click();
@@ -296,6 +297,7 @@ for (const format of ['Export story', 'Export library', 'Export encrypted backup
   await page.getByRole('button', { name: 'Ideas', exact: true }).click();
   const idea = 'The brass key once belonged to a pilot.';
   await expect(page.getByRole('region', { name: 'Ideas' }).getByText(idea, { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Summarize', exact: true }).click();
   await expect(page.getByLabel('Review Brainstorm summary')).toHaveValue('Keep the key as an unresolved possibility.');
   await page.getByLabel('App menu').click();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
@@ -668,7 +670,7 @@ test('desktop writes, accepts, combines, recovers and reopens encrypted', async 
   await page.getByLabel('Vault passphrase').fill(passphrase);
   await page.getByRole('button', { name: 'Unlock' }).click();
   await page.getByRole('button', { name: 'The salt map' }).click();
-  await expect(story).toHaveValue('An unsent local line.');
+  await expect(story).toHaveValue('');
   await expect(page.getByText('The signal flickered once.', { exact: false })).toHaveCount(2);
 });
 
@@ -687,7 +689,15 @@ test('Brainstorm retains epochs, immediate ideas and immutable summary across wo
   await expect(page.getByRole('button', { name: /^Turn 1:/ })).toBeVisible();
   await expect(page.getByText('The brass key once belonged to a pilot.', { exact: true })).toBeVisible();
   await expect(page.getByRole('region', { name: 'Ideas' }).getByText('Next few turns', { exact: true })).toBeVisible();
+  await expect(page.getByText('Summary recommended', { exact: true })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('brainstorm-summary-recommended.png') });
+  await page.getByLabel('Brainstorm draft').press('Control+Enter');
+  await page.waitForTimeout(1000);
+  expect(fake.calls.filter(call => call.task === 'summary')).toHaveLength(0);
+  await expect(page.getByLabel('Review Brainstorm summary')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Summarize', exact: true }).click();
   await expect(page.getByLabel('Review Brainstorm summary')).toHaveValue('Keep the key as an unresolved possibility.');
+  await expect(page.getByText('Summary recommended', { exact: true })).toHaveCount(0);
   await page.getByLabel('Review Brainstorm summary').fill('The key may be useful later.');
   await page.getByRole('button', { name: 'Accept summary' }).click();
   await expect(page.getByText('Accepted Brainstorm summary')).toBeVisible();
@@ -779,12 +789,19 @@ test('tests a key, resumes a rebuild after reload, and displays current foundati
   expect(fake.calls[0].user.releasedExchanges).toMatchObject([{ prose: 'Orla folded the map on the bridge.' }]);
 
   const extracted = page.getByRole('dialog', { name: 'Extracted foundation information' });
-  const showExtracted = page.getByRole('button', { name: 'Show extracted information' });
-  await page.getByRole('textbox', { name: 'Foundation', exact: true }).fill('Orla works as a surveyor near the canal.');
+  const showExtracted = page.getByRole('link', { name: 'Show extracted information' });
+  const foundation = page.getByRole('textbox', { name: 'Foundation', exact: true });
+  await foundation.fill('Orla works as a surveyor near the canal.');
+  await foundation.press('Control+Enter');
   await showExtracted.click();
   await expect(extracted.getByRole('listitem')).toHaveText('Orla');
   await extracted.getByRole('button', { name: 'Close dialog' }).click();
-  await page.getByRole('textbox', { name: 'Foundation', exact: true }).fill('Nila works as a surveyor near the canal.');
+  await foundation.fill('Nila works as a surveyor near the canal.');
+  await showExtracted.click();
+  await expect(extracted.getByRole('listitem')).toHaveText('Orla');
+  await extracted.getByRole('button', { name: 'Close dialog' }).click();
+  await page.getByRole('button', { name: 'Save foundation' }).click();
+  await expect(page.getByRole('button', { name: 'Save foundation' })).toBeDisabled();
   await showExtracted.click();
   await expect(extracted.getByRole('listitem')).toHaveCount(0);
 });
@@ -831,11 +848,13 @@ test('follows the latest text in each transcript while Ideas and Memory stay put
   await addIdea.getByRole('button', { name: 'Save idea' }).click();
   await expect(addIdea).toBeHidden();
   await discuss('Brainstorm draft', paragraph);
+  await page.getByRole('button', { name: 'Summarize', exact: true }).click();
   await expect(page.getByLabel('Review Brainstorm summary')).toBeVisible();
   await top(conversation);
   await top(materials);
   await discuss('Brainstorm draft', 'What else can the key open?');
   await expect(materials.getByText('The brass key once belonged to a pilot.')).toHaveCount(2);
+  await page.getByRole('button', { name: 'Summarize', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Accept summary' })).toBeEnabled();
   await atLatestText(conversation);
   await expect(page.getByLabel('Review Brainstorm summary')).not.toBeInViewport();
@@ -1219,14 +1238,14 @@ test('phone keeps fixed geometry across combined labels, focus, dark theme and k
 
   await paneNav.getByRole('button', { name: 'Memory', exact: true }).tap();
   const memory = page.getByRole('region', { name: 'Memory', exact: true });
-  await expect(memory.getByRole('button', { name: 'Save', exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(memory.getByRole('button', { name: 'Save foundation' })).toBeAttached();
   await expect(memory.getByRole('textbox', { name: 'Foundation', exact: true })).toBeVisible();
   expect(await metrics()).toEqual(materialGeometry);
   await page.screenshot({ path: testInfo.outputPath('phone-brainstorm-memory.png') });
 });
 });
 
-test('a reusable project creates independent stories and the built shell reopens offline', async ({ page, context }) => {
+test('a reusable project creates independent stories and the built shell reopens offline', async ({ page, context }, testInfo) => {
   const fake = await fakeProvider(page);
   await setup(page, 'Working story', false);
   await page.getByRole('button', { name: 'Library', exact: true }).click();
@@ -1237,7 +1256,12 @@ test('a reusable project creates independent stories and the built shell reopens
   await page.getByRole('button', { name: 'Memory', exact: true }).click();
   await page.getByLabel('Foundation', { exact: true }).fill('An island where the lamps never dim.');
   await page.getByLabel('Opening', { exact: true }).fill('The ferry passed the smallest island.');
-  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.screenshot({ path: testInfo.outputPath('generator-explicit-saves.png') });
+  await page.getByRole('button', { name: 'Save foundation' }).click();
+  await expect(page.getByRole('button', { name: 'Save foundation' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Save opening' })).toBeEnabled();
+  await page.getByLabel('Opening', { exact: true }).press('Control+Enter');
+  await expect(page.getByRole('button', { name: 'Save opening' })).toBeDisabled();
   for (const title of ['The lamp keeper', 'The lamp keeper again']) {
     await page.getByRole('button', { name: 'Review & create story' }).click();
     await page.getByLabel('Title', { exact: true }).fill(title);

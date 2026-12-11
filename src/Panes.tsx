@@ -283,8 +283,12 @@ export function ConversationPane({ session, source, active, open, workspace, jum
   const brainstorm = workspace === 'brainstorm';
   const summary = brainstorm && derived.summary && !messages.some(message => message.id === derived.summary?.id) ? derived.summary : undefined;
   const summaryCurrent = summary?.revision === currentSummaryRevision(source, derived);
+  const summaryRecommended = brainstorm && !summaryCurrent &&
+    messages.slice(messages.findLastIndex(message => message.kind === 'summary') + 1).some(message => message.kind === 'partner');
   const task = brainstorm ? 'brainstorm' : 'discuss';
   const input = drafts[workspace];
+  const canSummarize = brainstorm && !input.trim();
+  const busySummary = brainstorm && session.busy('summary');
   const reactions = new Map<string, ReactNode[]>();
   let currentFailure: string | undefined;
   if (!brainstorm) {
@@ -369,24 +373,32 @@ export function ConversationPane({ session, source, active, open, workspace, jum
         placeholder={brainstorm ? 'Explore. Ideas save automatically. Accept a summary for Writing…'
           : 'Discuss the story or guide the next reply. Review ideas here…'} onChange={event => session.draft(workspace, event.target.value)} onKeyDown={shortcuts} />
       <div className="composer-actions">
-        <span className="keyboard-hint">Ctrl / ⌘ + Enter to submit</span>
-        <div className="aux">{session.busy(task) && <button type="button" onClick={() => session.cancel(task)}>Cancel</button>}</div>
-        <button className="primary submit" disabled={session.readOnly || session.busy(task) || (!brainstorm && !input.trim())}>{brainstorm && !input.trim() ? 'Summarize' : 'Discuss'}</button>
+        {canSummarize && summaryRecommended && !busySummary ? <span id="summary-recommendation" className="summary-hint">Summary recommended</span>
+          : <span className="keyboard-hint">Ctrl / ⌘ + Enter to submit</span>}
+        <div className="aux">{(session.busy(task) || busySummary) && <button type="button" onClick={() => session.cancel(busySummary ? 'summary' : task)}>Cancel</button>}</div>
+        {canSummarize ? <button type="button" className="primary submit" disabled={session.readOnly || session.busy(task) || busySummary}
+          aria-describedby={summaryRecommended && !busySummary ? 'summary-recommendation' : undefined}
+          onClick={() => void session.summarize()}>Summarize</button>
+          : <button type="submit" className="primary submit" disabled={session.readOnly || session.busy(task) || !input.trim()}>Discuss</button>}
       </div>
     </form>
   </section>;
 }
 
-function OpeningEditor({ session, opening }: { session: Session; opening: string }) {
-  const ref = useRef<HTMLTextAreaElement>(null);
-  useLayoutEffect(() => {
-    const editor = ref.current;
-    if (editor && document.activeElement !== editor) editor.value = opening;
-  }, [opening]);
-  return <label>Opening<textarea name="opening" ref={ref} aria-label="Opening" defaultValue={opening} readOnly={session.readOnly} maxLength={32_000} onChange={event => {
-    const opening = event.target.value;
-    void session.changeSource(value => ({ ...value, opening }), false, `Opening\n${opening}`);
-  }} /></label>;
+function MaterialEditor({ session, field, extracted }: { session: Session; field: 'foundation' | 'opening'; extracted?: () => void }) {
+  const foundation = field === 'foundation';
+  const title = foundation ? 'Foundation' : 'Opening';
+  const text = session.materialInput(field);
+  const canSave = !session.readOnly && text !== session.snapshot.source?.[field];
+  return <form onSubmit={event => { event.preventDefault(); if (canSave) void session.saveMaterial(field); }}>
+    <textarea name={field} aria-label={title} className={foundation ? 'foundation' : undefined} readOnly={session.readOnly}
+      maxLength={32_000} value={text} onChange={event => session.editMaterial(field, event.target.value)} onKeyDown={shortcuts}
+      placeholder={foundation ? 'Premise\n\nWorld and setting\n\nCharacters\n\nWriting preferences' : undefined} />
+    <div className="material-editor-actions">
+      {extracted && <a href="#extracted-foundation" onClick={event => { event.preventDefault(); extracted(); }}>Show extracted information</a>}
+      <button type="submit" className="outline" aria-label={`Save ${field}`} disabled={!canSave}>Save</button>
+    </div>
+  </form>;
 }
 
 export function DevelopmentPane({ session, source, active, open, view, choose, foundationView, selectFoundation, discussBackground }: PaneProps & {
@@ -399,8 +411,7 @@ export function DevelopmentPane({ session, source, active, open, view, choose, f
     <header className="pane-heading"><div className="segmented" aria-label="Brainstorm material">
       <button type="button" aria-pressed={view === 'ideas'} onClick={() => choose('ideas')}>Ideas</button>
       <button type="button" aria-pressed={view === 'memory'} onClick={() => choose('memory')}>Memory</button>
-    </div>{view === 'ideas' ? <button type="button" disabled={session.readOnly} onClick={() => open({ kind: 'idea' })}>Add idea</button>
-      : <button type="button" className="outline" disabled={session.readOnly} onClick={() => void session.saveFoundation()}>Save</button>}</header>
+    </div>{view === 'ideas' && <button type="button" disabled={session.readOnly} onClick={() => open({ kind: 'idea' })}>Add idea</button>}</header>
     <Reading session={session} pane={view} active={active} className="material-reading">
       {source.kind === 'project' && <div className="card background-starter">
         <div className="actions"><button type="button" className="primary" disabled={session.readOnly || session.busy('brainstorm')} onClick={() => void session.suggestProject()}>
@@ -433,10 +444,8 @@ export function DevelopmentPane({ session, source, active, open, view, choose, f
         <StoryFoundations source={source} session={session} view={foundationView} choose={selectFoundation}
           open={panel => open({ kind: 'background', panel })} discuss={discussBackground} diagnostics={chain => open({ kind: 'diagnostics', chain })}>
         <p className="background-intro">The premise, starting circumstances and writing preferences for this story.</p>
-        <textarea name="foundation" aria-label="Foundation" className="foundation" readOnly={session.readOnly} value={source.foundation} onChange={event => session.foundation(event.target.value)}
-          placeholder={'Premise\n\nWorld and setting\n\nCharacters\n\nWriting preferences'} />
-        <button type="button" className="outline" onClick={() => open({ kind: 'extracted-foundation' })}>Show extracted information</button>
-        {source.kind === 'project' && <OpeningEditor session={session} opening={source.opening} />}
+        <MaterialEditor session={session} field="foundation" extracted={() => open({ kind: 'extracted-foundation' })} />
+        {source.kind === 'project' && <><h3>Opening</h3><MaterialEditor session={session} field="opening" /></>}
         </StoryFoundations>
         <h3>Remembered details</h3>
         <p className="background-intro">Facts and changes established in this story.</p>

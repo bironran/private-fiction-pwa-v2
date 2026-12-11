@@ -59,7 +59,7 @@ export function GuideChapter({ chapter }: { chapter: number }) {
         <figcaption>Both use shared saved Ideas and Memory.</figcaption>
       </figure>
       <p>Structured ideas created in Brainstorm save automatically, normally for <strong>Later</strong>. You can edit or activate them at any time.</p>
-      <p>Review and <strong>Accept summary</strong> to bring the planning discussion into Writing. Writing uses the summaries you accept, and saved ideas already follow their usual visibility rules. The summary carries a plan into Writing while the narrative establishes events.</p>
+      <p>Choose <strong>Summarize</strong>, review the draft, then choose <strong>Accept summary</strong> to bring the planning discussion into Writing. Writing uses the summaries you accept, and saved ideas already follow their usual visibility rules. The summary carries a plan into Writing while the narrative establishes events.</p>
     </>;
     case 4: return <>
       <h4>Foundation</h4>

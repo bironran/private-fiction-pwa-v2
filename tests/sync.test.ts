@@ -102,22 +102,26 @@ test('a pending foundation save settles with the independent remote turn', async
     await a.update(stream, [{ apply: value => ({ ...value as Source, turns: [...(value as Source).turns, passage(remote)] }) }]);
     await left.flush();
     const release = gate<void>();
+    const before = session.snapshot.source!.foundation;
     const original = b.update.bind(b);
     const save = vi.spyOn(b, 'update').mockImplementation(async (key, operations) => {
       if (key === stream) await release.promise;
       return original(key, operations);
     });
     try {
-      session.foundation('The house has been empty since spring.');
-      void session.saveFoundation();
+      session.editMaterial('foundation', 'The house has been empty since spring.');
+      void session.saveMaterial('foundation');
       await session.syncNow();
       expect(session.snapshot.driveStatus).toBe('Pending remote refresh');
-      expect(session.snapshot.source?.foundation).toBe('The house has been empty since spring.');
+      expect(session.materialInput('foundation')).toBe('The house has been empty since spring.');
+      expect(session.snapshot.source?.foundation).not.toBe('The house has been empty since spring.');
       expect(session.snapshot.source?.turns).toHaveLength(1);
+      session.editMaterial('foundation', before);
     } finally { release.resolve(); save.mockRestore(); }
     await vi.waitFor(() => expect(session.snapshot.source?.turns.at(-1)?.prose).toBe(remote), { timeout: 5000 });
     await vi.waitFor(() => expect(session.snapshot.driveStatus).toBe('Synced'), { timeout: 5000 });
     expect((await b.source(selected.id)).foundation).toBe('The house has been empty since spring.');
+    expect(session.materialInput('foundation')).toBe(before);
     expect(session.snapshot.driveConflicts[stream]).toBeUndefined();
     expect(await left.refresh(stream)).toEqual({ changed: true });
     expect((await a.source(selected.id)).foundation).toBe('The house has been empty since spring.');
