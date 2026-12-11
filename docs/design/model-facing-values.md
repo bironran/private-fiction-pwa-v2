@@ -110,9 +110,9 @@ A nervous habit is texture, not character-development. A tender gesture is emoti
 
 ## Proposal kinds / other model output values
 
-- `idea` output: prospective creative possibility, not an event. New target null or omitted; revise by exact existing idea ID; `state: done` on eligible existing active target is suggestion to mark completed, not an executed change. Writing cards need review; valid structured Brainstorm ideas save under existing immediate-save rules. Do not tell the author a speculative proposal was applied when it has not.
-- `foundation`: reviewable replacement of exact unique `before` excerpt in raw author foundation with `text`; empty before only in existing allowed initialization/project setup path. Not a silent rewrite.
+- `idea` holds a prospective development or possibility. Preserve the author's degree of commitment and any open timing or outcome. New ideas use a null or omitted target. Revisions require an exact saved idea ID. `state: done` on an eligible active idea proposes completion for review. Writing cards need review. Structured Brainstorm ideas use the immediate-save rules.
+- `foundation` holds standing constraints, durable direction, important author decisions and deliberate departures from historical material. A reviewable edit replaces an exact unique `before` excerpt with `text`. The existing initialization and project setup rules apply.
 - `opening`: reviewable complete opening draft for new-story project, only when eligible. Draft is not canon until author creates/approves the story.
-- `fact`: proposed established detail/author correction, grounded in retained material. Future possibilities belong in ideas. Requires existing review; do not change automatic facts directly from Coauthor.
+- `fact` proposes an established story detail or explicit author declaration for review. Preserve attribution, uncertainty, beliefs and character-specific knowledge. Automatic memory keeps its own update path.
 - `next`: concrete one-narrative direction proposed for explicit review. Consumed only by matching durable narrative admission, not by failure/cancel.
 - `notes`, `updates`, `retire`, `sceneStarts`, `fulfilled`, `lasting`: see Memory contract in PROMPTS.md. `lasting` is expected cross-scene retrieval usefulness, optional boolean; not author authority, immutability or current-scene importance.

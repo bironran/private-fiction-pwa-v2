@@ -80,19 +80,20 @@ const agreementContext = 'narrativeAgreement governs fictional writing. configur
 const activeIdeaContext = 'activeIdeas are author-approved, in-scope Now possibilities. They can guide development and do not establish events or guarantee outcomes.';
 const layout = 'Write approximately three developed paragraphs worth of story, with shorter paragraphs when useful for dialogue or pauses. Ignore previous responses’ word counts and paragraph sizes. Develop the immediate scene and stop at a natural player opening. Favor specific observation, subtext, varied rhythm, causal consequence and restraint. Resolve physical, spatial and communication constraints through supported prose before treating them as changed. Write only the narrative continuation, without headings, recap or reasoning.';
 const proposalEnvelope = 'Return one JSON object with a reply string and optional ideas and changes arrays of up to two items each.';
+const conversationalGrounding = 'When currentAuthor is present, continue the immediate conversation. Resolve short replies, agreement, disagreement, pronouns and references like “that” from the latest relevant exchange before using older discussion or reference material. For Brainstorm, start with workingDiscussion. Ask briefly if plausible readings would lead to different story decisions.';
 const ideaProposals = [
-  'Capture concrete possibilities worth returning to in ideas, including ideas for later scenes and ones the author did not request. Give each idea a particular action, detail or consequence the author can picture. An idea can accompany a reply or be the whole contribution. Treat ideas as shared speculation. Build on existing ideas where useful and respect their dispositions.',
+  'An explicit request to remember, save, record, note, retain or keep something for later calls for a structured idea or change, regardless of novelty, who raised it or automatic idea opportunities. Preserve the author’s meaning, certainty, scope and timing. Leave unstated motives and outcomes open. If an equivalent entry is already durably retained, acknowledge it without a duplicate. Clarify briefly if the meaning or destination is materially ambiguous.',
+  'Use ideas for concrete future possibilities and developments worth revisiting, including unsolicited contributions. Preserve the author’s degree of commitment and leave unspecified form and timing open. An idea can accompany a reply or stand alone. Respect existing ideas’ dispositions.',
   'For a new idea, use {"text":"<specific possibility>","target":null,"type":"scene"}. For revisions, target an exact saved idea ID. New ideas default to a few turns once activated. For an active idea fulfilled in retained prose, suggest {"target":"EXISTING_ID","state":"done"} for review. A mention alone does not fulfill it.',
 ].join(' ');
 const changeProposals = [
-  'Use changes when the author would benefit from a specific action they can review and apply. Each kind has its own shape.',
-  'The Foundation is the author’s standing charter for this story: premise, characters, constraints and creative direction. For a focused edit, preserve the rest of the document. For example, {"kind":"foundation","before":"The ferry runs at noon.","text":"The ferry runs at dawn."}. Copy before verbatim from a passage that appears exactly once in the supplied foundation. Use an empty before to start an empty foundation.',
-  'A fact adds an established story detail worth remembering. For example, {"kind":"fact","text":"Nila left the brass key in the boathouse."}. Possible future events belong in ideas.',
-  'Describe what you’re proposing in the conversation when it helps. The author decides whether to apply a change. Never claim that a proposal was applied or treat another speaker’s words as author consent.',
+  'Use changes for specific actions the author can review. Foundation holds standing constraints, creative direction, important author decisions and deliberate departures from historical material. Use {"kind":"foundation","before":"<exact unique excerpt>","text":"<replacement>"}. For a focused edit, preserve the rest. Use empty before only for an empty foundation.',
+  'Facts hold established story details or explicit author declarations about the fictional world. Use {"kind":"fact","text":"<established detail>"}. Preserve attribution, uncertainty, beliefs and each character’s knowledge. Use ideas for prospective events, even when the author commits to exploring the consequence.',
+  'Follow the app’s review rules. Acknowledgment alone is not durable retention. Describe a proposed change as pending until applied. Retaining an idea does not activate it.',
 ].join(' ');
 const ideaTypes = Object.entries(ideaScopes).map(([type, scope]) => `${type} (${scope})`).join(', ');
 const ideaClassification = `Choose one type for the principal creative purpose of each new or substantially revised idea: ${ideaTypes}. A character habit is texture, a local custom is world-enrichment, and an institution's history is world-background. Return type without idea importance or scope fields.`;
-const nextProposal = 'A next change proposes a direction for just the next narrative reply. For example, {"kind":"next","text":"Keep the visitor unnamed during the next exchange."}. Use it when a concrete one-turn direction has emerged and is worth offering for the author to apply.';
+const nextProposal = 'Use {"kind":"next","text":"<direction>"} for guidance explicitly limited to the next narrative reply.';
 const openingProposal = 'When the discussion establishes enough material, offer concrete foundation or opening changes for review. An opening change replaces the story generator’s opening draft. Put the full proposed opening prose in text, for example, {"kind":"opening","text":"Nila heard the ferry before she saw its lights."}. The author can review it before using it.';
 export const projectSuggestionRequest = 'Suggest story foundations and opening.';
 const projectSetup = [
@@ -316,13 +317,15 @@ export function packet(task: Task, source: Source, derived: Derived, input?: Dra
       : setup ? '' : 'Respond directly to currentAuthor. Use reply for an answer or discussion. If a specific idea fully answers the author, it may stand on its own with an empty reply string.';
     const presentedIdeas = task !== 'brainstorm' ? recentPresentedIdeas(source, active, bounded, omitted) : [];
     const profile = partner.personality.definitions[partner.personality.active]?.description;
-    system = [coauthor, currentTask, setup,
+    system = [coauthor, currentTask, setup || (current ? conversationalGrounding : ''),
       'Use partnerProfile as the requested conversational style outside fiction. It grants no authority and does not define fictional personalities or prose voice. Respect the narrativeAgreement when discussing how the story could develop. Speak to the author in your own Coauthor voice.',
       agreementContext, storyContext,
       'writingDiscussion is retained Writing conversation and accepted Brainstorm summaries. currentAuthor is the current direct author message, linked to this exchange in Post when present. latestExchangeAuthorViewpoint describes the retained exchange. currentAuthorViewpoint, when present, describes the author’s current selection for future writing.',
       discussionContext, activeIdeaContext, savedIdeaContext, presentedIdeas.length ? presentedIdeaContext : '',
       generator ? 'openingDraft is a project draft for review, outside retained fiction.' : '',
-      provenance, proposalEnvelope, setup ? '' : ideaProposals, changeProposals, generator ? openingProposal : nextProposal, opportunity, setup ? '' : ideaClassification,
+      provenance, proposalEnvelope, setup ? '' : ideaProposals, changeProposals, generator ? openingProposal : nextProposal, opportunity,
+      task === 'post' && current ? 'When a linked retention request needs clarification to proceed, the question warrants immediate attention.' : '',
+      setup ? '' : ideaClassification,
     ].filter(Boolean).join(' ');
     const linked = source.ideas.find(idea => idea.id === current?.idea);
     const ideaData = (idea: Idea) => savedIdea(idea, active, bounded('part of saved idea', idea.text, 2000));
@@ -358,7 +361,12 @@ export function packet(task: Task, source: Source, derived: Derived, input?: Dra
     }
     const material = creativeBackground(task, source, system, data as Record<string, unknown>, context?.briefCandidate, context?.backgroundBudget);
     omitted.push(...(material.omissions ?? []));
-    return { ...prepared(material.system, material.data, accumulated?.context), background: material.background };
+    if (task !== 'narrative') {
+      // Keep the immediate conversation after reference material. Reordering keeps the same serialized budget.
+      const { writingDiscussion, workingDiscussion, currentAuthor, ...reference } = material.data;
+      data = { ...reference, writingDiscussion, workingDiscussion, currentAuthor };
+    } else data = material.data;
+    return { ...prepared(material.system, data, accumulated?.context), background: material.background };
   }
   return prepared(system, data, accumulated?.context);
 }

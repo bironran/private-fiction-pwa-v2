@@ -19,7 +19,8 @@ export type BackgroundCoverage = ReturnType<typeof coverageFor> & {
 };
 export type BackgroundPacket = { messages: Prompt; omitted: string[]; background?: BackgroundCoverage };
 
-export function creativeBackground(task: Task, source: Source, system: string, data: Record<string, unknown>, candidate?: BriefCandidate, budget = fallbackBackgroundInputBudget) {
+export function creativeBackground(task: Task, source: Source, system: string, data: Record<string, unknown>, candidate?: BriefCandidate, budget = fallbackBackgroundInputBudget):
+  { system: string; data: Record<string, unknown>; background?: BackgroundCoverage; omissions?: string[] } {
   if (!source.background?.length) return { system, data };
   const { parts, references } = readingMaterial(source);
   const anchorLabels = referenceLabels(references);
@@ -35,7 +36,8 @@ export function creativeBackground(task: Task, source: Source, system: string, d
     ? { status: 'Unaccepted candidate for discussion only.', sections: candidate.sections.map(({ title, text }) => ({ title, text })) } : undefined;
   const discussion = task === 'brainstorm' || task === 'discuss';
   system += ` ${readingGuide} ${voices}`;
-  if (discussion) system += ' If a change is called for, use the existing changes array and deliberate review. For a better interpretation or voice choice, use {"kind":"background-brief","target":"BriefSection1","before":"exact full section text","text":"replacement","references":["Source1:P1"]}. Use only a supplied section and anchors actually included in background.parts. To add a newly established historical fact or world rule, use {"kind":"background-supplement","text":"author-supplied fact"}. To correct a specific original passage, use {"kind":"background-replace","target":"Source1","before":"exact unique original excerpt","text":"replacement"}. Foundation holds deliberate new-story departures and Ideas hold possibilities. Discussion of an unaccepted candidate grants it no authority.';
+  if (discussion) system += ' Use changes for reviewable corrections to historical or reference material. For a Brief interpretation or voice correction, use {"kind":"background-brief","target":"BriefSection1","before":"exact full section text","text":"replacement","references":["Source1:P1"]}. Use only supplied sections and anchors. For an author-supplied historical detail or rule, use {"kind":"background-supplement","text":"<detail>"}. To correct an original passage, use {"kind":"background-replace","target":"Source1","before":"exact unique original excerpt","text":"replacement"}. Discussion of an unaccepted candidate grants it no authority.';
+  else if (task === 'post' && data.currentAuthor !== undefined) system += ' If the linked request needs a Background or Brief edit, say that it can be proposed in Discuss or Brainstorm.';
   const corrections = accepted?.corrections.map(({ title, text }) => ({ section: title, ...(text ? { text } : { instruction: 'Omit the earlier treatment of this section.' }) })) ?? [];
   const analyzedRanges = accepted && (status !== 'current' || !accepted.coverage.complete)
     ? accepted.coverage.ranges.flatMap(({ source, first, last }) => {

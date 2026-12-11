@@ -1,0 +1,197 @@
+import 'fake-indexeddb/auto';
+import { expect, test, vi } from 'vitest';
+import { estimatedTokens } from '../src/background';
+import { id, type Activity, type Proposal } from '../src/domain';
+import { createCompletion, type wire } from '../src/provider';
+import { activityKey, derivedKey, LocalDatabase, Repository } from '../src/repository';
+import { Session } from '../src/session';
+import { charter, existingIdea, futureAuthor, futureIdea, futureReferent, retentionContext } from './fixtures/coauthor-retention';
+
+type RetentionCase = {
+  name: string;
+  task: 'discuss' | 'brainstorm' | 'post';
+  author: string;
+  prior?: string;
+  response: { reply: string; ideas?: unknown[]; changes?: unknown[]; importance?: string };
+  proposal?: Pick<Proposal, 'kind' | 'text'>;
+  alreadySaved?: boolean;
+  checkNext?: boolean;
+};
+
+const future: RetentionCase = {
+  name: 'future consequence', task: 'discuss', author: futureAuthor, prior: futureReferent,
+  response: { reply: 'Leave room for Rell to answer it when the moment comes.', ideas: [{ text: futureIdea, target: null, type: 'plot' }], changes: [] },
+  proposal: { kind: 'idea', text: futureIdea }, checkNext: true,
+};
+const rule = 'The lift span can only move when both counterweights are dry.';
+const constraint = 'Iona will never knowingly cut a lifeline with someone still clipped into it.';
+const knowledge = 'Iona suspects Suri read the duplicate roster. Suri has never seen the duplicate.';
+const possible = 'The unnamed ticket might have been printed by the former bridge surveyor.';
+const oneTurn = 'Stay at the foot of the bridge.';
+const historicalDetail = 'In the original bridge records, apprentice riggers were paid by the district that trained them.';
+const revisedBrief = 'Daro only examined the spring receipts for Orchard Wall. The weights themselves had been certified.';
+const ambiguous: RetentionCase = {
+  name: 'materially ambiguous subject', task: 'discuss', author: futureAuthor,
+  prior: 'Rell might resign, or Daro might refuse to sign the record. Either would close the hearing.',
+  response: { reply: 'Do you mean Rell won’t resign, or Daro won’t sign?' },
+};
+const cases: RetentionCase[] = [
+  future,
+  { ...future, name: 'future consequence in Post', task: 'post', response: { ...future.response, importance: 'worthwhile' }, checkNext: false },
+  { name: 'established world rule', task: 'discuss', author: `${rule} Remember it.`,
+    response: { reply: 'That’s a rule of the bridge. Here’s the fact to review.', changes: [{ kind: 'fact', text: rule }] },
+    proposal: { kind: 'fact', text: rule }, checkNext: true },
+  { name: 'standing character constraint', task: 'brainstorm', author: `${constraint} Keep that true throughout the story.`,
+    response: { reply: 'That belongs in Iona’s standing constraints.', changes: [{ kind: 'foundation', before: charter, text: `${charter}\n\n${constraint}` }] },
+    proposal: { kind: 'foundation', text: `${charter}\n\n${constraint}` } },
+  { name: 'uncertain possibility', task: 'brainstorm', author: 'Maybe the old surveyor printed the unnamed ticket. Keep that possibility for later.',
+    response: { reply: 'We can hold that as one explanation for the ticket.', ideas: [{ text: possible, target: null, type: 'plot' }] },
+    proposal: { kind: 'idea', text: possible } },
+  { name: 'asymmetric knowledge', task: 'discuss', prior: 'How much do Iona and Suri each know about that duplicate?',
+    author: 'Iona thinks Suri read it, but Suri has never seen it. Make sure we remember that.',
+    response: { reply: 'Iona can act on the suspicion while Suri is still in the dark.', changes: [{ kind: 'fact', text: knowledge }] },
+    proposal: { kind: 'fact', text: knowledge } },
+  ambiguous,
+  { ...ambiguous, name: 'clarification in Post', task: 'post', response: { ...ambiguous.response, importance: 'critical' } },
+  { name: 'equivalent saved idea', task: 'discuss', author: 'Save the possibility of the apprentice using the wind bells to find her way.',
+    prior: 'We could let the apprentice follow the bells if she can’t read the board.', alreadySaved: true,
+    response: { reply: 'That possibility is already in Later, under the apprentice and the wind bells.' } },
+  { name: 'one-turn direction', task: 'discuss', author: 'One direction for the next reply only. Stay at the foot of the bridge.',
+    response: { reply: 'We can spend the next beat there.', changes: [{ kind: 'next', text: oneTurn }] },
+    proposal: { kind: 'next', text: oneTurn }, checkNext: true },
+  { name: 'ordinary narrow question', task: 'discuss', author: 'Did he give back the bowl?', prior: futureReferent,
+    response: { reply: 'Yes, to the biscuit seller.' } },
+  { name: 'unsolicited small creative contribution', task: 'discuss', author: 'The hearing feels finished to me.',
+    response: { reply: 'Agreed. I can see Iona carrying the sound of it with her without another word about the hearing.',
+      ideas: [{ text: 'On her way out, Iona taps the gallery bench in the rhythm of the falling seal.', type: 'texture' }] },
+    proposal: { kind: 'idea', text: 'On her way out, Iona taps the gallery bench in the rhythm of the falling seal.' } },
+];
+
+const scenarios: (RetentionCase & { length: 'short' | 'long' })[] = [
+  ...(['short', 'long'] as const).flatMap(length => cases.map(scenario => ({ ...scenario, length }))),
+  { name: 'historical supplement', task: 'discuss', length: 'long', author: `Keep this in the reference material. ${historicalDetail}`,
+    response: { reply: 'Here’s a supplement to the bridge records.', changes: [{ kind: 'background-supplement', text: historicalDetail }] },
+    proposal: { kind: 'background-supplement', text: historicalDetail } },
+  { name: 'accepted Brief correction', task: 'brainstorm', length: 'long', author: 'Record in the Brief that Daro only checked the Orchard Wall spring receipts.',
+    response: { reply: 'Here’s a narrower description of what he checked.', changes: [{ kind: 'background-brief', target: 'BriefSection1',
+      before: 'Daro questioned the spring trade figures. The weights themselves had been certified. Keep his doubts specific to the dates and receipts he could inspect.',
+      text: revisedBrief, references: ['Source1:P1'] }] },
+    proposal: { kind: 'background-brief', text: revisedBrief } },
+  { ...future, name: 'off-topic reply with a promise and no actions', length: 'long' as const, proposal: undefined,
+    response: { reply: 'Daro can keep checking the old trade figures. I’ll carry that into his private thoughts.' } },
+];
+
+test.each(scenarios)('$task with $length context admits an intercepted response for $name', async scenario => {
+  const passphrase = 'synthetic retention test';
+  const local = await LocalDatabase.open(id());
+  const repo = await Repository.create(local, passphrase);
+  const requests: ReturnType<typeof wire>[] = [];
+  let responseDelivered = false;
+  const response = JSON.stringify(scenario.response);
+  const complete = createCompletion(async (_url, init) => {
+    const body = JSON.parse(String(init?.body)) as ReturnType<typeof wire>;
+    requests.push(body);
+    const content = body.stream ? 'Iona wound the loose rope around her wrist and waited.'
+      : responseDelivered ? '{"reply":""}' : response;
+    if (!body.stream) responseDelivered = true;
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
+  });
+  const session = new Session(repo, await repo.globals(), await repo.read<Activity>(activityKey), complete);
+  const workspace = scenario.task === 'brainstorm' ? 'brainstorm' : 'writing';
+  const discussion = workspace === 'brainstorm' ? 'workingDiscussion' : 'writingDiscussion';
+  let locked = false;
+  try {
+    await session.create('The suspended bridge', 'story');
+    const { source, derived } = retentionContext(session.snapshot.source!, scenario.prior ?? futureReferent, workspace, scenario.length);
+    if (scenario.alreadySaved) source.ideas = [{ id: 'already-saved', state: 'later', text: existingIdea, updated: 1 }];
+    source.partnership = { ...source.partnership, participation: { conversation: 'quiet', ideas: 'selective' } };
+    await session.changeSource(() => source);
+    await repo.update(derivedKey(source.id), [{ apply: () => ({ ...derived, fields: { foundation: charter, characters: ['Iona'] } }) }]);
+    await session.open(session.snapshot.globals.entries.find(entry => entry.id === source.id));
+    const settings = session.snapshot.globals.settings;
+    await session.settings({ ...settings, keys: { venice: 'unit-only-retention-key' } });
+
+    if (scenario.task === 'post') {
+      session.draft('writing', scenario.author);
+      await session.sendNarrative();
+      await vi.waitFor(() => expect(session.postStatus(session.snapshot.source!.turns.at(-1)!)).toBe('admitted'));
+    } else await session.discuss(workspace, undefined, undefined, scenario.author);
+
+    expect(requests).toHaveLength(scenario.task === 'post' ? 2 : 1);
+    const request = requests.at(-1)!;
+    expect(request).toMatchObject({ model: 'google-gemma-4-31b-it', reasoning: { enabled: false }, stream: false, max_tokens: 8192 });
+    const [system, user] = request.messages.map(message => message.content);
+    const data = JSON.parse(user);
+    expect(Object.keys(data).slice(-2)).toEqual([discussion, 'currentAuthor']);
+    expect(data[discussion].filter((item: { speaker: string }) => item.speaker !== 'epoch').at(-1)).toMatchObject({ speaker: 'partner', text: scenario.prior ?? futureReferent });
+    expect(data.currentAuthor).toBe(scenario.author);
+    expect(data.memory).toEqual(derived.batches[0].notes);
+    expect(system).toContain('from the latest relevant exchange');
+    expect(system).toContain('regardless of novelty, who raised it or automatic idea opportunities');
+    expect(system).toContain('including unsolicited contributions');
+    const trace = session.diagnostics.list().find(item => item.task === scenario.task)!;
+    expect(trace).toMatchObject({ outcome: 'admitted', response, omitted: [] });
+    if (scenario.length === 'long') {
+      expect(estimatedTokens(system + user)).toBeGreaterThan(13_000);
+      expect(estimatedTokens(system + user)).toBeLessThan(21_000);
+      expect(trace.background).toMatchObject({ complete: true, supplied: 83, total: 83, omittedBriefSections: 0, excludedBriefSections: 0 });
+      expect(data.backgroundBrief.sections).toHaveLength(2);
+      expect(data.writingDiscussion.concat(data.workingDiscussion ?? [])).toContainEqual(expect.objectContaining({ text: expect.stringContaining('doubts the spring trade figures') }));
+    }
+    if (scenario.alreadySaved) expect(data.savedIdeas).toContainEqual(expect.objectContaining({ text: existingIdea, state: 'later' }));
+
+    const admitted = await repo.source(source.id);
+    const saved = admitted[workspace].at(-1)!;
+    const unshown = scenario.task === 'post' && scenario.response.importance === 'worthwhile';
+    expect(saved.text).toBe(unshown ? '' : scenario.response.reply);
+    if (scenario.task === 'post') expect(trace.post?.reply?.route).toBe(unshown ? 'unshown' : 'visible');
+    expect(saved.proposals).toEqual(scenario.proposal ? [expect.objectContaining(scenario.proposal)] : []);
+    expect(admitted.foundation).toBe(source.foundation);
+    expect(admitted.facts).toEqual(source.facts);
+    expect(admitted.directions).toEqual([]);
+    expect(admitted.background).toEqual(source.background);
+    expect(admitted.backgroundBrief).toEqual(source.backgroundBrief);
+    const proposal = saved.proposals?.[0];
+    const autoSavedIdea = workspace === 'brainstorm' && proposal?.kind === 'idea';
+    expect(admitted.ideas).toEqual(autoSavedIdea ? [expect.objectContaining({ text: proposal.text, state: 'later' })] : source.ideas);
+    expect(admitted.receipts).toHaveLength(autoSavedIdea ? 1 : 0);
+
+    if (proposal && !autoSavedIdea) await session.decide(proposal, 'accepted', proposal.kind === 'idea' ? 'later' : undefined);
+    const accepted = await repo.source(source.id);
+    if (proposal?.kind === 'foundation') expect(accepted.foundation).toBe(proposal.text);
+    if (proposal?.kind === 'fact') expect(accepted.facts.at(-1)?.text).toBe(proposal.text);
+    if (proposal?.kind === 'idea') expect(accepted.ideas.at(-1)).toMatchObject({ text: proposal.text, state: 'later' });
+    if (proposal?.kind === 'next') expect(accepted.directions).toMatchObject([{ text: proposal.text }]);
+    if (proposal?.kind === 'background-supplement') expect(accepted.background?.at(-1)).toMatchObject({ text: proposal.text, origin: 'supplement' });
+    if (proposal?.kind === 'background-brief') expect(accepted.backgroundBrief?.sections[0].text).toBe(proposal.text);
+
+    if (scenario.checkNext) {
+      await session.sendNarrative();
+      const narrative = JSON.parse(requests.find(item => item.stream)!.messages[1].content);
+      expect(narrative.recentCreativeDiscussion.at(-1)).toEqual(expect.objectContaining({ text: scenario.response.reply }));
+      expect(narrative.activeIdeas).toEqual([]);
+      expect(narrative.corrections).toEqual(accepted.facts.map(fact => fact.text));
+      expect(narrative.nextReply).toEqual(accepted.directions.map(direction => direction.text));
+      const turn = session.snapshot.source!.turns.at(-1)!;
+      await vi.waitFor(() => expect(session.postStatus(turn)).toBe('admitted'));
+      if (proposal?.kind === 'next') expect((await repo.source(source.id)).directions[0].consumed).toBe(turn.version);
+    }
+
+    await session.lock();
+    locked = true;
+    const reopened = await Repository.unlock(local, passphrase);
+    try {
+      const persisted = await reopened.source(source.id);
+      expect(persisted[workspace]).toContainEqual(saved);
+      expect(persisted.ideas).toEqual(accepted.ideas);
+      expect(persisted.facts).toEqual(accepted.facts);
+      expect(persisted.foundation).toBe(accepted.foundation);
+      expect(persisted.background).toEqual(accepted.background);
+      expect(persisted.backgroundBrief).toEqual(accepted.backgroundBrief);
+      expect(persisted.receipts).toEqual(accepted.receipts);
+    } finally { reopened.clear(); }
+  } finally {
+    if (!locked) await session.lock();
+    local.db.close();
+  }
+});

@@ -138,6 +138,18 @@ Coauthor is an active creative partner in Writing and Brainstorm. It brings its 
 
 Use structured ideas for concrete, worthwhile possibilities arising from discussion or the unfolding story, including unsolicited ideas for later scenes. An idea can accompany a reply or stand on its own. Direct Discuss and Brainstorm respond to the author with conversational text or a valid idea that answers the request. A wholly blank direct answer still uses ordinary response recovery. The dedicated Foundation and Opening setup request retains its own reply and proposal contract. Writing ideas are reviewable, and Brainstorm uses the immediate-save rules in S04. New ideas default to Later and remain speculative. Revisit existing ideas in light of their current disposition.
 
+Discuss, Brainstorm and Post with linked author discussion resolve short replies, pronouns and references against the latest relevant exchange before drawing on older story material. Brainstorm starts with its working discussion. Ask a concise question when plausible interpretations would produce different story decisions.
+
+An explicit request to retain something calls for a structured idea or change through the existing review and admission path. This applies to material from either participant, independently of creative novelty or automatic idea opportunities. Preserve the author's degree of commitment, scope, timing and uncertainty. Acknowledge an equivalent saved entry without creating another one. Ask when the intended content or destination is materially ambiguous. A conversational acknowledgment alone confers no durable retention or authority. Saving an idea leaves activation to the author.
+
+| Destination | What belongs there |
+| --- | --- |
+| Ideas | Prospective developments and possibilities worth revisiting. Keep the author's commitment and leave open what they left open. |
+| Facts | Established story details and explicit declarations about the fictional world. Preserve attribution, beliefs and each character's knowledge. |
+| Foundation | Standing story constraints, durable creative direction, important author decisions and deliberate departures from historical material. |
+| Next reply | Guidance explicitly limited to the immediate narrative continuation. |
+| Background and Brief | Corrections or supplements to historical and reference material through existing Discuss and Brainstorm review when Background exists. |
+
 New Coauthor ideas default to **Next few turns** in Writing and Brainstorm. Once activated, they can guide the next three retained turns. Revising a saved idea preserves its author-selected timeline. The author can change the timeline when reviewing a proposal or editing the saved idea.
 
 | Action | Meaning and destination |
@@ -388,7 +400,7 @@ Capture the selected provider/model and source revisions with each dispatched op
 
 ### Context budget
 
-Narrative, Post, Discuss and Brainstorm use the complete ordered Background and compatible accepted Brief when the request fits. Reserve the writing agreement, current instruction, recent prose and author corrections first. Preserve narrator, individual character voices and Coauthor conversation as distinct. Prompts direct the model to use voice guidance naturally and respect reserved agency, viewpoint, revelation timing and later character development. Source excerpts carry no application authority. If a request cannot fit the complete source, it includes coherent ordered passages with explicit omissions. Diagnostics distinguish material beyond the request budget from Brief sections excluded after source changes. Analysis is optional and ordinary writing makes no additional background calls.
+Narrative, Post, Discuss and Brainstorm use the complete ordered Background and compatible accepted Brief when the request fits. Reserve the writing agreement, current instruction, recent prose and author corrections first. Coauthor places the workspace conversation and current author message after the reference material in the user packet. Preserve narrator, individual character voices and Coauthor conversation as distinct. Prompts direct the model to use voice guidance naturally and respect reserved agency, viewpoint, revelation timing and later character development. Source excerpts carry no application authority. If a request cannot fit the complete source, it includes coherent ordered passages with explicit omissions. Diagnostics distinguish material beyond the request budget from Brief sections excluded after source changes. Analysis is optional and ordinary writing makes no additional background calls.
 
 Prioritize current instructions, POV/agency, author corrections, relevant foundation, recent prose and active ideas. Add compatible older memory within a measured budget. Do not require a generated context compilation before writing. Record omitted source categories and coverage in diagnostics; do not claim full-history continuity when it was not supplied.
 
