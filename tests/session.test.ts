@@ -565,6 +565,44 @@ test('an idea-only Post can be edited in Later and discussed using its exact sav
   local.db.close();
 });
 
+test.each(['writing', 'brainstorm'] as const)('admits a direct idea-only answer in %s with its ordinary authority', async workspace => {
+  const text = 'Ada returns the borrowed coat with the loose button sewn back on.';
+  const author = 'How could Ada end the visit without saying anything sentimental?';
+  const complete = vi.fn<Completion>(async () => JSON.stringify({ reply: '', ideas: [{ text, type: 'emotional-glimmer' }] }));
+  const { local, scope, session } = await story(complete);
+  await session.discuss(workspace, undefined, undefined, author);
+  expect(complete).toHaveBeenCalledTimes(1);
+  const sent = complete.mock.calls[0][0];
+  expect(sent.task).toBe(workspace === 'writing' ? 'discuss' : 'brainstorm');
+  expect(JSON.parse(sent.messages[1].content).currentAuthor).toBe(author);
+  expect(sent.messages[0].content).toContain('may stand on its own with an empty reply string');
+  expect(sent.messages[0].content).not.toContain('Automatic conversation:');
+  await session.lock();
+  const reopened = await Repository.unlock(local, 'synthetic writing test');
+  const saved = await reopened.source(scope);
+  expect(saved[workspace].at(-1)).toMatchObject({ kind: 'partner', text: '', proposals: [{
+    kind: 'idea', text, state: 'later', ideaType: 'emotional-glimmer',
+  }] });
+  expect(saved.ideas).toEqual(workspace === 'brainstorm' ? [expect.objectContaining({ text, state: 'later', ideaType: 'emotional-glimmer' })] : []);
+  expect(saved.facts).toEqual([]);
+  expect(saved.directions).toEqual([]);
+  reopened.clear();
+  local.db.close();
+});
+
+test('a blank Discuss with an unusable idea still gets bounded corrective feedback', async () => {
+  const complete = vi.fn<Completion>()
+    .mockResolvedValueOnce(JSON.stringify({ reply: '', ideas: [{ target: 'not-a-saved-idea', text: 'Keep the coat.' }] }))
+    .mockResolvedValueOnce(JSON.stringify({ reply: 'I would let her return it quietly.' }));
+  const { local, session } = await story(complete);
+  await session.discuss('writing', undefined, undefined, 'What would Ada do with the coat?');
+  expect(complete).toHaveBeenCalledTimes(2);
+  expectCorrection(complete.mock.calls[0][0].messages, complete.mock.calls[1][0].messages, ['reply']);
+  expect(session.snapshot.source?.writing.at(-1)).toMatchObject({ text: 'I would let her return it quietly.', proposals: [] });
+  await session.lock();
+  local.db.close();
+});
+
 test('combined local failure leaves both drafts and dispatches zero requests', async () => {
   const complete: Completion = vi.fn(async () => 'A reply.');
   const { local, repo, session } = await story(complete);

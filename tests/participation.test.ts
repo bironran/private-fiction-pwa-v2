@@ -143,12 +143,28 @@ test('counts retained conversation separately from idea exposure and bounds turn
     opportunities: { global: 'important', small: 'worthwhile', medium: 'interesting', large: 'important' } });
   expect(decide('natural', 'natural').threshold).toBe('interesting');
   expect(decide('chatty', 'inventive').threshold).toBe('worthwhile');
+  const captured = packet('post', source, emptyDerived(), undefined, undefined, undefined, { post: decide('quiet', 'selective') });
+  expect(captured.messages[0].content).toContain('only critical contributions will be shown');
+  expect(captured.messages[0].content).toContain('small worthwhile, medium interesting, large important');
   expect(decide('quiet', 'selective', now - 90_000).threshold).toBe('critical');
   expect(decide('quiet', 'selective', now + 60_000_000).threshold).toBe('important');
   source.turns[1] = { ...source.turns[1], version: 'replacement' };
   expect(decide('quiet', 'selective').opportunities.global).toBe('worthwhile');
   source.turns = source.turns.slice(0, 2);
   expect(decide('natural', 'natural').threshold).toBe('important');
+});
+
+test('a run without ideas sends worthwhile opportunities alongside a strict conversation threshold', () => {
+  const source = history(6);
+  source.partnership.participation = { conversation: 'quiet', ideas: 'selective' };
+  source.writing.push(post('recent conversation', 'v4', reply));
+  const gate = postGate(source, now);
+  expect(gate).toMatchObject({ threshold: 'critical', ideaFreeTurns: 5,
+    opportunities: { global: 'worthwhile', small: 'worthwhile', medium: 'worthwhile', large: 'worthwhile' } });
+  const prepared = packet('post', source, emptyDerived(), undefined, undefined, undefined, { post: gate });
+  expect(prepared.messages[0].content).toContain('small worthwhile, medium worthwhile, large worthwhile');
+  expect(prepared.messages[0].content).toContain('A worthwhile opportunity welcomes a useful detail at that scale.');
+  expect(JSON.parse(prepared.messages[1].content)).not.toHaveProperty('recentPresentedIdeas');
 });
 
 test('maps each idea locally and adapts slowly to deduplicated retained Writing receipts', () => {

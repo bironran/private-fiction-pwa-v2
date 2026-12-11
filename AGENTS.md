@@ -24,6 +24,8 @@ At natural milestones, especially after repeated repairs or expanding shared mac
 
 Quality experiments: use the actual successful Gemma configuration (use the self-contained configuration and evidence in `docs/V1-QUALITY.md`), not Qwen as a proxy. Compare practical story/partner quality and representative misses against v1; metrics and thresholds are diagnostic unless there is a concrete integrity, security, authority, budget or non-negotiable semantic gate. A/B inputs may be held constant within a comparison; revise prompts, fixtures and rubrics between comparisons. Hypothesis → small experiment → inspect output → learn → revise. No formal qualification campaigns for every iteration. Describe mock, live-service and physical-device evidence accurately.
 
+Run live model checks only when the owner explicitly asks for them. Follow the [live model test instructions](README.md#live-model-checks) and keep routine test commands provider-free.
+
 ## Evidence and reports
 
 Report in plain language first: attempted, result, meaning for the writer, practically good/bad/mixed, decision needed (if any). Then technical evidence. For material LLM failures include the smallest exact relevant causal chain: before state/context → material request → visible response/candidate → transport/parser/admission/commit behavior → resulting state → next request/response if propagated. Distinguish model, transport, validator, persisted state and downstream behavior. One representative chain per distinct root cause; summarize repeated cases. No credentials or hidden reasoning; bounded excerpts, not bulk logs or only aggregate scores.

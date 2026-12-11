@@ -118,6 +118,7 @@ test('each wire task defines the supplied material and retains its authority bou
   author.text = projectSuggestionRequest;
   const project = request('brainstorm');
   expect(project.system).toMatch(/one complete Foundation proposal and one Opening proposal.*no ideas/);
+  expect(project.system).not.toContain('Capture concrete possibilities worth returning to in ideas');
   expect(project.user.openingDraft).toBe(source.opening);
   expect(request('summary').system).toContain('Acceptance is a separate author action');
   expect(request('summary').user.discussion[0].text).toContain('Raw brainstorm');

@@ -5,7 +5,7 @@ const passphrase = 'local synthetic passphrase';
 const syntheticKey = 'synthetic-never-remote-key';
 
 type Call = { task: string; user: Record<string, unknown> };
-async function fakeProvider(page: Page) {
+async function fakeProvider(page: Page, brainstormReply = 'We could give the brass key a previous owner.') {
   const calls: Call[] = [];
   let failNarrative = false;
   let heldNarrative: Promise<void> | undefined;
@@ -34,7 +34,7 @@ async function fakeProvider(page: Page) {
       ].join('') }).catch(error => { if (!held) throw error; });
     }
     const content = task === 'post' ? { reply: 'I want the radio to go quiet before she answers.', ideas: [{ text: 'Wait through one silent beat.' }], changes: [] }
-      : task === 'brainstorm' ? { text: 'We could give the brass key a previous owner.', ideas: [{ possibility: 'The brass key once belonged to a pilot.', target: null }] }
+      : task === 'brainstorm' ? { reply: brainstormReply, ideas: [{ text: 'The brass key once belonged to a pilot.', target: null, type: 'world-background' }] }
         : task === 'summary' ? { text: 'Keep the key as an unresolved possibility.' }
           : task === 'memory' ? { notes: ['Orla folded the map.'] } : task === 'foundation' ? { characters: ['Orla'] }
             : { reply: 'A quiet arrival would make room for her answer.', ideas: [], changes: [] };
@@ -674,8 +674,8 @@ test('desktop writes, accepts, combines, recovers and reopens encrypted', async 
   await expect(page.getByText('The signal flickered once.', { exact: false })).toHaveCount(2);
 });
 
-test('Brainstorm retains epochs, immediate ideas and immutable summary across workspaces', async ({ page }, testInfo) => {
-  const fake = await fakeProvider(page);
+test('Brainstorm retains epochs, saves an idea-only answer and shares the accepted summary', async ({ page }, testInfo) => {
+  const fake = await fakeProvider(page, '');
   await setup(page, 'Harbor weather');
   const story = page.getByLabel('Story draft');
   await story.fill('We waited by the harbor.');
@@ -689,6 +689,7 @@ test('Brainstorm retains epochs, immediate ideas and immutable summary across wo
   await expect(page.getByRole('button', { name: /^Turn 1:/ })).toBeVisible();
   await expect(page.getByText('The brass key once belonged to a pilot.', { exact: true })).toBeVisible();
   await expect(page.getByRole('region', { name: 'Ideas' }).getByText('Next few turns', { exact: true })).toBeVisible();
+  expect(fake.calls.filter(call => call.task === 'brainstorm')).toHaveLength(1);
   await expect(page.getByText('Summary recommended', { exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('brainstorm-summary-recommended.png') });
   await page.getByLabel('Brainstorm draft').press('Control+Enter');

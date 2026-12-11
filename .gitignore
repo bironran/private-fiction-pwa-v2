@@ -5,6 +5,7 @@ firebase-debug.log*
 playwright-report/
 test-results/
 .env*
+/venice.env
 *.local
 *.zip
 *.vault

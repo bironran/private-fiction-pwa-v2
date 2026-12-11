@@ -134,7 +134,9 @@ Desktop panes may be resized horizontally and scroll independently; their vertic
 <a id="s03"></a>
 ## S03 — Coauthor: conversation with actionable proposals
 
-The partner should contribute ideas naturally. Cards are for actual changes, not a compulsory format for every remark.
+Coauthor is an active creative partner in Writing and Brainstorm. It brings its own curiosity and taste, follows overlooked details and consequences, and offers concrete possibilities. A gesture, habit, joke, custom or quiet scene can merit preserving alongside larger developments. Conversation follows what the author brings. Appreciation and analysis belong when they help the collaboration. Brief replies and quiet Post outcomes are valid.
+
+Use structured ideas for concrete, worthwhile possibilities arising from discussion or the unfolding story, including unsolicited ideas for later scenes. An idea can accompany a reply or stand on its own. Direct Discuss and Brainstorm respond to the author with conversational text or a valid idea that answers the request. A wholly blank direct answer still uses ordinary response recovery. The dedicated Foundation and Opening setup request retains its own reply and proposal contract. Writing ideas are reviewable, and Brainstorm uses the immediate-save rules in S04. New ideas default to Later and remain speculative. Revisit existing ideas in light of their current disposition.
 
 New Coauthor ideas default to **Next few turns** in Writing and Brainstorm. Once activated, they can guide the next three retained turns. Revising a saved idea preserves its author-selected timeline. The author can change the timeline when reviewing a proposal or editing the saved idea.
 
@@ -175,7 +177,7 @@ Coauthor names one creative type on each new idea or substantial revision. The a
 | Medium | `scene`, `atmosphere`, `world-background` |
 | Large | `character-development`, `relationship-development`, `plot`, `world-rules` |
 
-Post receives three independent scope opportunities plus one overall opportunity. The app derives them from the idea preference, retained Writing proposals, bounded elapsed time and weak recent signals from deduplicated acceptance, dismissal and linked discussion. Small stays available when recent proposals concentrate on larger ideas. Only presented ideas spend exposure. Legacy or invalid types stay unclassified and affect only overall exposure. The model receives semantic guidance, and the app applies ordinary structure, target, count and review rules to valid proposals. Ideas carry no importance or model-assigned scope. Requested ideas, Brainstorm and routine lifecycle suggestions use their ordinary paths. The only new idea metadata in source is the optional type on visible proposals and linked saved ideas.
+Post receives three independent scope opportunities plus one overall opportunity. The app derives them from the idea preference, retained Writing proposals, bounded elapsed time and weak recent signals from deduplicated acceptance, dismissal and linked discussion. Small stays available when recent proposals concentrate on larger ideas. Only presented ideas spend exposure. Legacy or invalid types stay unclassified and affect only overall exposure. Each scope's opportunity guides the model independently of the reply threshold. A worthwhile opportunity welcomes useful ideas at that scale. The app applies ordinary structure, target, count and review rules to valid proposals. Ideas carry no importance or model-assigned scope. Requested ideas, Brainstorm and routine lifecycle suggestions use their ordinary paths. The only new idea metadata in source is the optional type on visible proposals and linked saved ideas.
 
 <a id="s04"></a>
 ## S04 — Brainstorm & reusable new-story projects

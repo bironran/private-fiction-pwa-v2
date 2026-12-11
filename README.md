@@ -59,6 +59,12 @@ npm run test:browser
 
 See [current engineering status](docs/WORK-STATE.md) for coverage and validation limits.
 
+### Live model checks
+
+Run live model checks manually and only on explicit request. The ordinary unit and browser suites run without provider access. For a requested check, use an ignored root `venice.env` containing the Venice API key on one line. Keep the key out of commits, request captures and terminal output. Use Venice `google-gemma-4-31b-it` with reasoning Off unless the request specifies another configuration.
+
+Use synthetic story material and the existing app request path. For a prompt comparison, hold the story, settings and provider configuration constant. Review complete replies and ideas in context, then verify what the app admitted. Record the request count and token usage against the authorized budget.
+
 ## Project information
 
 - [Product specification](docs/SPEC.md), [implementation guide](docs/IMPLEMENTATION.md) and [deferred roadmap](docs/review/improvements/README.md).

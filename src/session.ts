@@ -72,16 +72,12 @@ const samePostAuthority = (left: Source, right: Source) => left.id === right.id 
 function replyFor(object: Record<string, unknown>, key: string, stage: Task, state: Source, author?: Message, prompt?: Prompt): Reply {
   const reply = object.reply === undefined ? object.text : object.reply;
   const issues: ValidationIssue[] = [];
-  const expected = stage === 'post' ? 'Return a reply string of at most 24,000 characters.' : 'Return a nonempty reply string of at most 24,000 characters.';
+  const expected = 'Return a reply string of at most 24,000 characters.';
   if (typeof reply !== 'string') issues.push({ field: 'reply', problem: 'Reply is missing or is not a string.', expected });
-  else {
-    if (reply.length > 24_000) issues.push({ field: 'reply', problem: 'Reply is too long.', expected });
-    if (stage !== 'post' && !reply.trim()) issues.push({ field: 'reply', problem: 'Reply is blank.', expected });
-  }
+  else if (reply.length > 24_000) issues.push({ field: 'reply', problem: 'Reply is too long.', expected });
   const { ideas: proposedIdeas = [], changes: proposedChanges = [] } = object;
   const ideas = boundedResponseList(proposedIdeas, 'ideas', 2, issues);
   const changes = boundedResponseList(proposedChanges, 'changes', 2, issues);
-  if (issues.length || typeof reply !== 'string') throw new ResponseValidationError('Coauthor returned an invalid proposal envelope', issues);
   const proposals: Proposal[] = [];
   const ideaTypes: Reply['ideaTypes'] = [];
   const projectSetup = stage === 'brainstorm' && state.kind === 'project' && author?.text === projectSuggestionRequest;
@@ -101,6 +97,11 @@ function replyFor(object: Record<string, unknown>, key: string, stage: Task, sta
     ideaTypes.push(classification);
     proposals.push({ id: `${key}/idea/${proposals.length}`, kind: 'idea', text, state: explicitNow ? 'now' : target?.state ?? 'later', target: target?.id, before: target?.text, beforeState: target?.state, ideaType: classification.type });
   }
+  if (typeof reply === 'string' && !reply.trim() && stage !== 'post' && (projectSetup || !ideaTypes.length)) {
+    issues.unshift({ field: 'reply', problem: 'Reply is blank.',
+      expected: projectSetup ? 'Return a nonempty reply for project setup.' : 'Return a nonempty reply or a valid creative idea that answers the author.' });
+  }
+  if (issues.length || typeof reply !== 'string') throw new ResponseValidationError('Coauthor returned an invalid proposal envelope', issues);
   const reading = prompt && (stage === 'brainstorm' || stage === 'discuss') && state.background?.length
     ? JSON.parse(prompt[1].content) : undefined;
   for (const entry of changes) {
