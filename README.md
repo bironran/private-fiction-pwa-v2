@@ -19,6 +19,10 @@ Private Fiction is free and open source. It stores writing in a local encrypted 
 | <a href="https://www.youtube.com/watch?v=VJP6QNtsfYs"><img src="public/showcase/story-builder.webp" width="200" alt="Watch Every story starts somewhere on YouTube"></a> | **Every story starts somewhere** · Story Builder · 1:14<br>Turn a single premise into a world and an opening you both helped shape. |
 | <a href="https://www.youtube.com/watch?v=LAmrR6IonA0"><img src="public/showcase/story-builder-background.webp" width="200" alt="Watch Return to a world you love on YouTube"></a> | **Return to a world you love** · Story Builder + Background · 1:18<br>Bring an established world into the conversation and decide where its story goes next. |
 
+## How Private Fiction works
+
+![The narrative engine writes the next story turn. Coauthor discusses it outside the fiction, Memory updates remembered facts one turn later, and Brainstorm explores future ideas in a separate thread.](docs/how-private-fiction-works.png)
+
 ## Run locally
 
 Use Node 22.12 or later and install this repository’s dependencies.
