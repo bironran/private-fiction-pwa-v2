@@ -110,19 +110,31 @@ export class LocalDatabase {
   }
 
   static async openForCopy(name: string, create = false) {
-    const connection = indexedDB.open(name, databaseVersion);
+    // Inspect an existing database without requesting a version change.
+    const connection = create ? indexedDB.open(name, databaseVersion) : indexedDB.open(name);
     let absent = false;
-    connection.onupgradeneeded = event => {
-      absent = event.oldVersion === 0;
-      if (absent && create) connection.result.createObjectStore('records');
-      else connection.transaction!.abort();
-    };
-    const db = await request(connection).catch(error => {
-      if (absent && error?.name === 'AbortError' && !create) return undefined;
-      if (error?.name === 'VersionError' || error?.name === 'AbortError') {
-        throw new Error('This vault uses an incompatible local storage version.');
-      }
-      throw error;
+    let blocked = false;
+    const db = await new Promise<IDBDatabase | undefined>((resolve, reject) => {
+      connection.onupgradeneeded = event => {
+        absent = event.oldVersion === 0;
+        if (absent && create && !blocked) connection.result.createObjectStore('records');
+        else connection.transaction!.abort();
+      };
+      connection.onblocked = () => {
+        blocked = true;
+        reject(new Error('Close the other vault tab before trying again.'));
+      };
+      connection.onsuccess = () => {
+        if (blocked) connection.result.close();
+        else resolve(connection.result);
+      };
+      connection.onerror = () => {
+        const error = connection.error;
+        if (absent && !create && error?.name === 'AbortError') resolve(undefined);
+        else if (error?.name === 'VersionError' || error?.name === 'AbortError') {
+          reject(new Error('This vault uses an incompatible local storage version.'));
+        } else reject(error);
+      };
     });
     if (!db) return undefined;
     if (db.version !== databaseVersion || db.objectStoreNames.length !== 1 || !db.objectStoreNames.contains('records')) {
@@ -368,17 +380,29 @@ export class LocalDatabase {
       let reason: unknown;
       transaction.oncomplete = () => resolve();
       transaction.onabort = () => reject(reason ?? transaction.error ?? new Error('The vault replacement was interrupted.'));
-      const read = store.get(headerKey);
-      read.onsuccess = () => {
+      const abort = (error: unknown) => {
+        reason = error;
+        transaction.abort();
+      };
+      const replace = () => {
         try {
-          if ((read.result as Header | undefined)?.vault !== expected) throw new Error('The destination vault changed.');
           store.clear();
           for (const [key, value] of records) store.put(value, key);
-        } catch (error) {
-          reason = error;
-          transaction.abort();
-        }
+        } catch (error) { abort(error); }
       };
+      if (expected === undefined) {
+        const count = store.count();
+        count.onsuccess = () => {
+          if (count.result) abort(new Error('The destination contains records without an authenticated vault. No records were replaced.'));
+          else replace();
+        };
+      } else {
+        const read = store.get(headerKey);
+        read.onsuccess = () => {
+          if ((read.result as Header | undefined)?.vault !== expected) abort(new Error('The destination vault changed.'));
+          else replace();
+        };
+      }
     });
     this.clearVaultAuthorization(expected);
   }

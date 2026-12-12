@@ -145,3 +145,31 @@ test('older source packs stay sealed during steady edits and a verified optimiza
   }
   local.db.close();
 });
+
+test('vault copy preserves orphaned records and never upgrades an incompatible database', async () => {
+  const name = id();
+  expect(await LocalDatabase.openForCopy(name)).toBeUndefined();
+  expect((await indexedDB.databases()).some(db => db.name === name)).toBe(false);
+
+  const legacyName = id();
+  const legacy = await new Promise<IDBDatabase>((resolve, reject) => {
+    const open = indexedDB.open(legacyName, 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('records');
+    open.onsuccess = () => resolve(open.result);
+    open.onerror = () => reject(open.error);
+  });
+  let upgradeRequested = false;
+  legacy.onversionchange = () => { upgradeRequested = true; };
+  await expect(LocalDatabase.openForCopy(legacyName)).rejects.toThrow('incompatible local storage version');
+  expect(legacy.version).toBe(1);
+  expect(upgradeRequested).toBe(false);
+  legacy.close();
+
+  const destination = (await LocalDatabase.openForCopy(name, true))!;
+  const orphaned = { opened: { [id()]: { time: 10, stamp: id() } } };
+  await destination.commit([['3', orphaned]], []);
+  await expect(destination.replaceVault(undefined, [])).rejects.toThrow('without an authenticated vault');
+  expect(await destination.get('3')).toEqual(orphaned);
+  expect(await destination.header()).toBeUndefined();
+  destination.db.close();
+});
