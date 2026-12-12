@@ -1,14 +1,15 @@
 import { environment } from './environment';
 import { acceptedBriefSourceStatus, briefTokens, sourceTokens } from './background';
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { conversationModes, coveredMemory, defaultParticipation, eligibleVersions, memoryParts, foundationFields, id, ideaDurations, ideaModes, proposalIdeaDuration, replaceUnique, same, samples, storyVoices, uniqueTitle, viewpoints, type Entry, type Idea, type IdeaDuration, type Participation, type Settings, type Source, type Workspace } from './domain';
+import { conversationModes, coveredMemory, defaultParticipation, eligibleVersions, memoryParts, foundationFields, id, partnershipVoiceProblem, ideaDurations, ideaModes, proposalIdeaDuration, replaceUnique, same, samples, storyVoices, uniqueTitle, viewpoints, type Entry, type Idea, type IdeaDuration, type Participation, type Settings, type Source, type Workspace } from './domain';
 import type { Trace } from './diagnostics';
 import type { Panel } from './Panes';
 import type { Session } from './session';
 import { AIConnection, useAIConnection } from './AIConnection';
+import { CharacterCardDialog } from './CharacterCardDialog';
 import { DriveConnection } from './DriveConnection';
 import { Guide } from './Guide';
-import { VoiceExampleLink } from './VoiceExamples';
+import { FocalCharacterFields, NarrationFields } from './PartnershipFields';
 import { importanceLabels, importanceRank, type Importance } from './participation';
 import { sourceKey } from './repository';
 import type { Transfer } from './transfer';
@@ -291,16 +292,9 @@ function PartnershipPanel({ session, close, source }: Props & { source: Source }
     });
     const fixedViewpoint = value.voice === 'alternating-fixed' && characters.some(item => item.owner === 'coauthor' && item.name === value.fixedViewpoint) ? value.fixedViewpoint : undefined;
     const authorViewpoint = characters.find(item => item.owner === 'author' && item.name === value.authorViewpoint)?.name;
-    if (value.voice === 'alternating-fixed' && !fixedViewpoint) {
-      setFormError('Choose a Coauthor-controlled character for the fixed AI viewpoint.');
-      return;
-    }
-    if (value.voice === 'alternating-first-second' && characters.filter(item => item.owner === 'author').length !== 1) {
-      setFormError('Alternating first/second person uses one author-controlled character.');
-      return;
-    }
-    if (value.voice === 'shared-first' && !authorViewpoint && characters.filter(item => item.owner === 'author').length !== 1) {
-      setFormError('Choose the author-controlled character whose viewpoint you share.');
+    const problem = partnershipVoiceProblem({ ...value, characters });
+    if (problem) {
+      setFormError(problem);
       return;
     }
     void session.changeSource(current => ({ ...current, partnership: { ...value, characters, fixedViewpoint,
@@ -310,21 +304,7 @@ function PartnershipPanel({ session, close, source }: Props & { source: Source }
       authorViewpoint: authorViewpoint ?? (value.voice === 'alternating-first-second' || value.voice === 'shared-first' ? characters.find(item => item.owner === 'author')?.name : undefined) } }),
     true, characters.length ? `Characters\n${characters.map(item => item.name).join('\n')}` : undefined).then(saved => { if (saved) close(); });
   }}>
-    <fieldset><legend>Narration and control</legend>
-      <label>Narrative voice<select name="narrative-voice" disabled={session.readOnly} value={value.voice} onChange={event => setValue({ ...value, voice: event.target.value as Source['partnership']['voice'] })}>
-        {Object.entries(storyVoices).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-        {!(value.voice in storyVoices) && <option value={value.voice}>{value.voice === 'first' ? 'Selected first person' : value.voice === 'second' ? 'Second person' : 'Coauthor first person'} (saved preset)</option>}
-      </select></label>
-      <VoiceExampleLink voice={value.voice}>Narrative voice examples</VoiceExampleLink>
-      <label>Tense<select name="tense" disabled={session.readOnly} value={value.tense ?? 'text'} onChange={event => setValue({ ...value, tense: event.target.value as Source['partnership']['tense'] })}>
-        <option value="text">Use text</option><option value="past">Past</option><option value="present">Present</option>
-      </select></label>
-      <label>Coauthor agency over your characters<select name="coauthor-agency" disabled={session.readOnly} value={value.agency} onChange={event => setValue({ ...value, agency: event.target.value as Source['partnership']['agency'] })}>
-        <option value="minimal">Minimal · you write meaningful choices</option><option value="shared">Shared · ordinary actions and dialogue</option>
-        <option value="broad">Broad · substantial co-writing</option>
-      </select></label>
-      <label className="check"><input name="limited-viewpoint" type="checkbox" disabled={session.readOnly} checked={value.limited} onChange={event => setValue({ ...value, limited: event.target.checked })} /> Limit narration to viewpoint knowledge</label>
-    </fieldset>
+    <NarrationFields value={value} setValue={setValue} disabled={session.readOnly} />
     <fieldset disabled={session.readOnly}><legend>Character ownership</legend>
       {value.characters.map((character, index) => <div className="character" key={index}>
         <input name={`character-name-${index}`} aria-label="Character name" value={character.name} maxLength={120} onChange={event => setValue({ ...value, characters: value.characters.map((item, i) => i === index ? { ...item, name: event.target.value } : item) })} />
@@ -334,14 +314,7 @@ function PartnershipPanel({ session, close, source }: Props & { source: Source }
         <button type="button" aria-label="Remove character" onClick={() => setValue({ ...value, characters: value.characters.filter((_, i) => i !== index) })}>×</button>
       </div>)}
       <button type="button" className="outline" onClick={() => setValue({ ...value, characters: [...value.characters, { name: '', owner: 'author' }] })}>Add character</button>
-      {value.voice === 'alternating-fixed' && <label>Fixed AI character<select name="fixed-viewpoint" value={value.fixedViewpoint ?? ''} onChange={event => setValue({ ...value, fixedViewpoint: event.target.value })}>
-        <option value="">Choose a Coauthor-controlled character</option>
-        {value.characters.filter(item => item.owner === 'coauthor' && item.name.trim()).map((item, index) => <option key={index} value={item.name.trim()}>{item.name.trim()}</option>)}
-      </select></label>}
-      {value.voice === 'shared-first' && <label>Shared character<select name="shared-viewpoint" value={value.authorViewpoint ?? ''} onChange={event => setValue({ ...value, authorViewpoint: event.target.value })}>
-        <option value="">Choose an author-controlled character</option>
-        {value.characters.filter(item => item.owner === 'author' && item.name.trim()).map((item, index) => <option key={index} value={item.name.trim()}>{item.name.trim()}</option>)}
-      </select></label>}
+      <FocalCharacterFields value={value} setValue={setValue} disabled={session.readOnly} />
       {suggestions.length > 0 && <details><summary>Names from the foundation</summary>
         <div className="actions">{suggestions.map(name => <button type="button" key={name} onClick={() => setValue({ ...value, characters: [...value.characters, { name, owner: 'author' }] })}>{name}</button>)}</div>
       </details>}
@@ -520,6 +493,9 @@ export function Panels(props: Props) {
     settings={() => open({ kind: 'settings', driveData: true })} />;
   if (panel.kind === 'import') return <ImportPanel {...props} />;
   if (panel.kind === 'new') return <NewStoryPanel {...props} />;
+  if (panel.kind === 'character-cards') return panel.from === 'new' || source
+    ? <CharacterCardDialog key={panel.from} session={session} source={panel.from === 'new' ? undefined : source}
+      reference={panel.from === 'background'} close={close} switchWorkspace={switchWorkspace} /> : null;
   if (!source) return null;
   if (panel.kind === 'extracted-foundation') {
     const fields = foundationFields(source, session.snapshot.derived);
@@ -703,20 +679,28 @@ export function Panels(props: Props) {
   </form></Dialog>;
 }
 
-function NewStoryPanel({ session, close, switchWorkspace }: Props) {
+function NewStoryPanel({ session, open, close, switchWorkspace }: Props) {
   const [kind, setKind] = useState<Entry['kind']>('story');
+  const [error, setError] = useState('');
   return <Dialog title="New story" close={close}><form onSubmit={event => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const opening = field(data, 'opening');
-    void session.create(field(data, 'title'), kind, source => ({ ...source, opening }))
-      .then(() => { switchWorkspace(kind === 'project' ? 'brainstorm' : 'writing'); close(); });
+    setError('');
+    void session.create(field(data, 'title'), kind, source => ({ ...source, opening })).then(saved => {
+      if (saved) { switchWorkspace(kind === 'project' ? 'brainstorm' : 'writing'); close(); }
+      else setError(session.snapshot.error || 'This story or project could not be created.');
+    });
   }}>
     <label>Title<input name="title" maxLength={180} autoFocus required /></label>
     <label>Start with<select name="story-kind" value={kind} onChange={event => setKind(event.target.value as Entry['kind'])}>
       <option value="story">Blank story</option><option value="project">Reusable Brainstorm project</option>
     </select></label>
     {kind === 'project' && <label>Existing text <span className="muted">(optional)</span><textarea name="opening" maxLength={32_000} placeholder="Paste prose to use as the project opening." /></label>}
-    {button('Create', session.readOnly)}
+    {error && <p className="warning" role="alert">{error}</p>}
+    <div className="actions">
+      {button('Create', session.readOnly)}
+      <button type="button" className="outline" disabled={session.readOnly} onClick={() => open({ kind: 'character-cards', from: 'new' })}>From character card…</button>
+    </div>
   </form></Dialog>;
 }

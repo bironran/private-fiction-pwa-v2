@@ -63,6 +63,7 @@ export function GuideChapter({ chapter }: { chapter: number }) {
     </>;
     case 4: return <>
       <h4>Foundation</h4>
+      <p>To start with a character, choose <strong>From character card…</strong> when creating a story. You can also import an original PNG or JSON card from Foundation or Background in Brainstorm → Memory. Review who controls the character, choose their role in the story, and edit their description and voice examples. You can select a greeting for a new story or a project opening, and add selected lore as Background. Voice examples illustrate how a character speaks. Only the opening you approve for a new story becomes part of its narrative.</p>
       <p>Describe your world, characters, relationships, premise and writing preferences in ordinary language.</p>
       <p className="card guide-example">Mara is a retired detective in a small coastal town. She hides her anxiety behind dry humor. Keep dialogue understated and tension gradual.</p>
       <p>Edit the foundation yourself, or ask Coauthor in Writing or Brainstorm to suggest changes. Review changes before accepting them. Brainstorm gives you room to develop the larger foundation.</p>

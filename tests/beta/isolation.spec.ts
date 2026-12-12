@@ -7,6 +7,7 @@ import { draftKey, LocalDatabase, Repository } from '../../src/repository';
 import { decodeTransfer } from '../../src/transfer';
 import { readFile } from 'node:fs/promises';
 import { DriveFixture } from '../driveFixture';
+import { cardChunk, elara, png } from '../fixtures/characterCards';
 
 const main = 'private-fiction-v2-local';
 const beta = 'private-fiction-v2-beta-local';
@@ -293,6 +294,21 @@ test('retained root and beta run independently, copy in both directions, and reo
     { stable: stableConsent + stableFixture.vault, beta: betaConsent + betaFixture.vault, token: stableToken }))
     .toEqual(['stable consent fixture', null, 'stable fallback fixture']);
   await unlock(page, betaPassword);
+  await page.getByRole('button', { name: 'Original main', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm' }).click();
+  await page.getByRole('button', { name: 'Memory', exact: true }).click();
+  const memory = page.getByRole('region', { name: 'Memory', exact: true });
+  await memory.getByRole('button', { name: 'Import character card…' }).click();
+  const importing = page.getByRole('dialog', { name: 'Import character cards' });
+  await importing.getByLabel('Choose PNG or JSON cards').setInputFiles({
+    name: 'elara.png', mimeType: 'image/png', buffer: png(cardChunk('chara', elara)),
+  });
+  await importing.getByRole('combobox', { name: 'Ownership' }).selectOption('coauthor');
+  await importing.getByRole('button', { name: 'Review import' }).click();
+  await importing.getByRole('button', { name: 'Save import' }).click();
+  await expect(importing).toBeHidden();
+  await expect(memory.getByRole('textbox', { name: 'Foundation' })).toHaveValue(/Elara Voss distrusts strangers/);
+  expect(await records(page, main)).toEqual(stableBefore);
   const driveSettings = await settings(page);
   await driveSettings.getByRole('button', { name: 'Drive & data' }).click();
   await driveSettings.getByRole('button', { name: 'Connect Google Drive' }).click();
@@ -316,6 +332,9 @@ test('retained root and beta run independently, copy in both directions, and reo
   expect(back.sync).toBeUndefined();
   expect(back.token).toBeUndefined();
   expect(back.globals.settings.keys).toEqual({ venice: 'Original main-key' });
+  expect(back.story.foundation).toContain('Elara Voss distrusts strangers');
+  expect(back.story.partnership.characters).toContainEqual({ name: 'Elara Voss', owner: 'coauthor' });
+  expect(back.memory?.batches[0].additions?.[0].text).toBe('The tide is turning.');
   await page.goto('/');
   await unlock(page, mainPassword);
   await page.getByRole('button', { name: 'Original main', exact: true }).click();
@@ -342,6 +361,9 @@ test('retained root and beta run independently, copy in both directions, and reo
   await expect(page.getByRole('heading', { name: 'Library', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Original main', exact: true }).click();
   await expect(page.getByText('Original main passage', { exact: true })).toBeVisible();
+  await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm' }).click();
+  await page.getByRole('button', { name: 'Memory', exact: true }).click();
+  await expect(memory.getByRole('textbox', { name: 'Foundation' })).toHaveValue(/Elara Voss distrusts strangers/);
 });
 
 test('copy refuses incomplete source, unknown profile and failed transactions', async ({ page, context }) => {

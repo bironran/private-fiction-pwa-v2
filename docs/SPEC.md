@@ -240,6 +240,14 @@ A new-story project has its own title, discussion, foundation, ideas and optiona
 | Existing-story reuse | “Create story generator” copies a reviewed foundation, Background and Brief when included, and selected ideas into an independent generator. |
 | Opening and canon | The user separately approves the opening and initial facts. Suggestions in discussion alone are not canonical events. |
 
+### Import character cards
+
+Choose **From character card…** in the Library’s New story dialog, or **Import character card…** in Brainstorm → Memory under Foundation or Background. Import locally from UTF-8 JSON or original PNG with standard uncompressed `chara` or `ccv3` text metadata. Support flat V1, wrapped V2 and the core of V3. A usable V3 chunk takes precedence in a dual-format PNG. A usable legacy fallback is identified before save. Imports accept up to 32 files and 20 MiB per selection, with a 2 MiB decoded JSON limit per card. Unsupported formats and malformed files receive local feedback.
+
+Review the names, editable text, optional lore, and any ownership or POV changes. Only `{{char}}` and `{{user}}` have substitutions. The importer leaves other macros literal and excludes runtime overrides, triggers, assets and extensions. An adopted card contributes editable starting characterization and illustrative dialogue to Foundation. Reference-only cards and selected lore contribute ordinary Background. Reference-only imports preserve ownership and POV. Existing stories keep all retained passages. New stories may start with one explicitly chosen and edited greeting as an authored passage. Story Builder keeps it as a draft for the normal create review.
+
+An import saves reviewed material and any approved agreement changes together in the ordinary author source. The importer uses existing story, export, backup, Memory and sync formats. No model or network connection is required. Agreement, retained story and author corrections govern subsequent writing. Dialogue examples and unadopted openings or references do not establish story events. Use current developments when they supersede starting character tendencies.
+
 ### Save behavior [R03]: debounce and contiguous queue coalescing
 
 Save submitted discussion and accepted edits. **All repeated saves debounce**: coalesce consecutive pending saves for the same actual stream (including story/project identity) into one merged operation. Preserve enqueue order at boundaries between streams. Never pull a later save backward across an intervening save on a different stream.

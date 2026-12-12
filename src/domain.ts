@@ -71,6 +71,19 @@ export interface Partnership {
   personality: Personality;
   participation?: Participation;
 }
+export function partnershipVoiceProblem(value: Pick<Partnership, 'characters' | 'voice' | 'fixedViewpoint' | 'authorViewpoint'>) {
+  const authors = value.characters.filter(item => item.owner === 'author');
+  if (value.voice === 'alternating-fixed' && !value.characters.some(item => item.owner === 'coauthor' && item.name === value.fixedViewpoint)) {
+    return 'Choose a Coauthor-controlled character for the fixed AI viewpoint.';
+  }
+  if (value.voice === 'alternating-first-second' && authors.length !== 1) {
+    return 'Alternating first/second person uses one author-controlled character.';
+  }
+  if (value.voice === 'shared-first' && authors.length !== 1 && !authors.some(item => item.name === value.authorViewpoint)) {
+    return 'Choose the author-controlled character whose viewpoint you share.';
+  }
+}
+
 export interface Personality { active: string; definitions: Record<string, { name: string; description: string }> }
 export const samples = {
   'Inventive partner': "Contribute concrete possibilities, take creative initiative, and be willing to leave a beat quiet. Build on the author's intent rather than constantly escalating.",
@@ -203,6 +216,9 @@ export function newSource(title: string, kind: Entry['kind'], settings: Settings
     }, facts: [], turns: [], ideas: [], writing: [], brainstorm: [], receipts: [], directions: [], opening: '', released: [],
   };
 }
+export const authoredOpening = (prose: string): Turn => ({
+  id: id(), version: id(), input: '', prose, mode: 'write', pov: '',
+});
 export const anchorOf = (source: Source): Anchor => ({
   version: latest(source.turns)?.version ?? null,
   ordinal: source.turns.length,

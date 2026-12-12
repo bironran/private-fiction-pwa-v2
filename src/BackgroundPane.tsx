@@ -80,9 +80,9 @@ function SectionCard({ section, previous, removed, source, open, comparison }: {
   </details>;
 }
 
-export function StoryFoundations({ source, session, view, choose, open, discuss, diagnostics, children }: {
+export function StoryFoundations({ source, session, view, choose, open, importCard, discuss, diagnostics, children }: {
   source: Source; session: Session; view: FoundationView; choose: (view: FoundationView) => void;
-  open: (panel: BackgroundPanel) => void; discuss: (candidate?: string) => void; diagnostics: (chain: string) => void; children: ReactNode;
+  open: (panel: BackgroundPanel) => void; importCard: (from: 'foundation' | 'background') => void; discuss: (candidate?: string) => void; diagnostics: (chain: string) => void; children: ReactNode;
 }) {
   const parts = source.background ?? [];
   const accepted = source.backgroundBrief;
@@ -98,7 +98,10 @@ export function StoryFoundations({ source, session, view, choose, open, discuss,
       {(['foundation', 'background', 'brief'] as const).map(tab => <button type="button" key={tab}
         aria-pressed={view === tab} onClick={() => choose(tab)}>{titles[tab]}</button>)}
     </nav>
-    {view === 'foundation' ? children : <>
+    {view === 'foundation' ? <>
+      <div className="actions background-actions"><button type="button" className="outline" disabled={session.readOnly} onClick={() => importCard('foundation')}>Import character card…</button></div>
+      {children}
+    </> : <>
       {view === 'background' ? <>
         <p className="background-intro">Reading material for Coauthor. Add earlier stories, summaries, world rules, character notes or voice references.</p>
         <div className="background-meta"><strong>{partsLabel(parts.length)} · ~{format(tokens)} tokens</strong>{!!parts.length && <span>Original text retained</span>}</div>
@@ -106,6 +109,7 @@ export function StoryFoundations({ source, session, view, choose, open, discuss,
         <div className="actions background-actions">
           <button type="button" className="outline" disabled={session.readOnly} onClick={() => open({ view: 'paste' })}>Paste text</button>
           <button type="button" className="outline" disabled={session.readOnly} onClick={() => open({ view: 'import' })}>Import text or ZIP</button>
+          <button type="button" className="outline" disabled={session.readOnly} onClick={() => importCard('background')}>Import character card…</button>
           <button type="button" className="primary" disabled={!canAnalyze} onClick={() => open({ view: accepted ? 'regenerate' : 'analyze' })}>{accepted ? 'Analyze again…' : 'Analyze & review'}</button>
         </div>
         {parts.length ? <><PartList parts={parts} open={part => open({ view: 'part', part })}

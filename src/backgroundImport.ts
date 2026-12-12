@@ -1,5 +1,6 @@
 import { Inflate } from 'fflate';
 import { newBackgroundPart, type BackgroundPart } from './background';
+import { updateCRC32 } from './crc32';
 
 const mib = 1024 * 1024;
 const maxBytes = 20 * mib;
@@ -8,11 +9,6 @@ const supported = /\.(txt|text|md)$/iu;
 const zipError = () => new Error('This ZIP is invalid or uses an unsupported format. Try an ordinary ZIP or select the text files separately.');
 const limitError = () => new Error('This import exceeds the 20 MiB or 300-entry safety limit. Select smaller batches of text files.');
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-const crcTable = Uint32Array.from({ length: 256 }, (_, index) => {
-  let crc = index;
-  for (let bit = 0; bit < 8; bit++) crc = crc & 1 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
-  return crc;
-});
 
 function compare(a: string, b: string) { return a < b ? -1 : a > b ? 1 : 0; }
 export function naturalBackgroundOrder(a: string, b: string) {
@@ -98,7 +94,7 @@ async function extract(bytes: Uint8Array, entry: ZipEntry, charge: (count: numbe
   const append = (chunk: Uint8Array) => {
     charge(chunk.length);
     size += chunk.length;
-    for (const value of chunk) crc = crcTable[(crc ^ value) & 255] ^ (crc >>> 8);
+    crc = updateCRC32(crc, chunk);
     chunks.push(chunk);
   };
   const end = entry.start + entry.compressed;

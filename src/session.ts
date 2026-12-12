@@ -1,6 +1,7 @@
 import { backgroundBasis, backgroundProposalCurrent, newBackgroundPart, readingMaterial, readReferences, remapBackground,
   reviseCorrections, type BackgroundPart, type BackgroundProposal, type BriefBasis,
   type BriefCandidate, type BriefSection } from './background';
+import { applyCharacterImport, characterImportParts, characterImportStale, importPlanProblem, type CharacterImportPlan } from './characterCardPlan';
 import { studyBackground, type BackgroundPacket } from './backgroundPrompts';
 import { DriveFiles } from './driveFiles';
 import { authorizeDrive, driveAccessToken, driveClientId, driveConfigured, driveOAuthReady, DrivePopupError, loadDriveOAuth, type DrivePrompt } from './driveOAuth';
@@ -8,7 +9,7 @@ import type { DriveSync, DriveConflict, Refresh } from './driveSync';
 import type { Stream } from './syncState';
 import { syncFailure, type SyncContext } from './syncDiagnostics';
 import {
-  anchorOf, compatibleBatches, coveredMemory, currentSummaryRevision, eligibleVersions, emptyDerived, emptyDrafts, foundationFields, generatedReply, id, ideaInScope, latest, limitedContinuity, memoryForPrompt, memoryParts, protectedVersion, summaryDiscussion, newSource, proposalIdeaDuration, remapSourceIds, replaceUnique, same, storyIdRemapper, uniqueTitle, viewpoints,
+  anchorOf, authoredOpening, compatibleBatches, coveredMemory, currentSummaryRevision, eligibleVersions, emptyDerived, emptyDrafts, foundationFields, generatedReply, id, ideaInScope, latest, limitedContinuity, memoryForPrompt, memoryParts, protectedVersion, summaryDiscussion, newSource, proposalIdeaDuration, remapSourceIds, replaceUnique, same, storyIdRemapper, uniqueTitle, viewpoints,
   type Activity, type Batch, type Model, type MemoryChange, type Derived, type Drafts, type Entry, type Globals, type Idea, type IdeaDuration, type IdeaState, type Message, type Proposal, type Receipt, type RemovedTurn, type RevisionAction, type RevisionCapture, type Settings, type Source, type Task, type Turn, type Workspace,
 } from './domain';
 import { Diagnostics, type ObservationStatus, type Trace } from './diagnostics';
@@ -1068,7 +1069,7 @@ export class Session {
         generated: generatedReply(turn) ? true : undefined, operation: undefined,
         discussion: turn.discussion ? messageIds.get(turn.discussion) : undefined }));
       if (original.kind === 'project' && kind === 'story' && options.opening && original.opening.trim()) {
-        turns.push({ id: id(), version: id(), input: '', prose: original.opening, mode: 'write', pov: '', operation: undefined, discussion: undefined });
+        turns.push(authoredOpening(original.opening));
       }
       const ideas = options.ideas ? original.ideas.map(idea => ({ ...idea, id: ideaIds.get(idea.id)!, proposal: undefined,
         source: idea.source ? versions.get(idea.source) ?? id() : undefined,
@@ -1322,6 +1323,41 @@ export class Session {
     } catch (error) {
       if (!this.closing && this.state.source?.id === scope) this.error(error);
       return false;
+    }
+  }
+
+  get characterImportBusy() {
+    return this.navigating || this.busy('narrative') || this.busy('post') || this.busy('discuss') ||
+      this.busy('brainstorm') || this.busy('summary');
+  }
+
+  async saveCharacterImport(original: Source, plan: CharacterImportPlan): Promise<string | undefined> {
+    const scope = original.id;
+    const problem = () => {
+      const current = this.state.source;
+      if (!current || this.closing || this.closed || this.readOnly || current.id !== scope) return 'Reopen the story in an editable tab to import.';
+      if (this.characterImportBusy) return 'Wait for the current writing action to finish before saving.';
+      if (this.unsavedEdit || this.state.driveConflicts[sourceKey(scope)]) return 'Resolve the pending story edit or conflict before saving.';
+      if (plan.foundation.trim() && this.materialInput('foundation') !== current.foundation) return 'Save or discard your Foundation edits before importing here.';
+      if (plan.opening !== undefined && this.materialInput('opening') !== current.opening) return 'Save or discard your Opening edits before importing here.';
+      if (characterImportStale(original, current, plan)) return 'The saved material or agreement changed. Review the latest story before saving.';
+    };
+    const blocked = problem();
+    if (blocked) return blocked;
+    if (original.kind !== 'project' && plan.opening !== undefined) return 'Use the Writing workspace to add an opening to this story.';
+    const invalid = importPlanProblem(original, plan);
+    if (invalid) return invalid;
+    const parts = characterImportParts(plan);
+    try {
+      await this.saveSource(value => {
+        if (characterImportStale(original, value, plan)) throw new Error('The saved material or agreement changed. Review the latest story before saving.');
+        return applyCharacterImport(value, plan, parts);
+      }, { scope, guard: () => !problem() });
+      if (plan.foundation.trim()) this.schedule();
+      return undefined;
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'QuotaExceededError') return 'The browser reported a storage limit. Shorten the import or free some space and try again.';
+      return problem() ?? 'The import could not be saved. Review the latest story or try again.';
     }
   }
 

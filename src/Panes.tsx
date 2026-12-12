@@ -15,6 +15,7 @@ export type Panel = { kind: 'settings'; driveData?: boolean; savedBackup?: boole
   { kind: 'revision-draft'; story: string; turn: Turn; draft: NonNullable<Session['snapshot']['drafts']['revision']> } |
   { kind: 'idea'; idea?: Idea } | { kind: 'rebuild-memory' | 'unsaved-input' } | { kind: 'proposal'; proposal: Proposal } | { kind: 'diagnostics'; chain?: string } |
   { kind: 'background'; panel: BackgroundPanel } |
+  { kind: 'character-cards'; from: 'new' | 'foundation' | 'background' } |
   { kind: 'sync-diagnostics'; stream?: string; sequence?: number };
 
 type PaneProps = { session: Session; source: Source; active: boolean; open: (panel: Panel) => void };
@@ -442,7 +443,7 @@ export function DevelopmentPane({ session, source, active, open, view, choose, f
         })}
       </> : <>
         <StoryFoundations source={source} session={session} view={foundationView} choose={selectFoundation}
-          open={panel => open({ kind: 'background', panel })} discuss={discussBackground} diagnostics={chain => open({ kind: 'diagnostics', chain })}>
+          open={panel => open({ kind: 'background', panel })} importCard={from => open({ kind: 'character-cards', from })} discuss={discussBackground} diagnostics={chain => open({ kind: 'diagnostics', chain })}>
         <p className="background-intro">The premise, starting circumstances and writing preferences for this story.</p>
         <MaterialEditor session={session} field="foundation" extracted={() => open({ kind: 'extracted-foundation' })} />
         {source.kind === 'project' && <><h3>Opening</h3><MaterialEditor session={session} field="opening" /></>}
