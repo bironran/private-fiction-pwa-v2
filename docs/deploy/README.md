@@ -21,3 +21,5 @@ npx firebase-tools deploy --only hosting:v2-live --project YOUR_PROJECT_ID
 ```
 
 These are examples for an independent site, not commands to deploy the official service. Review the configuration and public contact/verification metadata for your own deployment; do not claim ownership of the official domain. Do not reuse official credentials, domain verification, or a previous private project's environment. For the official maintainer, production configuration and operational runbooks are kept outside public Git. Contributors do not need them.
+
+The build binds its URL base and vault environment together. Use the default root build for a single installation. A secondary build uses its own base for its manifest, assets, information pages and worker scope. Serve each build at its configured base and route requests for that base to its own files.

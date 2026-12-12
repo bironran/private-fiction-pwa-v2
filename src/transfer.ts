@@ -89,11 +89,35 @@ const jsonStorySchema = transferSchema.extend({ memory: memorySchema.optional() 
 export type Transfer = z.infer<typeof transferSchema> & { derived?: Derived };
 export type PortableStory = { source: Source; derived?: Derived };
 
-function snapshotStory({ source, derived }: PortableStory): z.infer<typeof backupStorySchema> {
-  return backupStorySchema.parse({ source: { ...source, turns: source.turns.map(turn => turn.operation ? { ...turn, generated: true } : turn) }, memory: derived && {
+function snapshotStory({ source, derived }: PortableStory, strict = false): z.infer<typeof backupStorySchema> {
+  const raw = { source: { ...source, turns: source.turns.map(turn => turn.operation ? { ...turn, generated: true } : turn) }, memory: derived && {
     batches: compatibleBatches(source, derived), fields: foundationFields(source, derived),
     summary: derived.summary && { ...derived.summary, current: derived.summary.revision === currentSummaryRevision(source, derived) },
-  } });
+  } };
+  const result = backupStorySchema.parse(raw);
+  if (strict) {
+    if (derived && Object.keys(derived).some(key => !['batches', 'rebuilding', 'rebuildId', 'fields', 'summary'].includes(key))) {
+      throw new Error('Saved Memory contains fields outside the portable contract.');
+    }
+    const { id: _id, ...savedSource } = raw.source;
+    const comparable = { source: { ...savedSource,
+      turns: savedSource.turns.map(({ operation: _operation, ...turn }) => turn),
+      writing: savedSource.writing.map(({ operation: _operation, ...message }) => message),
+      brainstorm: savedSource.brainstorm.map(({ operation: _operation, ...message }) => message),
+    }, memory: raw.memory && { ...raw.memory,
+      summary: raw.memory.summary && {
+        id: raw.memory.summary.id, text: raw.memory.summary.text, anchor: raw.memory.summary.anchor, current: raw.memory.summary.current,
+      },
+    } };
+    const canonical = (value: unknown) => JSON.stringify(value, (_key, item) =>
+      item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
+    if (canonical(comparable) !== canonical(result)) throw new Error('Saved writing or Memory contains fields outside the portable contract.');
+  }
+  return result;
+}
+
+export function copyPortableStory(story: PortableStory): Transfer {
+  return restoreStory(snapshotStory(story, true));
 }
 
 function restoreStory({ source, memory }: z.infer<typeof backupStorySchema>): Transfer {
@@ -258,7 +282,7 @@ export async function encodeBackup(stories: PortableStory[], password: string, s
   if (!password) throw new BackupPassphraseRequired('Enter a backup passphrase');
   if (!stories.length || stories.length > 250) throw new Error('The backup supports 1 to 250 stories and projects');
   const version = 2;
-  const content = JSON.parse(encode({ format: backupFormat, version, stories: stories.map(snapshotStory) }, secrets));
+  const content = JSON.parse(encode({ format: backupFormat, version, stories: stories.map(story => snapshotStory(story)) }, secrets));
   const { header, root } = await makeVault(password);
   const cipher = new VaultCipher(header.vault, root);
   try {

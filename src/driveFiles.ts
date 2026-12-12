@@ -1,15 +1,18 @@
-import { namespace, type Header } from './crypto';
+import type { Header } from './crypto';
+import { environment } from './environment';
+
 import { decodeHeader, encodeHeader, recordLimit } from './recordWire';
 import { syncStream, type Stream } from './syncState';
 import { syncFailure, type SyncContext, type SyncDiagnostics } from './syncDiagnostics';
 
+const namespace = environment.driveNamespace;
 const endpoint = 'https://www.googleapis.com';
 export const driveScope = 'https://www.googleapis.com/auth/drive.appdata';
 const wireLimit = Math.ceil(recordLimit / 3) * 4 + 1024;
 export const validFile = (file: unknown): file is string => typeof file === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(file);
 const validVault = (vault: unknown): vault is string => typeof vault === 'string' && /^[a-f0-9-]{36}$/.test(vault);
 type Slot = Stream | 'header';
-export type Locator = { file: string; vault: string; slot: Slot; parents: string[]; updated: string };
+export type Locator = { namespace: string; file: string; vault: string; slot: Slot; parents: string[]; updated: string };
 type DriveList = { nextPageToken?: string; incompleteSearch?: boolean; files?: { id: string; modifiedTime: string; appProperties: Record<string, string> }[] };
 
 export class DriveHTTPError extends Error {
@@ -82,7 +85,7 @@ export class DriveFiles {
         if (!validFile(item.id) || !props || props.pfNamespace !== namespace || props.pfSlot !== slot ||
           !validVault(props.pfVault) || (vault && props.pfVault !== vault) || !parents.every(validFile) ||
           parents.includes(item.id) || new Set(parents).size !== parents.length) throw new Error('Invalid Drive file locator');
-        results.push({ file: item.id, vault: props.pfVault, slot, parents, updated: item.modifiedTime });
+        results.push({ namespace, file: item.id, vault: props.pfVault, slot, parents, updated: item.modifiedTime });
       }
       if (page.nextPageToken && page.nextPageToken === pageToken) throw new Error('Drive repeated a file-list page');
       pageToken = page.nextPageToken;
@@ -195,7 +198,7 @@ export class DriveFiles {
       }
     };
     if (attempted && await verify()) return;
-    const metadata = { id: file, name: `pf-v2-${file}`, mimeType: 'application/octet-stream', parents: ['appDataFolder'],
+    const metadata = { id: file, name: environment.driveFilename + file, mimeType: 'application/octet-stream', parents: ['appDataFolder'],
       appProperties: { pfNamespace: namespace, pfSlot: slot, pfVault: vault,
         ...(parents[0] && { pfParent: parents[0] }), ...(parents[1] && { pfOther: parents[1] }) } };
     const uploadBody = async (path: string, query: Record<string, string>, init: RequestInit) => {

@@ -1,3 +1,4 @@
+import { environment } from './environment';
 import { customAuthorizationStorageKey } from './providerConfig';
 import { appendPublication, publicationKey, summarizePublication, syncKey, syncStream, type Publication, type PublicationWrites, type Snapshot, type SyncState, type PackRef, type Stream } from './syncState';
 import { makeVault, unlockVault, VaultCipher, type Envelope, type Header } from './crypto';
@@ -5,7 +6,8 @@ import { emptyDerived, emptyDrafts, initialGlobals, same, type Activity, type De
 import { SyncDiagnostics, syncFailure, type PendingStream, type SyncContext } from './syncDiagnostics';
 import { decodeRecord, encodeRecord } from './recordWire';
 
-export const databaseName = 'private-fiction-v2-local';
+export const databaseName = environment.database;
+const databaseVersion = 2;
 const headerKey = '!header';
 export const globalsKey = '1';
 export const activityKey = '3';
@@ -13,8 +15,7 @@ export const activityRebuildLimit = 36;
 export const sourceKey = (id: string) => `2.1/${id}` as const;
 export const derivedKey = (id: string) => `2.2/${id}` as const;
 export const draftKey = (id: string) => `device/${id}`;
-const driveAuthorizationPrefix = `${databaseName}/drive/`;
-const driveAuthorizationKey = (clientId: string) => `${driveAuthorizationPrefix}1/${clientId}`;
+const driveAuthorizationPrefix = (name: string) => `${name}/drive/`;
 export type DriveAuthorization = { accessToken: string; expiresAt: number };
 export const driveTokenUsable = (authorization: DriveAuthorization) => Date.now() < authorization.expiresAt;
 
@@ -91,7 +92,7 @@ export class LocalDatabase {
   constructor(readonly db: IDBDatabase) {}
 
   static async open(name = databaseName) {
-    const connection = indexedDB.open(name, 2);
+    const connection = indexedDB.open(name, databaseVersion);
     connection.onupgradeneeded = event => {
       if (!event.oldVersion) { connection.result.createObjectStore('records'); return; }
       const store = connection.transaction!.objectStore('records');
@@ -104,6 +105,30 @@ export class LocalDatabase {
       };
     };
     const db = await request(connection);
+    db.onversionchange = () => db.close();
+    return new LocalDatabase(db);
+  }
+
+  static async openForCopy(name: string, create = false) {
+    const connection = indexedDB.open(name, databaseVersion);
+    let absent = false;
+    connection.onupgradeneeded = event => {
+      absent = event.oldVersion === 0;
+      if (absent && create) connection.result.createObjectStore('records');
+      else connection.transaction!.abort();
+    };
+    const db = await request(connection).catch(error => {
+      if (absent && error?.name === 'AbortError' && !create) return undefined;
+      if (error?.name === 'VersionError' || error?.name === 'AbortError') {
+        throw new Error('This vault uses an incompatible local storage version.');
+      }
+      throw error;
+    });
+    if (!db) return undefined;
+    if (db.version !== databaseVersion || db.objectStoreNames.length !== 1 || !db.objectStoreNames.contains('records')) {
+      db.close();
+      throw new Error('This vault uses an incompatible local storage version.');
+    }
     db.onversionchange = () => db.close();
     return new LocalDatabase(db);
   }
@@ -320,14 +345,42 @@ export class LocalDatabase {
       };
     });
     if (deleted) {
-      try { localStorage.removeItem(customAuthorizationStorageKey(this.db.name, vault)); } catch { /* Site storage may be disabled. */ }
-      try {
-        for (const key of Object.keys(sessionStorage)) {
-          if (key.startsWith(driveAuthorizationPrefix)) sessionStorage.removeItem(key);
-        }
-      } catch { /* Tab storage may be disabled. */ }
+      this.clearVaultAuthorization(vault);
     }
     return deleted;
+  }
+
+  private clearVaultAuthorization(vault?: string) {
+    if (vault) {
+      try { localStorage.removeItem(customAuthorizationStorageKey(this.db.name, vault)); } catch { /* Storage can be disabled. */ }
+    }
+    try {
+      for (const key of Object.keys(sessionStorage)) {
+        if (key.startsWith(driveAuthorizationPrefix(this.db.name))) sessionStorage.removeItem(key);
+      }
+    } catch { /* Tab storage may be disabled. */ }
+  }
+
+  async replaceVault(expected: string | undefined, records: [string, RecordValue][]) {
+    const transaction = this.db.transaction('records', 'readwrite', { durability: 'strict' });
+    const store = transaction.objectStore('records');
+    await new Promise<void>((resolve, reject) => {
+      let reason: unknown;
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () => reject(reason ?? transaction.error ?? new Error('The vault replacement was interrupted.'));
+      const read = store.get(headerKey);
+      read.onsuccess = () => {
+        try {
+          if ((read.result as Header | undefined)?.vault !== expected) throw new Error('The destination vault changed.');
+          store.clear();
+          for (const [key, value] of records) store.put(value, key);
+        } catch (error) {
+          reason = error;
+          transaction.abort();
+        }
+      };
+    });
+    this.clearVaultAuthorization(expected);
   }
 
   syncState() { return this.get<SyncState>(syncKey); }
@@ -358,12 +411,33 @@ export class Repository {
     return repository;
   }
 
+  static async replacementRecords(local: LocalDatabase, password: string, globals: Globals,
+    stories: { source: Source; derived?: Derived }[]) {
+    const { header, root } = await makeVault(password);
+    const repository = new Repository(local, new VaultCipher(header.vault, root));
+    const records: [string, RecordValue][] = [[headerKey, header]];
+    const empty = { revision: 0, value: null };
+    try {
+      records.push(...(await repository.prepare(globalsKey, empty, globals)).records);
+      for (const { source, derived } of stories) {
+        records.push(...(await repository.prepare(sourceKey(source.id), empty, source)).records);
+        if (derived) records.push(...(await repository.prepare(derivedKey(source.id), empty, derived)).records);
+      }
+      return records;
+    } finally { repository.clear(); }
+  }
+
   static async unlock(local: LocalDatabase, password: string) {
     const header = await local.header();
     if (!header) throw new Error('Vault is missing');
     const repository = await Repository.fromHeader(local, password, header);
-    await repository.globals();
-    return repository;
+    try {
+      await repository.globals();
+      return repository;
+    } catch (error) {
+      repository.clear();
+      throw error;
+    }
   }
 
   static async fromHeader(local: LocalDatabase, password: string, header: Header, diagnostics?: SyncDiagnostics) {
@@ -387,7 +461,7 @@ export class Repository {
   readonly unlocked = () => !this.closed;
 
   async loadDriveAuthorization(clientId: string) {
-    const key = driveAuthorizationKey(clientId);
+    const key = `${driveAuthorizationPrefix(this.local.db.name)}1/${clientId}`;
     const usable = async (sealed: Envelope) => {
       const value = await this.cipher.open<DriveAuthorization>(sealed, key, 1);
       if (typeof value?.accessToken === 'string' && value.accessToken && Number.isSafeInteger(value.expiresAt) &&
@@ -413,7 +487,7 @@ export class Repository {
 
   async saveDriveAuthorization(clientId: string, authorization: DriveAuthorization, current = this.unlocked) {
     if (!driveTokenUsable(authorization) || !current()) return;
-    const key = driveAuthorizationKey(clientId);
+    const key = `${driveAuthorizationPrefix(this.local.db.name)}1/${clientId}`;
     try {
       const sealed = await this.cipher.seal(key, 1, authorization);
       const active = () => current() && !this.closed;
@@ -428,7 +502,7 @@ export class Repository {
   }
 
   async clearDriveAuthorization(clientId: string, editSync?: SyncEdit) {
-    const key = driveAuthorizationKey(clientId);
+    const key = `${driveAuthorizationPrefix(this.local.db.name)}1/${clientId}`;
     try { sessionStorage.removeItem(key); } catch { /* Tab storage may be disabled. */ }
     const clear = this.local.commit([], [], this.unlocked, [key], editSync);
     if (editSync) await clear;

@@ -1,3 +1,4 @@
+import { environment } from './environment';
 import { BackgroundDialog, type FoundationView } from './BackgroundPane';
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { ConversationPane, DevelopmentPane, StoryPane, type Panel } from './Panes';
@@ -165,7 +166,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
 
   return <main className="app">
     <header className="app-header" data-generator={source?.kind === 'project' || undefined}>
-      <button type="button" className="wordmark" aria-label="Open library" onClick={() => void openSource()}>pf.</button>
+      <button type="button" className="wordmark" aria-label="Open library" onClick={() => void openSource()}>{environment.beta ? 'Beta' : 'pf.'}</button>
       {title && <span className="app-title truncate">{title}</span>}
       {source?.kind === 'story' && <nav className="segmented workspace-tabs" aria-label="Workspaces">
         <button type="button" aria-pressed={work === 'writing'} onClick={() => switchWorkspace('writing')}>Writing</button>

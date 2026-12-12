@@ -803,3 +803,6 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
   .background-actions button, .background-dialog-actions button { padding-inline: 8px; }
   .background-heading small { font-size: .75rem; }
 }
+
+.beta-management { margin-top: .75rem; padding-block: 1rem; }
+.beta-management h2 { font-size: 1.15rem; margin: 0; }

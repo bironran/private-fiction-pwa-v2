@@ -1,3 +1,4 @@
+import { environment } from './environment';
 import { acceptedBriefSourceStatus, briefTokens, sourceTokens } from './background';
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { conversationModes, coveredMemory, defaultParticipation, eligibleVersions, memoryParts, foundationFields, id, ideaDurations, ideaModes, proposalIdeaDuration, replaceUnique, same, samples, storyVoices, uniqueTitle, viewpoints, type Entry, type Idea, type IdeaDuration, type Participation, type Settings, type Source, type Workspace } from './domain';
@@ -211,6 +212,7 @@ function SettingsPanel({ session, close, lock, open, panel }: Props) {
           {[1, 5, 15, 30, 60].map(minutes => <option key={minutes} value={minutes}>{minutes} min</option>)}
         </select></label>
         <button type="button" className="outline" onClick={() => void lock()}>Lock vault</button>
+        {environment.beta && <button type="button" className="outline" onClick={() => void lock()}>Lock and open Beta vault management</button>}
       </fieldset>
       {saveError && <p className="warning" role="alert">{saveError}</p>}
       <div className="actions settings-save">{button(saving ? 'Saving…' : connection.validConfig || !canSave ? 'Save settings' : 'Save other settings', session.readOnly || saving || !canSave)}</div>

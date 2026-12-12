@@ -1,3 +1,4 @@
+import { environment } from './environment';
 export const showcaseChannelUrl = 'https://www.youtube.com/channel/UCykh7lxqaqxYbytBXPHyNIw/';
 export const showcasePlayerOrigin = 'https://www.youtube-nocookie.com';
 
@@ -20,7 +21,7 @@ function video(details: Omit<ShowcaseVideo, 'watchUrl' | 'thumbnail'>): Showcase
   return {
     ...details,
     watchUrl: `https://www.youtube.com/watch?v=${details.youtubeId}`,
-    thumbnail: `/showcase/${details.concept}.webp`,
+    thumbnail: `${environment.base}showcase/${details.concept}.webp`,
   };
 }
 

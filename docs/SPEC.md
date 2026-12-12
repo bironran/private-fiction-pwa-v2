@@ -485,6 +485,12 @@ The stream numbers are design vocabulary. They should not be the writer’s ever
 | 2.3 · Diagnostics | AI request and response chains, plus a separate Sync diagnostics history for sync and storage observations. | Separate bounded current-session RAM buffers, with explicit copy and export. Neither syncs. |
 | 3 · Activity overrides | Optional recent update/open times, current-open hint and pending automatic memory rebuilds keyed by opaque story/project identity. | Tiny replaceable whole snapshot. Loss can affect ordering and interrupt derived rebuilds. |
 
+### Release environments and portable data
+
+The default release retains its existing local database, writer lease, Drive namespace and authenticated encryption format. A secondary build has its own local vault, writer lease, Drive discovery namespace and installed offline shell. Same-origin deployments provide logical separation. The OAuth origin and encryption wire format are shared.
+
+A deliberate local library copy requires compatible storage and portable formats, authenticates both existing vaults and creates a fresh destination identity. It carries saved source and compatible Memory while keeping destination AI credentials. The copy starts disconnected from Drive and leaves both remote histories intact. Replacement is atomic and requires an encrypted recovery backup when the destination contains saved writing.
+
 ### Author source versus “manual”
 
 A saved AI-authored passage belongs in 2.1 because it is retained story. An accepted proposal and a valid immediately saved structured Brainstorm idea also belong there. A generated unaccepted floating summary is replaceable; user-edited unaccepted summary text is a local draft until accepted. The distinction is authority and recoverability, not whether a person or a model typed the bytes. Deleting 2.2 must never delete a deliberate author choice.

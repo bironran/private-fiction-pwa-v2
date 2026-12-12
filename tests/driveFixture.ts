@@ -1,6 +1,7 @@
 type Stored = { metadata: { id: string; appProperties: Record<string, string>; parents: string[] }; body: string; modifiedTime: string };
 
 export class DriveFixture {
+  constructor(private readonly namespaces = ['private-fiction-v2/1']) {}
   readonly files = new Map<string, Stored>();
   readonly events: { method: string; file?: string; slot?: string; bytes?: number }[] = [];
   readonly purgeSlots = new Set<string>();
@@ -20,7 +21,7 @@ export class DriveFixture {
       const [metadata, payload] = body.split('\r\n\r\n').slice(1);
       const record = JSON.parse(metadata.split('\r\n')[0]) as Stored['metadata'];
       const media = payload.split('\r\n')[0];
-      if (record.parents[0] !== 'appDataFolder' || record.appProperties.pfNamespace !== 'private-fiction-v2/1') throw new Error('Wrong Drive namespace');
+      if (record.parents[0] !== 'appDataFolder' || !this.namespaces.includes(record.appProperties.pfNamespace)) throw new Error('Wrong Drive namespace');
       this.events.push({ method, file: record.id, slot: record.appProperties.pfSlot, bytes: media.length });
       if (this.files.has(record.id)) return { status: 409 };
       const failure = this.lose;

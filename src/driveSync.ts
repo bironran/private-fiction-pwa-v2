@@ -1,3 +1,4 @@
+import { environment } from './environment';
 import { mergeAISelection, providerIds } from './providerConfig';
 import type { Envelope } from './crypto';
 import { compatibleBatches, foundationFields, same, type Activity, type Derived, type Globals, type Settings, type Source } from './domain';
@@ -170,6 +171,7 @@ export class DriveSync {
     const diagnostics = drive.diagnostics ??= new SyncDiagnostics();
     const initial = context ?? diagnostics.begin('restore');
     diagnostics.record(initial, { phase: 'authenticate', outcome: 'started' });
+    if (locator.namespace !== environment.driveNamespace || locator.slot !== 'header') throw new Error('Invalid Drive vault locator');
     const header = await drive.header(locator.file, initial);
     if (header.vault !== locator.vault) throw new Error('Drive vault identity does not match its locator');
     const repo = await Repository.fromHeader(local, password, header, diagnostics);

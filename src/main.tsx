@@ -1,5 +1,6 @@
+import { environment } from './environment';
 import { createRoot } from 'react-dom/client';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
 import { App } from './App';
 import { LocalDatabase, Repository, activityKey, databaseName } from './repository';
 import { Session } from './session';
@@ -22,6 +23,10 @@ function formatBuildTime(instant: string, timeZone?: string) {
   const { hour, minute, month, day, year, timeZoneName } = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
   return `${hour}:${minute} ${month}/${day}/${year} ${timeZoneName}`;
 }
+
+const BetaVault = environment.beta ? lazy(() => import('./BetaVault')) : undefined;
+const betaPath = location.pathname === '/beta' || location.pathname.startsWith('/beta/');
+const correctPath = betaPath === environment.beta;
 
 const builtAt = __APP_BUILT_AT__;
 const buildTimes = builtAt && { instant: builtAt, local: formatBuildTime(builtAt), utc: formatBuildTime(builtAt, 'UTC') };
@@ -181,7 +186,7 @@ function VaultGate() {
   if (active) return <App session={active.session} lock={lock} newVault={active.newVault} />;
   const gateForm = restore && vaultId === null
     ? <form className="gate-card" onSubmit={restoreVault}>
-      <h1>Open your Drive vault</h1>
+      <h1>{environment.beta ? 'Open your Beta Drive vault' : 'Open your Drive vault'}</h1>
       {cloud ? <>
         <label>Vault<select name="drive-vault" value={cloud.selected} onChange={event => setCloud({ ...cloud, selected: event.target.value })}>
           {cloud.vaults.map(vault => <option key={vault.file} value={vault.file}>Vault {vault.vault.slice(0, 8)} · {vault.updated.slice(0, 10)}</option>)}
@@ -196,7 +201,7 @@ function VaultGate() {
     </form>
     : <form className="gate-card" onSubmit={unlock}>
       <div className="wordmark" aria-hidden="true">pf.</div>
-      {discovering ? <h2>Private Fiction</h2> : <h1>Private Fiction</h1>}
+      {discovering ? <h2>{environment.name}</h2> : <h1>{environment.name}</h1>}
       {buildTimes && <small className="build-time">Built <time dateTime={buildTimes.instant}>
         <span>{buildTimes.local}</span>{' '}<span>({buildTimes.utc})</span>
       </time></small>}
@@ -204,7 +209,7 @@ function VaultGate() {
       <label>Vault passphrase<input ref={passphrase} name="vault-passphrase" type="password" autoComplete={existing ? 'current-password' : 'new-password'} value={password} onChange={event => setPassword(event.target.value)} required /></label>
       {vaultId === null && <label>Confirm passphrase<input name="vault-confirmation" type="password" autoComplete="new-password" value={confirmation} onChange={event => setConfirmation(event.target.value)} required /></label>}
       <button className="primary" disabled={!local || working}>{working && !deleteTarget ? 'Opening…' : existing ? 'Unlock' : 'Create vault'}</button>
-      {vaultId && <button type="button" className="warning" disabled={working} onClick={() => setDeleteTarget(vaultId)}>Delete vault</button>}
+      {!environment.beta && vaultId && <button type="button" className="warning" disabled={working} onClick={() => setDeleteTarget(vaultId)}>Delete vault</button>}
       {driveConfigured && vaultId === null && <button type="button" disabled={working} onClick={() => {
         setError(''); setDeleted(false); setPassword(''); setRestore(true);
         void loadDriveOAuth().then(() => setDriveReady(true), error => setError(error.message));
@@ -218,6 +223,12 @@ function VaultGate() {
       {discovering && <Showcase startLabel="Start using Private Fiction" start={() => passphrase.current?.focus()} />}
       <div className="gate-entry">
         {gateForm}
+        {BetaVault && local && !restore && vaultId !== undefined && <Suspense fallback={null}>
+          <BetaVault local={local} vault={vaultId} changed={() => {
+            void local.header().then(header => setVaultId(header?.vault ?? null));
+            setPassword(''); setConfirmation(''); setError('');
+          }} />
+        </Suspense>}
         {!discovering && !restore && <button type="button" className="guide-link" aria-haspopup="dialog"
           onClick={event => {
             event.currentTarget.focus({ preventScroll: true });
@@ -227,9 +238,9 @@ function VaultGate() {
     </main>
     <footer className="gate-footer">
       <nav aria-label="Private Fiction information">
-        <a href="/info/about.html">About</a>
-        <a href="/info/privacy.html">Privacy Policy</a>
-        <a href="/info/terms.html">Terms of Usage</a>
+        <a href={environment.base + 'info/about.html'}>About</a>
+        <a href={environment.base + 'info/privacy.html'}>Privacy Policy</a>
+        <a href={environment.base + 'info/terms.html'}>Terms of Usage</a>
       </nav>
     </footer>
     {showcaseOpen && <ShowcaseDialog close={() => setShowcaseOpen(false)}
@@ -247,7 +258,7 @@ function VaultGate() {
   </div>;
 }
 
-createRoot(document.getElementById('root')!).render(<VaultGate />);
-if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-  window.addEventListener('load', () => { void navigator.serviceWorker.register('/sw.js').catch(() => {}); });
+createRoot(document.getElementById('root')!).render(correctPath ? <VaultGate /> : <p role="alert">This app was served at the wrong path. Open its installed address online.</p>);
+if (correctPath && import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => { void navigator.serviceWorker.register(environment.base + 'sw.js', { scope: environment.base }).catch(() => {}); });
 }
