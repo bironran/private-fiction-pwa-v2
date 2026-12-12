@@ -4,19 +4,27 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 const passphrase = 'local synthetic passphrase';
 const syntheticKey = 'synthetic-never-remote-key';
 
-type Call = { task: string; user: Record<string, unknown> };
-async function fakeProvider(page: Page, brainstormReply = 'We could give the brass key a previous owner.') {
+type Call = { task: string; user: Record<string, unknown>; model: string; authorization?: string; parameters: Record<string, unknown> };
+async function fakeProvider(page: Page, brainstormReply = 'We could give the brass key a previous owner.', endpoint = 'https://api.venice.ai/api/v1/chat/completions') {
   const calls: Call[] = [];
   let failNarrative = false;
   let heldNarrative: Promise<void> | undefined;
   await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/, async route => {
-    if (!route.request().url().startsWith('https://api.venice.ai/api/v1/chat/completions')) return route.abort();
-    const { messages, stream } = route.request().postDataJSON() as { messages: { content: string }[]; stream: boolean };
+    const request = route.request();
+    if (request.url() !== endpoint) return route.abort();
+    const { messages, stream, model, ...parameters } = request.postDataJSON() as {
+      messages: { content: string }[]; stream: boolean; model: string; [key: string]: unknown;
+    };
+    const authorization = request.headers().authorization;
+    if (parameters.max_tokens === 128) {
+      calls.push({ task: 'test', user: { messages }, model, authorization, parameters });
+      return route.fulfill({ json: { choices: [{ message: { content: '{"status":"ok"}' }, finish_reason: 'stop' }] } });
+    }
     const system = messages[0].content;
     const user = JSON.parse(messages[1].content);
     const task = stream ? 'narrative' : system.startsWith('Interpret the supplied') ? 'memory' : system.startsWith('Extract only') ? 'foundation' :
       system.startsWith('Summarize this') ? 'summary' : system.includes('After writing') ? 'post' : system.includes('Develop the story together') ? 'brainstorm' : 'discuss';
-    calls.push({ task, user });
+    calls.push({ task, user, model, authorization, parameters });
     if (stream) {
       const held = heldNarrative;
       heldNarrative = undefined;
@@ -1280,4 +1288,52 @@ test('a reusable project creates independent stories and the built shell reopens
   await page.getByRole('button', { name: 'Unlock' }).click();
   await page.getByRole('button', { name: 'The lamp keeper', exact: true }).click();
   await expect(page.getByTestId('story-pane').getByText('The ferry passed the smallest island.', { exact: true })).toBeVisible();
+});
+
+test('NanoGPT uses its preset for Test, streamed Narrative, Coauthor and admitted Memory', async ({ page }) => {
+  const mock = await fakeProvider(page, undefined, 'https://api.nano-gpt.com/api/v1/chat/completions');
+  await setup(page, 'NanoGPT station', false);
+  await page.getByLabel('App menu').click();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  await expect(settings.getByLabel('Provider', { exact: true }).locator('option')).toHaveCount(5);
+  await settings.getByLabel('Provider', { exact: true }).selectOption('nanogpt');
+  await expect(settings.getByLabel('Model ID')).toHaveValue('z-ai/glm-5.3');
+  await expect(settings.getByLabel('API base URL')).toHaveValue('https://api.nano-gpt.com/api/v1');
+  await expect(settings.getByLabel('API base URL')).not.toBeEditable();
+  await expect(settings.getByLabel('Generation parameters (JSON)')).toBeHidden();
+  await settings.getByText('Advanced model parameters (optional)', { exact: true }).click();
+  await settings.getByLabel('Generation parameters (JSON)').fill('{"reasoning_effort":"low","temperature":0.85}');
+  await settings.getByLabel('API key', { exact: true }).fill(syntheticKey);
+  await settings.getByRole('button', { name: 'Test', exact: true }).click();
+  await expect(page.getByRole('status', { name: 'AI connection test result' })).toHaveText('Connection and JSON response verified.');
+  await expect(page.getByRole('dialog', { name: 'Authorize custom provider' })).toHaveCount(0);
+  await settings.getByRole('button', { name: 'Save settings', exact: true }).click();
+  const story = page.getByTestId('story-pane');
+  for (let turn = 0; turn < 2; turn++) {
+    await story.getByLabel('Story draft').fill(turn ? 'Orla turned the radio dial.' : 'Orla reached the platform.');
+    await story.locator('.submit').click();
+    await expect(story.locator('.turn:not(.streaming)')).toHaveCount(turn + 1);
+  }
+  await expect(page.getByTestId('coauthor-pane').getByText('I want the radio to go quiet before she answers.').first()).toBeVisible();
+  await expect.poll(() => mock.calls.map(call => call.task)).toEqual(expect.arrayContaining(['test', 'narrative', 'post', 'memory']));
+  await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm' }).click();
+  await page.getByRole('button', { name: 'Memory', exact: true }).click();
+  await expect(page.getByText('Orla folded the map.', { exact: true })).toBeVisible();
+  for (const call of mock.calls) {
+    expect(call.model).toBe('z-ai/glm-5.3');
+    expect(call.authorization).toBe('Bearer ' + syntheticKey);
+    expect(call.parameters).toEqual({ max_tokens: call.task === 'test' ? 128 : call.task === 'memory' ? 3072 : 8192, reasoning_effort: 'low', temperature: 0.85 });
+  }
+  await page.reload();
+  await page.getByLabel('Vault passphrase').fill(passphrase);
+  await page.getByRole('button', { name: 'Unlock', exact: true }).click();
+  await page.getByRole('button', { name: 'NanoGPT station', exact: true }).click();
+  await expect(story.locator('.turn:not(.streaming)')).toHaveCount(2);
+  await page.getByLabel('App menu').click();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(settings.getByLabel('Provider', { exact: true })).toHaveValue('nanogpt');
+  await expect(settings.getByLabel('Generation parameters (JSON)')).toBeHidden();
+  await settings.getByText('Advanced model parameters (optional)', { exact: true }).click();
+  expect(JSON.parse(await settings.getByLabel('Generation parameters (JSON)').inputValue())).toEqual({ reasoning_effort: 'low', temperature: 0.85 });
 });

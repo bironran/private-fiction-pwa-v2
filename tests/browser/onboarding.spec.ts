@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 import { DriveFixture } from '../driveFixture';
 import { initialGlobals, newSource } from '../../src/domain';
@@ -526,4 +527,118 @@ test.describe('phone-width Guide', () => {
     await capture('pov-editor-light-320');
     expect(external.every(url => url === 'https://router.huggingface.co/v1/chat/completions')).toBe(true);
   });
+});
+
+test('Custom consent binds the exact destination through Test, save, reopen and revoke under the Hosting CSP', async ({ page }, testInfo) => {
+  const { hosting } = JSON.parse(await readFile(new URL('../../firebase.json', import.meta.url), 'utf8')) as typeof import('../../firebase.json');
+  const policy = hosting.headers[0].headers.find(({ key }) => key === 'Content-Security-Policy')!.value;
+  await page.route('http://127.0.0.1:4197/', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': policy } });
+  });
+  const calls: { url: string; authorization?: string; body: Record<string, unknown>; serviceWorker: boolean }[] = [];
+  const endpoint = 'https://custom-fixture.invalid:8443/Story/chat/completions';
+  await page.route(/https:\/\//, async route => {
+    const request = route.request();
+    if (request.url() !== endpoint) return route.abort();
+    calls.push({ url: request.url(), authorization: request.headers().authorization, body: request.postDataJSON(), serviceWorker: Boolean(request.serviceWorker()) });
+    const body = request.postDataJSON();
+    if (body.stream) {
+      const event = JSON.stringify({ choices: [{ delta: { content: 'A lantern lit the empty platform.', reasoning: 'fixture hidden' }, finish_reason: 'stop' }] });
+      return route.fulfill({ contentType: 'text/event-stream', body: `data: ${event}\n\ndata: [DONE]\n\n` });
+    }
+    const content = body.max_tokens === 128 ? success : { choices: [{ message: {
+      content: '{"reply":"Let the lantern stay lit.","ideas":[],"changes":[]}', reasoning_content: 'fixture hidden',
+    }, finish_reason: 'stop' }] };
+    await route.fulfill({ json: content });
+  });
+  await page.setViewportSize({ width: 390, height: 720 });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await createVault(page);
+  await press(page, 'Get started');
+  const provider = page.getByLabel('Provider', { exact: true });
+  const url = page.getByLabel('API base URL');
+  const key = page.getByLabel('API key', { exact: true });
+  const testButton = page.getByRole('button', { name: 'Test', exact: true });
+  const parameters = page.getByLabel('Generation parameters (JSON)');
+  const consent = page.getByRole('dialog', { name: 'Authorize custom provider' });
+  await provider.selectOption('custom');
+  await expect(url).toBeEditable();
+  await url.fill('http://custom-fixture.invalid/Story');
+  await page.getByLabel('Model ID').fill('fixture-model');
+  await key.fill('first-typed-custom-key');
+  await expect(testButton).toBeDisabled();
+  await url.fill(endpoint + '/');
+  await expect(key).toHaveValue('');
+  await key.fill('synthetic-custom-key');
+  await page.getByText('Advanced model parameters (optional)', { exact: true }).click();
+  await parameters.fill('{"messages":[]}');
+  await expect(page.getByText('Unsupported parameter “messages”.')).toBeVisible();
+  await expect(testButton).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Save & continue' })).toBeDisabled();
+  await parameters.fill('{"thinking":{"type":"disabled"}}');
+  await testButton.click();
+  await expect(consent.getByText(endpoint, { exact: true })).toBeVisible();
+  await expect(consent.getByRole('button', { name: 'Authorize & test' })).toBeDisabled();
+  await expect(consent.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+  await page.screenshot({ path: testInfo.outputPath('custom-consent-light.png') });
+  await page.keyboard.press('Escape');
+  await expect(consent).toBeHidden();
+  expect(calls).toHaveLength(0);
+  await testButton.click();
+  await consent.getByRole('checkbox', { name: /I trust this endpoint/ }).check();
+  await consent.getByRole('button', { name: 'Authorize & test' }).click();
+  await expect(status(page)).toHaveText('Connection and JSON response verified.');
+  expect(calls).toEqual([{ url: endpoint, authorization: 'Bearer synthetic-custom-key', body: {
+    model: 'fixture-model', messages: testPrompt, stream: false, max_tokens: 128, thinking: { type: 'disabled' },
+  }, serviceWorker: false }]);
+  expect(await page.evaluate(() => Object.keys(localStorage).some(key => key.includes('/custom-ai/')))).toBe(false);
+  await press(page, 'Save & continue');
+  await press(page, 'Skip');
+  await gettingStarted(page).getByRole('button', { name: 'Close dialog' }).click();
+
+  await page.reload();
+  await unlockVault(page);
+  await openMenu(page, 'Settings');
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  await expect(url).toHaveValue('https://custom-fixture.invalid:8443/Story');
+  await expect(settings.getByText('Authorized on this device', { exact: true })).toBeVisible();
+  await expect(settings.getByRole('button', { name: 'Configured · Replace' })).toBeVisible();
+  await provider.selectOption('venice');
+  await press(page, 'Save settings');
+  await openMenu(page, 'Settings');
+  await provider.selectOption('custom');
+  await expect(settings.getByText('Authorized on this device', { exact: true })).toBeVisible();
+  await expect(settings.getByLabel('Model ID')).toHaveValue('');
+  await settings.getByLabel('Model ID').fill('fixture-model');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.screenshot({ path: testInfo.outputPath('custom-settings-dark.png') });
+  await settings.getByRole('button', { name: 'Configured · Replace' }).click();
+  await key.fill('replacement-should-not-follow');
+  await url.fill('https://custom-fixture.invalid:8443/Other');
+  await expect(key).toHaveValue('');
+  await expect(testButton).toBeDisabled();
+  await url.fill(endpoint);
+  await expect(settings.getByRole('button', { name: 'Configured · Replace' })).toBeVisible();
+  await press(page, 'Revoke authorization');
+  await expect(settings.getByText('Authorization required on this device')).toBeVisible();
+  await press(page, 'Authorize endpoint');
+  await consent.getByRole('checkbox').check();
+  await consent.getByRole('button', { name: 'Authorize', exact: true }).click();
+  await expect(settings.getByText('Authorized on this device', { exact: true })).toBeVisible();
+  expect(calls).toHaveLength(1);
+  await press(page, 'Save settings');
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await newEntry(page, 'Custom story');
+  const story = page.getByTestId('story-pane');
+  await story.getByLabel('Story draft').fill('Wait under the station awning.');
+  await story.locator('.submit').click();
+  await expect(story.getByText('A lantern lit the empty platform.', { exact: true })).toBeVisible();
+  const coauthor = page.getByTestId('coauthor-pane');
+  await coauthor.getByLabel('Writing Coauthor draft').fill('Should the lantern stay out?');
+  await coauthor.getByRole('button', { name: 'Discuss', exact: true }).click();
+  await expect(coauthor.getByText('Let the lantern stay lit.', { exact: true }).last()).toBeVisible();
+  expect(calls.some(item => item.body.stream === true)).toBe(true);
+  expect(calls.some(item => item.body.stream === false && item.body.max_tokens === 8192)).toBe(true);
+  await expect(page.getByText('fixture hidden', { exact: true })).toHaveCount(0);
 });

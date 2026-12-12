@@ -1,15 +1,11 @@
-import { defaultProviderModels, type Model, type Provider, type Settings, type Task } from './domain';
+import type { Model, Settings, Task } from './domain';
+import { normalizeCustomUrl, providers, validApiKey, validatedModel } from './providerConfig';
 import type { Prompt } from './prompts';
 
-const endpoints: Record<Provider, string> = {
-  venice: 'https://api.venice.ai/api/v1/chat/completions',
-  openrouter: 'https://openrouter.ai/api/v1/chat/completions',
-  huggingface: 'https://router.huggingface.co/v1/chat/completions',
-};
 type Responsibility = 'narrative' | 'coauthor' | 'memory';
 export function resolveModel(settings: Settings, task: Task, internal: Partial<Record<Responsibility, Model>> = {}): Model {
   const responsibility = task === 'memory' || task === 'foundation' ? 'memory' : task === 'narrative' ? 'narrative' : 'coauthor';
-  return { ...(internal[responsibility] ?? settings.model) };
+  return validatedModel(internal[responsibility] ?? settings.model);
 }
 
 function completionAllowance(task: Task) {
@@ -20,8 +16,8 @@ export const fallbackBackgroundInputBudget = 24_000;
 
 export function backgroundInputBudget(model: Model, task: Task) {
   // Published service windows for these exact IDs. Arbitrary models and routed Hugging Face deployments use the app fallback.
-  const window = model.id === defaultProviderModels[model.provider]
-    ? { venice: 256_000, openrouter: 262_144, huggingface: undefined }[model.provider] : undefined;
+  const window = model.id === providers[model.provider].model
+    ? (model.provider === 'venice' ? 256_000 : model.provider === 'openrouter' ? 262_144 : undefined) : undefined;
   return window ? Math.floor(window * 0.9) - completionAllowance(task) : fallbackBackgroundInputBudget;
 }
 
@@ -30,21 +26,30 @@ export function wire(model: Model, task: Task, messages: Prompt) {
 }
 
 function completionBody(model: Model, messages: Prompt, stream: boolean, maxTokens: number) {
+  const selected = validatedModel(model);
+  const { reasoning, ...parameters } = selected.parameters ?? {};
+  const effort = reasoning?.effort ?? parameters.reasoning_effort;
+  const enabled = reasoning?.enabled ?? (effort !== undefined && effort !== 'none');
   return {
-    model: model.id, messages, stream, max_tokens: maxTokens,
+    model: selected.id, messages, stream, max_tokens: maxTokens,
+    ...parameters,
     ...(model.provider === 'venice' ? {
-      store: false, reasoning: { enabled: false },
+      store: false, reasoning: reasoning?.effort ? { effort, ...(reasoning.enabled !== undefined && { enabled }) } : { enabled },
       venice_parameters: {
         enable_web_search: 'off', enable_web_scraping: false, enable_web_citations: false,
         include_search_results_in_stream: false, include_venice_system_prompt: false,
-        disable_thinking: true, strip_thinking_response: false,
+        disable_thinking: !enabled, strip_thinking_response: false,
       },
-    } : model.provider === 'openrouter' ? { reasoning: { enabled: false, exclude: true }, provider: { allow_fallbacks: false } } : {}),
+    } : model.provider === 'openrouter' ? {
+      reasoning: { ...(reasoning?.effort ? { effort: reasoning.effort } : { enabled }), exclude: true },
+      provider: { allow_fallbacks: false },
+    } : reasoning ? { reasoning } : {}),
   };
 }
 
 export type Usage = { input?: number; output?: number };
-type Options = { model: Model; task: Task; key: string; messages: Prompt; signal: AbortSignal;
+export type CustomDispatch = { endpoint: string; check: (endpoint: string, key: string) => void };
+type Options = { custom?: CustomDispatch; model: Model; task: Task; key: string; messages: Prompt; signal: AbortSignal;
   onText?: (text: string) => void; onUsage?: (usage: Usage) => void };
 
 export type Completion = (options: Options) => Promise<string>;
@@ -58,11 +63,36 @@ type WireResponse = {
 export const visibleText = (text: string) => text.replace(/<(?:think|thinking|reasoning)\b[^>]*>[\s\S]*?(?:<\/(?:think|thinking|reasoning)>|$)/gi, '')
   .replace(/<(?:th(?:i(?:n(?:k(?:i(?:n(?:g)?)?)?)?)?)?|rea(?:s(?:o(?:n(?:i(?:n(?:g)?)?)?)?)?)?)?$/i, '');
 
-function requestCompletion(fetcher: typeof fetch, model: Model, key: string, body: ReturnType<typeof wire>, signal: AbortSignal) {
-  return fetcher(endpoints[model.provider], {
-    method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(body), signal, redirect: 'error', cache: 'no-store',
-  });
+const customNetworkFailure = 'Could not reach the Custom provider. Check the endpoint URL, browser Network/Console and the provider’s CORS policy.';
+export const customAuthorizationRequired = 'Authorize the Custom endpoint in AI connection settings before using it.';
+
+async function requestCompletion(fetcher: typeof fetch, model: Model, key: string, body: ReturnType<typeof wire>, signal: AbortSignal, custom?: CustomDispatch) {
+  signal.throwIfAborted();
+  if (!validApiKey(key)) throw new MissingAIConnection('Enter a valid API key in Settings.');
+  let endpoint = providers[model.provider].baseUrl + '/chat/completions';
+  if (model.provider === 'custom') {
+    if (!custom) throw new MissingAIConnection(customAuthorizationRequired);
+    endpoint = normalizeCustomUrl(custom.endpoint).endpoint;
+    custom.check(endpoint, key);
+  }
+  try {
+    return await fetcher(endpoint, {
+      method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body), signal, redirect: 'error', cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer',
+    });
+  } catch (error) {
+    if (model.provider === 'custom' && !signal.aborted) throw new Error(customNetworkFailure);
+    throw error;
+  }
+}
+
+function providerHttpStatus(status: number, model: Model) {
+  if (status === 401 || status === 403) return `Provider returned HTTP ${status}. The provider rejected this key or denied access. Check the key and permissions.`;
+  if (status === 404) return model.provider === 'custom'
+    ? 'Provider returned HTTP 404. Check the endpoint URL, model ID and availability.'
+    : 'Provider returned HTTP 404. Check the model ID and its availability.';
+  if (status === 413) return 'Provider returned HTTP 413. The provider could not accept a request this large. Shorten the current request or use a model with a larger context.';
+  return `Provider returned HTTP ${status}. Check provider settings.`;
 }
 
 function completionChoice(payload: WireResponse) {
@@ -76,17 +106,15 @@ const connectionTestPrompt: Prompt = [{ role: 'user', content: 'This is a connec
 const invalidTestResponse = 'Connected, but the model did not return the expected JSON.';
 const unreachableProvider = 'Could not reach the provider to complete the test. Try again.';
 
-export async function testAIConnection(model: Model, key: string, signal: AbortSignal, fetcher: typeof fetch = fetch): Promise<string> {
+export async function testAIConnection(model: Model, key: string, signal: AbortSignal, fetcher: typeof fetch = fetch, custom?: CustomDispatch): Promise<string> {
   const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
   try {
     requestSignal.throwIfAborted();
-    const response = await requestCompletion(fetcher, model, key, completionBody(model, connectionTestPrompt, false, 128), requestSignal);
+    const response = await requestCompletion(fetcher, model, key, completionBody(model, connectionTestPrompt, false, 128), requestSignal, custom);
     requestSignal.throwIfAborted();
     if (!response.ok) {
       void response.body?.cancel().catch(() => {});
-      if (response.status === 401 || response.status === 403) return 'The provider rejected this key or denied access. Check the key and permissions.';
-      if (response.status === 404) return 'Check the model ID and its availability.';
-      return `Provider returned HTTP ${response.status}. Try again or check provider settings.`;
+      return providerHttpStatus(response.status, model);
     }
     try {
       const payload: WireResponse = await response.json();
@@ -102,8 +130,10 @@ export async function testAIConnection(model: Model, key: string, signal: AbortS
       if (requestSignal.aborted || error instanceof TypeError) throw error;
       return invalidTestResponse;
     }
-  } catch {
-    return signal.aborted ? 'Test cancelled.' : unreachableProvider;
+  } catch (error) {
+    if (signal.aborted) return 'Test cancelled.';
+    if (error instanceof MissingAIConnection) return error.message;
+    return model.provider === 'custom' ? customNetworkFailure : unreachableProvider;
   }
 }
 
@@ -115,14 +145,18 @@ function reportedUsage(response: WireResponse, capture?: (usage: Usage) => void)
 }
 
 export function createCompletion(fetcher: typeof fetch = fetch): Completion {
-  return async ({ model, task, key, messages, signal, onText, onUsage }) => {
+  return async ({ model, task, key, messages, signal, onText, onUsage, custom }) => {
     if (!key.trim()) throw new MissingAIConnection();
     const response = await requestCompletion(fetcher, model, key, wire(model, task, messages),
-      AbortSignal.any([signal, AbortSignal.timeout(150_000)]));
-    if (response.status === 413) throw new Error('The provider could not accept a request this large. Shorten the current request or use a model with a larger context.');
-    if (!response.ok) throw new Error(`Provider returned HTTP ${response.status}`);
+      AbortSignal.any([signal, AbortSignal.timeout(150_000)]), custom);
+    signal.throwIfAborted();
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      throw new Error(providerHttpStatus(response.status, model));
+    }
     if (task !== 'narrative' || !response.headers.get('Content-Type')?.includes('text/event-stream')) {
       const payload: WireResponse = await response.json();
+      signal.throwIfAborted();
       reportedUsage(payload, onUsage);
       const choice = completionChoice(payload);
       const content = choice?.message?.content;
@@ -157,6 +191,7 @@ export function createCompletion(fetcher: typeof fetch = fetch): Completion {
     try {
       for (;;) {
         const chunk = await reader.read();
+        signal.throwIfAborted();
         if (chunk.done) break;
         buffer += chunk.value;
         if (buffer.length > 256_000) throw new Error('Provider event exceeded the display limit');

@@ -138,12 +138,13 @@ function SettingsPanel({ session, close, lock, open, panel }: Props) {
   const [backup, setBackup] = useState(Boolean(savedBackup));
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
+  const canSave = connection.validConfig || connection.draft.remove || !same(settings, baseline);
   const entries = session.snapshot.globals.entries.filter(item => !item.deleted);
   async function exportLibrary(one?: string) {
     setExporting(true); setExportError('');
     try {
       const stories = await session.exportStories(one);
-      const secrets = Object.values(session.snapshot.globals.settings.keys);
+      const secrets = session.providerSecrets;
       const { encodeLibrary, encodeTransfer } = await import('./transfer');
       if (one) download('private-fiction-v2-story.json', encodeTransfer(stories[0], secrets));
       else download('private-fiction-v2-library.json', encodeLibrary(stories, secrets));
@@ -162,7 +163,7 @@ function SettingsPanel({ session, close, lock, open, panel }: Props) {
       const stories = await session.exportStories(form.has('backup-selection') ? session.snapshot.source?.id : undefined, form.has('backup-device-only'));
       if (!stories.length) throw new Error('There are no saved stories or generators to back up from this device.');
       const { encodeBackup } = await import('./transfer');
-      const result = await encodeBackup(stories, password, Object.values(session.snapshot.globals.settings.keys));
+      const result = await encodeBackup(stories, password, session.providerSecrets);
       download('private-fiction-v2-backup.pfbackup', result);
       setBackup(false);
     } catch (error) { setExportError(error instanceof Error ? error.message : 'Unable to create the encrypted backup'); }
@@ -181,11 +182,10 @@ function SettingsPanel({ session, close, lock, open, panel }: Props) {
     <div className="settings-content">
     <form className="settings-form" onSubmit={async event => {
       event.preventDefault();
-      if (saving || session.readOnly || !connection.draft.model.trim()) return;
-      connection.stopTest();
+      if (saving || session.readOnly || !canSave) return;
       setSaving(true);
       setSaveError('');
-      const saved = await session.settings(connection.apply(settings), baseline, setSaveError);
+      const saved = await connection.save(settings, setSaveError);
       if (saved) close();
       else setSaving(false);
     }}>
@@ -213,7 +213,7 @@ function SettingsPanel({ session, close, lock, open, panel }: Props) {
         <button type="button" className="outline" onClick={() => void lock()}>Lock vault</button>
       </fieldset>
       {saveError && <p className="warning" role="alert">{saveError}</p>}
-      <div className="actions settings-save">{button(saving ? 'Saving…' : 'Save settings', session.readOnly || saving || !connection.draft.model.trim())}</div>
+      <div className="actions settings-save">{button(saving ? 'Saving…' : connection.validConfig || !canSave ? 'Save settings' : 'Save other settings', session.readOnly || saving || !canSave)}</div>
     </form>
     <section className="settings-section settings-data" id="settings-data"><h3>Drive &amp; data</h3>
       <DriveControls session={session} />

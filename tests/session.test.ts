@@ -4,6 +4,7 @@ import type { Envelope } from '../src/crypto';
 import { automaticNotes, compatibleBatches, coveredMemory, currentSummaryRevision, eligibleVersions, id, ideaInScope, memoryParts, type Activity, type Message, type Proposal, type Source, type Task, type Turn } from '../src/domain';
 import { activityKey, derivedKey, draftKey, LocalDatabase, Repository, sourceKey } from '../src/repository';
 import { Session } from '../src/session';
+import { CustomAuthorization } from '../src/customAuthorization';
 import { createCompletion, type Completion, type wire } from '../src/provider';
 import type { Prompt } from '../src/prompts';
 import type { ValidationIssue } from '../src/responseJson';
@@ -1466,4 +1467,91 @@ test('Foundation and accepted Brief edits fence pending analysis and proposal ta
     await session.lock();
     local.db.close();
   }
+});
+
+test('Custom revocation fences late structured replies, retry and maintenance while preserving the next draft', async () => {
+  const storage = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
+  });
+  let finish!: (text: string) => void;
+  const held = new Promise<string>(resolve => { finish = resolve; });
+  const complete = vi.fn<Completion>(async () => held);
+  const { session, local, repo } = await story(complete);
+  try {
+    const baseUrl = 'https://session-test.invalid/Story';
+    const endpoint = baseUrl + '/chat/completions';
+    const current = session.snapshot.globals.settings;
+    const model = { provider: 'custom' as const, id: 'fixture', parameters: { temperature: 0.7 } };
+    const custom = { baseUrl, key: 'fixture-custom-test-key', binding: id() };
+    expect(await session.settings({ ...current, model, custom })).toBe(true);
+    expect(session.hasProvider()).toBe(false);
+    session.draft('story', 'Keep the glass door closed.');
+    await session.sendNarrative();
+    expect(session.snapshot.error).toContain('Authorize the Custom endpoint');
+    expect(complete).not.toHaveBeenCalled();
+
+    expect(session.authorizeSavedCustom(endpoint)).toBe('');
+    expect(session.hasProvider()).toBe(true);
+    session.draft('writing', 'Can she see the stairs from here?');
+    const pending = session.discuss('writing');
+    await vi.waitFor(() => expect(complete).toHaveBeenCalledTimes(1));
+    const running = complete.mock.calls[0][0];
+    expect(running.model).toEqual(model);
+    expect(running.custom?.endpoint).toBe(endpoint);
+    session.draft('writing', 'Keep this next question.');
+    session.revokeCustom(endpoint);
+    expect(running.signal.aborted).toBe(true);
+    finish('{"reply":"Late fixture answer","ideas":[');
+    await pending;
+    expect(session.snapshot.source?.writing.some(message => message.kind === 'partner')).toBe(false);
+    expect(session.snapshot.drafts.writing).toBe('Keep this next question.');
+    await session.rebuild();
+    expect(session.snapshot.error).toContain('Authorize the Custom endpoint');
+    expect(complete).toHaveBeenCalledTimes(1);
+
+    expect(session.authorizeSavedCustom(endpoint)).toBe('');
+    const old = session.snapshot.globals.settings;
+    expect(await session.settings({ ...old, model: { ...model, id: 'model-on-original-endpoint' } }, old)).toBe(true);
+    const moved = { ...custom, baseUrl: 'https://session-test.invalid/Other', binding: id(), key: 'fixture-other-key' };
+    expect(await session.settings({ ...old, custom: moved }, old)).toBe(false);
+    expect((await repo.globals()).settings.custom).toEqual(custom);
+    const saved = session.snapshot.globals.settings;
+    await session.settings({ ...saved, custom: moved });
+    expect(session.customAuthorized(endpoint)).toBe(false);
+    await session.settings({ ...session.snapshot.globals.settings, custom: { ...custom, binding: id() } });
+    expect(session.hasProvider()).toBe(false);
+  } finally {
+    finish('');
+    await session.lock();
+    local.db.close();
+    vi.unstubAllGlobals();
+  }
+});
+
+test('Custom approval storage failure denies use and reports failed revocation', () => {
+  const endpoint = 'https://storage-test.invalid/chat/completions';
+  const custom = { baseUrl: 'https://storage-test.invalid', key: 'fixture-storage-key', binding: id() };
+  let raw = '';
+  let fail = true;
+  vi.stubGlobal('localStorage', {
+    getItem: () => raw || null,
+    setItem: (_: string, value: string) => { if (fail) throw new Error('denied'); raw = value; },
+    removeItem: () => { if (fail) throw new Error('denied'); raw = ''; },
+  });
+  try {
+    const approval = new CustomAuthorization('synthetic-vault');
+    expect(approval.authorize(custom, endpoint)).toBe(false);
+    expect(approval.error).toContain('could not save');
+    fail = false;
+    expect(approval.authorize(custom, endpoint)).toBe(true);
+    expect(approval.has(custom, endpoint)).toBe(true);
+    fail = true;
+    approval.revoke();
+    expect(approval.has(custom, endpoint)).toBe(false);
+    expect(approval.error).toContain('blocked in this session');
+    expect(raw).not.toContain(custom.key);
+  } finally { vi.unstubAllGlobals(); }
 });

@@ -671,3 +671,56 @@ test('background and accepted brief travel in encrypted author packs and survive
     b.local.db.close();
   }
 });
+
+test('encrypted globals keep a Custom binding and its active selection together across competing device edits', async () => {
+  const { a, b, left, right } = await paired();
+  const grants = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => grants.get(key) ?? null,
+    setItem: (key: string, value: string) => grants.set(key, value),
+    removeItem: (key: string) => grants.delete(key),
+  });
+  const change = (repo: Repository, edit: (settings: Globals['settings']) => Globals['settings']) =>
+    repo.update('1', [{ apply: value => ({ ...value as Globals, settings: edit((value as Globals).settings) }) }]);
+  const custom = { baseUrl: 'https://fixture.invalid/First', binding: id(), key: 'first-synthetic-custom' };
+  const second = { baseUrl: 'https://fixture.invalid/Second', binding: id(), key: 'second-synthetic-custom' };
+  const model = { provider: 'custom' as const, id: 'first-model', parameters: { temperature: 0.8 } };
+  let current: Session | undefined;
+  let remote: Session | undefined;
+  try {
+    await change(a, settings => ({ ...settings, custom, model, keys: { ...settings.keys, nanogpt: 'synthetic-nano-key' } }));
+    expect(await left.flush()).toEqual([]);
+    expect(await right.refresh('1')).toMatchObject({ changed: true });
+    expect((await b.globals()).settings).toMatchObject({ custom, model, keys: { nanogpt: 'synthetic-nano-key' } });
+    const endpoint = custom.baseUrl + '/chat/completions';
+    current = new Session(a, await a.globals(), await a.read<Activity>('3'), undefined, false, left);
+    remote = new Session(b, await b.globals(), await b.read<Activity>('3'), undefined, false, right);
+    expect(current.authorizeSavedCustom(endpoint)).toBe('');
+    expect(current.hasProvider()).toBe(true);
+    expect(remote.hasProvider()).toBe(false);
+    expect(await current.settings({
+      ...current.snapshot.globals.settings, custom: { ...custom, key: 'rotated-synthetic-custom' },
+      model: { ...model, id: 'edited-first-model' },
+    })).toBe(true);
+    await change(b, settings => ({ ...settings, custom: second, model: { ...model, id: 'second-model' }, idleMinutes: 5 }));
+    expect(await left.flush()).toEqual([]);
+    expect(await right.flush()).toEqual([]);
+    await current.syncNow();
+    expect(current.snapshot.driveConflicts['1']?.settings).toEqual(['Custom AI connection and model']);
+    await current.chooseDriveSettings('remote');
+    expect(current.snapshot.globals.settings).toMatchObject({ custom: second, model: { id: 'second-model' }, idleMinutes: 5 });
+    expect(current.customAuthorized(endpoint)).toBe(false);
+    expect(current.hasProvider()).toBe(false);
+    expect(grants.size).toBe(0);
+    const encrypted = JSON.stringify(await a.local.get('1'));
+    expect(encrypted).not.toMatch(/second-synthetic-custom|second-model|fixture.invalid/);
+  } finally {
+    await current?.lock();
+    await remote?.lock();
+    left.close();
+    right.close();
+    a.local.db.close();
+    b.local.db.close();
+    vi.unstubAllGlobals();
+  }
+});

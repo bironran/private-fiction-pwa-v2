@@ -1,12 +1,9 @@
 import { remapBackground, remapBackgroundProposal, type BackgroundBrief, type BackgroundPart, type BackgroundProposal, type BriefSection } from './background';
 
-export type Provider = 'venice' | 'openrouter' | 'huggingface';
-export const defaultProviderModels: Record<Provider, string> = {
-  venice: 'google-gemma-4-31b-it',
-  openrouter: 'google/gemma-4-31b-it',
-  huggingface: 'google/gemma-4-31B-it',
-};
-export type Model = { provider: Provider; id: string };
+import { providers, type CustomConnection, type GenerationParameters, type Provider } from './providerConfig';
+
+export type { Provider } from './providerConfig';
+export type Model = { provider: Provider; id: string; parameters?: GenerationParameters };
 export type Task = 'narrative' | 'post' | 'discuss' | 'brainstorm' | 'summary' | 'memory' | 'foundation' | 'background-analysis';
 export type Workspace = 'writing' | 'brainstorm';
 export type Theme = 'system' | 'light' | 'dark';
@@ -42,7 +39,8 @@ export const same = (left: unknown, right: unknown) => JSON.stringify(left) === 
 
 export interface Settings {
   model: Model;
-  keys: Partial<Record<Provider, string>>;
+  keys: Partial<Record<Exclude<Provider, 'custom'>, string>>;
+  custom?: CustomConnection;
   theme: Theme;
   idleMinutes: number;
   personality: Personality;
@@ -82,7 +80,7 @@ export const samples = {
 };
 const personality = (): Personality => ({ active: 'default', definitions: { default: { name: 'Coauthor', description: samples['Inventive partner'] } } });
 export const initialGlobals = (): Globals => ({
-  settings: { model: { provider: 'venice', id: defaultProviderModels.venice }, keys: {}, theme: 'system', idleMinutes: 15, personality: personality() },
+  settings: { model: { provider: 'venice', id: providers.venice.model }, keys: {}, theme: 'system', idleMinutes: 15, personality: personality() },
   entries: [],
 });
 export type Anchor = { version: string | null; ordinal: number; preview: string };

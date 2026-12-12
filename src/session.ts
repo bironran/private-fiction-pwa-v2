@@ -9,11 +9,15 @@ import type { Stream } from './syncState';
 import { syncFailure, type SyncContext } from './syncDiagnostics';
 import {
   anchorOf, compatibleBatches, coveredMemory, currentSummaryRevision, eligibleVersions, emptyDerived, emptyDrafts, foundationFields, generatedReply, id, ideaInScope, latest, limitedContinuity, memoryForPrompt, memoryParts, protectedVersion, summaryDiscussion, newSource, proposalIdeaDuration, remapSourceIds, replaceUnique, same, storyIdRemapper, uniqueTitle, viewpoints,
-  type Activity, type Batch, type MemoryChange, type Derived, type Drafts, type Entry, type Globals, type Idea, type IdeaDuration, type IdeaState, type Message, type Proposal, type Receipt, type RemovedTurn, type RevisionAction, type RevisionCapture, type Settings, type Source, type Task, type Turn, type Workspace,
+  type Activity, type Batch, type Model, type MemoryChange, type Derived, type Drafts, type Entry, type Globals, type Idea, type IdeaDuration, type IdeaState, type Message, type Proposal, type Receipt, type RemovedTurn, type RevisionAction, type RevisionCapture, type Settings, type Source, type Task, type Turn, type Workspace,
 } from './domain';
 import { Diagnostics, type ObservationStatus, type Trace } from './diagnostics';
 import { classifyIdea, postGate, routeReply, type PostGate } from './participation';
-import { backgroundInputBudget, createCompletion, IncompleteStructuredResponse, MissingAIConnection, resolveModel, wire, type Completion } from './provider';
+import { backgroundInputBudget, createCompletion, customAuthorizationRequired, IncompleteStructuredResponse, MissingAIConnection,
+  resolveModel, testAIConnection, wire, type Completion, type CustomDispatch } from './provider';
+import { customAddress, customAuthorizationStorageKey, mergeAISelection, providerIds, providerKey,
+  providerSecrets, validApiKey, validBinding, validatedModel } from './providerConfig';
+import { CustomAuthorization } from './customAuthorization';
 import { decodeObject, formattingRepairSystem, formattingTokens, preservesFormatting, ResponseValidationError, type ValidationIssue } from './responseJson';
 import { packet, projectSuggestionRequest, type EditorialRequest, type Prompt } from './prompts';
 import { activityKey, activityRebuildLimit, derivedKey, draftKey, globalsKey, sourceKey, type Mutation, Repository } from './repository';
@@ -23,7 +27,8 @@ import { preserveTurnDiscussion, previewRemoval, removeLatest, restoreLatest, sa
 
 type Retry = NonNullable<Drafts['retry']>;
 type MaterialField = 'foundation' | 'opening';
-type Call = { controller: AbortController; scope: string; name: Task; valid: () => boolean; anchor?: string };
+type CapturedConnection = { model: Model; key: string; custom?: CustomDispatch };
+type Call = { custom?: boolean; controller: AbortController; scope: string; name: Task; valid: () => boolean; anchor?: string };
 type State = {
   globals: Globals; activity: Activity; source?: Source; derived: Derived; drafts: Drafts;
   driveStatus?: string;
@@ -182,10 +187,15 @@ export class Session {
   private terminalPost?: string;
   private discussingCandidate?: string;
   private backgroundIntent = 0;
+  private readonly customAuthorization: CustomAuthorization;
+  private customActivity = new AbortController();
+  private readonly secrets = new Set<string>();
 
   constructor(readonly repo: Repository, globals: Globals, activity: Activity, private readonly complete: Completion = createCompletion(), readonly readOnly = false, drive?: DriveSync) {
     this.state = { globals, activity, derived: emptyDerived(), drafts: emptyDrafts(), damaged: false, error: '', saving: false, optimize: false, driveConflicts: {}, driveStatus: drive ? 'Connected' : undefined };
     this.drive = drive;
+    this.customAuthorization = new CustomAuthorization(customAuthorizationStorageKey(repo.local.db.name, repo.vaultId));
+    providerSecrets(globals.settings).forEach(secret => this.secrets.add(secret));
     repo.observeSync();
     void this.syncDiagnostics.observeStorage(!readOnly);
     this.syncDiagnostics.connectionState(drive ? 'connected' : driveConfigured ? 'disconnected' : 'local-only');
@@ -218,6 +228,92 @@ export class Session {
     });
   }
 
+  get providerSecrets() { return [...this.secrets]; }
+  get customAuthorizationError() { return this.customAuthorization.error; }
+  get customConnectionSignal() { return this.customActivity.signal; }
+
+  customAuthorized(endpoint: string) {
+    return this.customAuthorization.has(this.state.globals.settings.custom, endpoint);
+  }
+
+  authorizeSavedCustom(endpoint: string, expectedKey?: string) {
+    if (this.readOnly || this.closing) return 'Open an unlocked, editable tab to authorize this endpoint.';
+    const custom = this.state.globals.settings.custom;
+    if (expectedKey !== undefined && expectedKey !== custom?.key) return 'The saved connection changed. Review it before authorizing.';
+    if (!this.customAuthorization.authorize(custom, endpoint)) {
+      this.cancelCustomWork();
+      this.emit();
+      return this.customAuthorizationError || 'The saved connection changed. Review it before authorizing.';
+    }
+    if (this.state.needsAIConnection && this.hasProvider()) this.dismiss();
+    else this.emit();
+    this.schedule();
+    return '';
+  }
+
+  revokeCustom(endpoint: string) {
+    if (this.readOnly || this.closing || endpoint !== customAddress(this.state.globals.settings.custom)?.endpoint) return;
+    this.customAuthorization.revoke();
+    this.cancelCustomWork();
+    this.schedule();
+    this.emit();
+  }
+
+  private cancelCustomWork() {
+    this.customActivity.abort();
+    this.customActivity = new AbortController();
+    for (const [task, call] of this.calls) if (call.custom) this.cancel(task);
+  }
+
+  async testConnection(model: Model, key: string, signal: AbortSignal, endpoint?: string, draftApproval?: { endpoint: string; signal: AbortSignal }) {
+    if (this.readOnly || this.closing) return 'Open an unlocked, editable tab to test the connection.';
+    const signals = [signal, this.lockSignal];
+    if (endpoint) signals.push(this.customConnectionSignal);
+    if (draftApproval) signals.push(draftApproval.signal);
+    const testSignal = AbortSignal.any(signals);
+    const custom: CustomDispatch | undefined = endpoint ? {
+      endpoint, check: (destination, credential) => {
+        testSignal.throwIfAborted();
+        if (destination !== endpoint || credential !== key || (draftApproval?.endpoint !== endpoint && !this.customAuthorized(endpoint))) {
+          throw new MissingAIConnection(customAuthorizationRequired);
+        }
+      },
+    } : undefined;
+    return testAIConnection(model, key, testSignal, undefined, custom);
+  }
+
+  private captureConnection(task: Task, requireKey = false): CapturedConnection {
+    const settings = this.state.globals.settings;
+    let model: Model;
+    try { model = resolveModel(settings, task); } catch (error) {
+      throw new MissingAIConnection(error instanceof Error ? error.message : 'Review the AI connection settings.');
+    }
+    const key = providerKey(settings, model.provider);
+    if (model.provider !== 'custom') {
+      if (requireKey && !validApiKey(key)) throw new MissingAIConnection();
+      return { model, key };
+    }
+    const binding = settings.custom;
+    const address = customAddress(binding);
+    if (!address || !validBinding(binding?.binding)) {
+      throw new MissingAIConnection('Review the Custom API base URL and enter a key for that endpoint in Settings.');
+    }
+    if (!validApiKey(key)) throw new MissingAIConnection('Enter an API key for the saved Custom endpoint in Settings.');
+    const { endpoint } = address;
+    const activity = this.customConnectionSignal;
+    const check: CustomDispatch['check'] = (destination, credential) => {
+      activity.throwIfAborted();
+      this.lockSignal.throwIfAborted();
+      const current = this.state.globals.settings.custom;
+      if (this.readOnly || this.closing || destination !== endpoint || credential !== key ||
+          current?.binding !== binding?.binding || current?.key !== binding?.key || !this.customAuthorized(endpoint)) {
+        throw new MissingAIConnection(customAuthorizationRequired);
+      }
+    };
+    check(endpoint, key);
+    return { model, key, custom: { endpoint, check } };
+  }
+
   get snapshot() { return this.state; }
   getSnapshot = () => this.state;
   subscribe = (listen: () => void) => { this.listeners.add(listen); return () => this.listeners.delete(listen); };
@@ -248,7 +344,18 @@ export class Session {
       }
     }
     const previous = this.state.source;
+    const previousCustom = this.state.globals.settings.custom;
     this.state = { ...this.state, ...patch };
+    if (patch.globals) {
+      const next = patch.globals.settings.custom;
+      providerSecrets(patch.globals.settings).forEach(secret => this.secrets.add(secret));
+      if (!same(previousCustom, next)) {
+        if (previousCustom?.binding !== next?.binding || customAddress(previousCustom)?.endpoint !== customAddress(next)?.endpoint || !validApiKey(next?.key)) {
+          this.customAuthorization.revoke();
+        }
+        this.cancelCustomWork();
+      }
+    }
     const current = this.state.source;
     if (this.busy('background-analysis') && current && (
       (patch.source && previous && (!same(backgroundBasis(current), backgroundBasis(previous)) ||
@@ -269,7 +376,7 @@ export class Session {
   private error(error: unknown, errorChain?: string) {
     const quota = error instanceof Error && error.name === 'QuotaExceededError';
     this.emit({ error: quota ? 'This change could not be saved because the browser reported a storage limit.' :
-      error instanceof Error ? error.message : 'Operation failed', errorChain, quotaSaveFailed: quota,
+      error instanceof Error ? this.diagnostics.clean(error.message, this.providerSecrets) : 'Operation failed', errorChain, quotaSaveFailed: quota,
       needsAIConnection: error instanceof MissingAIConnection });
   }
   dismiss = () => this.emit({ error: '', errorChain: undefined, needsAIConnection: false,
@@ -729,13 +836,13 @@ export class Session {
           patch.damaged = damaged;
         }
       }
-      this.schedule();
     }
     if (patch.source && this.state.source?.id !== patch.source.id) delete patch.source;
     if (patch.derived && this.state.source?.id !== scope) { delete patch.derived; delete patch.damaged; }
     if (this.drive === drive && !this.closing) {
       if (patch.source) this.clearObservation('expired');
       this.emit({ ...patch, driveConflicts: { ...this.state.driveConflicts, [stream]: result.conflict } });
+      if (result.changed) this.schedule();
     }
   }
 
@@ -1083,13 +1190,21 @@ export class Session {
         throw new DOMException('These settings changed. Reopen Settings to review the current values.', 'InvalidStateError');
       };
       const keys = { ...current.keys };
-      for (const provider of ['venice', 'openrouter', 'huggingface'] as const) {
-        const value = pick(baseline.keys[provider], settings.keys[provider], current.keys[provider]);
+      for (const provider of providerIds) {
+        if (provider === 'custom') continue;
+        const value = pick(baseline.keys?.[provider], settings.keys?.[provider], current.keys?.[provider]);
         if (value === undefined) delete keys[provider];
         else keys[provider] = value;
       }
+      const selection = mergeAISelection(baseline, settings, current, (_name, before, proposed, latest) => pick(before, proposed, latest));
+      if (!same(selection.model, current.model)) validatedModel(selection.model);
+      if (!same(selection.custom, current.custom) && selection.custom &&
+          (!customAddress(selection.custom) || !validBinding(selection.custom.binding) ||
+            (selection.custom.key !== undefined && !validApiKey(selection.custom.key)))) {
+        throw new Error('Review the Custom endpoint and API key.');
+      }
       return { ...globals, settings: {
-        keys, model: pick(baseline.model, settings.model, current.model),
+        keys, ...selection,
         theme: pick(baseline.theme, settings.theme, current.theme),
         idleMinutes: pick(baseline.idleMinutes, settings.idleMinutes, current.idleMinutes),
         personality: pick(baseline.personality, settings.personality, current.personality),
@@ -1240,14 +1355,13 @@ export class Session {
       if (this.backgroundIntent !== intent || source?.id !== scope || !source.background?.length || this.closing) return;
       const basis = backgroundBasis(source);
       const previous = source.backgroundBrief?.revision;
-      const captured = { model: resolveModel(this.state.globals.settings, 'background-analysis'), key: '' };
-      captured.key = this.state.globals.settings.keys[captured.model.provider] ?? '';
-      if (!captured.key.trim()) throw new MissingAIConnection('Add an API key in Settings to analyze background.');
+      const captured = this.captureConnection('background-analysis', true);
       const running = this.start('background-analysis', scope, () => {
         const current = this.state.source!;
         return !this.state.driveConflicts[sourceKey(scope)] && current.backgroundBrief?.revision === previous && same(backgroundBasis(current), basis);
       });
       call = running;
+      call.custom = Boolean(captured.custom);
       this.emit({ backgroundRun: { chain, stages: [] } });
       const candidate = await studyBackground(source, comments.trim(), backgroundInputBudget(captured.model, 'background-analysis'), async (prepared, decode) => {
         if (!running.valid()) throw new Error('Analysis superseded');
@@ -1260,7 +1374,8 @@ export class Session {
       if (running.valid()) this.emit({ backgroundCandidate: candidate });
     } catch (error) {
       if (!this.closing && this.state.source?.id === scope && this.backgroundIntent === intent && (!call || call.valid())) {
-        const message = error instanceof Error ? error.message : 'The analysis did not finish.';
+        const message = error instanceof Error ? this.diagnostics.clean(error.message, this.providerSecrets) : 'The analysis did not finish.';
+        if (error instanceof MissingAIConnection) this.error(error);
         this.emit({ backgroundError: { message, chain } });
       }
     } finally {
@@ -1475,43 +1590,49 @@ export class Session {
   }
 
   private prepareRequest(call: Call, chain: string, source: Source, input?: Retry, current?: Message, extra?: unknown,
-    participation?: { post?: PostGate; observation?: string; revision?: EditorialRequest }, custom?: BackgroundPacket,
-    captured?: { model: ReturnType<typeof resolveModel>; key: string }) {
+    participation?: { post?: PostGate; observation?: string; revision?: EditorialRequest }, background?: BackgroundPacket,
+    captured?: CapturedConnection) {
     const task = call.name;
-    const settings = this.state.globals.settings;
-    const model = captured?.model ?? resolveModel(settings, task);
-    const key = captured?.key ?? settings.keys[model.provider] ?? '';
-    const keys = [...new Set([...Object.values(settings.keys), key])].filter(Boolean);
-    const redact = (text: string) => keys.reduce((value, secret) =>
-      value.replaceAll(secret, '[redacted]').replaceAll(JSON.stringify(secret).slice(1, -1), '[redacted]'), text);
+    const { model, key, custom } = captured ?? this.captureConnection(task);
+    call.custom = Boolean(custom);
+    const redact = (text: string) => this.diagnostics.redact(text, [...this.providerSecrets, key]);
     const candidate = this.state.backgroundCandidate;
     const context = { ...participation, backgroundBudget: backgroundInputBudget(model, task),
       ...(task === 'discuss' || task === 'brainstorm' ? { currentViewpoint: this.selectedViewpoint(source),
         briefCandidate: this.discussingCandidate === candidate?.id ? candidate : undefined } : {}),
     };
-    const prepared: ReturnType<typeof packet> = custom ?? packet(task, source, this.state.derived, input, current, extra, context);
+    const prepared: ReturnType<typeof packet> = background ?? packet(task, source, this.state.derived, input, current, extra, context);
     const before = { turns: source.turns.length, derivedBatches: compatibleBatches(source, this.state.derived).length, founded: Boolean(source.foundation) };
     const dispatch = async (attempt?: Trace['attempt'], prompt: Prompt = prepared.messages, onText?: (text: string) => void) => {
       if (!call.valid()) throw new Error('Operation superseded');
+      custom?.check(custom.endpoint, key);
       const messages = prompt.map(message => ({ ...message, content: redact(message.content) }));
-      const trace: Trace = { id: id(), chain, task, attempt, model: { ...model, id: this.diagnostics.clean(model.id, keys) },
+      const keys = [...this.providerSecrets, key];
+      const trace: Trace = { id: id(), chain, task, attempt, model: { provider: model.provider, id: this.diagnostics.clean(model.id, keys) },
         started: performance.now(), outcome: 'requested', writingAnchor: task === 'post' ? latest(source.writing)?.id : undefined, omitted: attempt === 'format repair' ? [] : prepared.omitted,
         before, request: wire(model, task, messages), response: '', background: attempt === 'format repair' ? undefined : prepared.background,
 
         post: participation?.post && { gate: participation.post, exchanges: attempt === 'format repair' || !('postContext' in prepared) ? undefined : prepared.postContext } };
-      this.diagnostics.start(trace, [...keys, key]);
+      this.diagnostics.start(trace, keys);
       if (task !== 'background-analysis' && prepared.background && (!prepared.background.complete || prepared.background.omittedBriefSections)) {
         this.emit({ backgroundNotice: { chain, missing: prepared.background.total - prepared.background.supplied,
           briefSections: prepared.background.omittedBriefSections ?? 0 } });
       }
       try {
-        const complete = () => this.complete({ model, task, key, messages, signal: call.controller.signal,
-          onUsage: usage => { if (call.valid()) trace.usage = usage; }, onText: text => {
-          if (!call.valid()) return;
-          if (text && trace.first === undefined) trace.first = Math.round(performance.now() - trace.started);
-          trace.response = this.diagnostics.clean(text, keys);
-          onText?.(text);
-        } });
+        const complete = () => {
+          custom?.check(custom.endpoint, key);
+          return this.complete({
+            model, task, key, custom, messages, signal: call.controller.signal,
+            onUsage: usage => { if (call.valid()) trace.usage = usage; },
+            onText: text => {
+              if (!call.valid()) return;
+              if (text && trace.first === undefined) trace.first = Math.round(performance.now() - trace.started);
+              const visible = redact(text);
+              trace.response = visible.slice(0, 65_536);
+              onText?.(visible);
+            },
+          });
+        };
         const response = task === 'narrative' ? await this.queue.duringStream(call.controller.signal, async () => {
           await this.optimizing?.catch(() => {});
           call.controller.signal.throwIfAborted();
@@ -1519,14 +1640,15 @@ export class Session {
           return complete();
         }) : await complete();
         if (!call.valid()) throw new Error('Operation superseded');
-        trace.response = this.diagnostics.clean(response, keys);
+        const visible = redact(response);
+        trace.response = visible.slice(0, 65_536);
         trace.outcome = 'received';
-        return { response, trace, incomplete: false };
+        return { response: visible, trace, incomplete: false };
       } catch (error) {
         const valid = call.valid();
         const incomplete = valid && error instanceof IncompleteStructuredResponse;
         trace.outcome = !valid ? 'cancelled or superseded' : incomplete ? 'reply rejected' : 'transport failure';
-        if (valid && error instanceof Error) trace.detail = this.diagnostics.clean(error.message, keys);
+        if (valid && error instanceof Error) trace.detail = this.diagnostics.clean(error.message, [...this.providerSecrets, key]);
         if (incomplete) return { response: trace.response, trace, incomplete: true };
         throw error;
       } finally {
@@ -1539,7 +1661,7 @@ export class Session {
 
   private async invokeStructured<T>(call: Call, chain: string, source: Source,
     decode: (value: Record<string, unknown>, id: string, prompt: Prompt) => T, current?: Message, extra?: unknown, post?: PostGate,
-    custom?: BackgroundPacket, captured?: { model: ReturnType<typeof resolveModel>; key: string }) {
+    custom?: BackgroundPacket, captured?: CapturedConnection) {
     const { messages, dispatch } = this.prepareRequest(call, chain, source, undefined, current, extra, post && { post }, custom, captured);
     type Attempt = Awaited<ReturnType<typeof dispatch>>;
     const validate = (attempt: Attempt, verify?: (response: string) => boolean) => {
@@ -1565,7 +1687,7 @@ export class Session {
       // Only malformed syntax with recognizable fields qualifies for format repair.
       const tokens = error.malformed ? formattingTokens(original.response) : undefined;
       if (call.name !== 'background-analysis' && tokens && /["'](?:reply|text|ideas|changes|notes|sceneStarts|characters)["']\s*:/u.test(original.response)) {
-        const secrets = Object.values(this.state.globals.settings.keys);
+        const secrets = this.providerSecrets;
         const repair = await dispatch('format repair', [
           { role: 'system', content: formattingRepairSystem },
           { role: 'user', content: JSON.stringify({ malformed: this.diagnostics.clean(original.response, secrets) }) },
@@ -1756,11 +1878,12 @@ export class Session {
     } finally { this.finish(call); }
   }
 
-  private async post(turn: Turn) {
+  private async post(turn: Turn, explicit = false) {
     const source = this.state.source;
     if (!source || this.navigating || this.closing) return;
     try { await this.settled(); } catch (error) { this.error(error, turn.operation ?? turn.version); return; }
     if (this.navigating || this.closing || this.state.source?.id !== source.id || latest(this.state.source.turns)?.version !== turn.version) return;
+    if (!explicit && this.state.globals.settings.model?.provider === 'custom' && !this.hasProvider()) return;
     if (this.calls.get('post')?.anchor === turn.version || this.postStatus(turn) === 'admitted') return;
     if (this.busy('narrative') && this.lastNarrativeRequest?.replacing && this.lastNarrativeRequest.scope === source.id &&
         this.lastNarrativeRequest.version === turn.version) return;
@@ -1781,7 +1904,7 @@ export class Session {
       const participation = trace.post!;
       const decision = routeReply(decoded.text, decoded.importance, gate);
       const text = decision.route === 'visible' ? decoded.text : '';
-      if (decoded.importance !== undefined) trace.returnedImportance = this.diagnostics.clean(JSON.stringify(decoded.importance), Object.values(this.state.globals.settings.keys));
+      if (decoded.importance !== undefined) trace.returnedImportance = this.diagnostics.clean(JSON.stringify(decoded.importance), this.providerSecrets);
       if (text || decoded.proposals.length) await this.saveSource(value => {
         if (!samePostAuthority(current, value) || latest(value.turns)?.version !== turn.version) throw new DOMException('Operation superseded', 'AbortError');
         return { ...value, writing: [...value.writing, { id: id(), kind: 'partner', text, at: Date.now(), post: turn.version, proposals: decoded.proposals, operation: key }] };
@@ -1821,7 +1944,7 @@ export class Session {
     if (this.readOnly || this.navigating || this.closing) return;
     if (source && latest(source.turns)?.version === turn.version && this.postStatus(turn) !== 'admitted' && !this.busy('post')) {
       this.dismiss();
-      void this.post(turn);
+      void this.post(turn, true);
     }
   }
 
@@ -1904,7 +2027,7 @@ export class Session {
     if (current && error instanceof Error) {
       const detail = error instanceof ResponseValidationError
         ? error.issues.map(({ field, problem, expected }) => `${field}: ${problem} ${expected}`).join('\n') : error.message;
-      trace.detail = this.diagnostics.clean(detail, Object.values(this.state.globals.settings.keys));
+      trace.detail = this.diagnostics.clean(detail, this.providerSecrets);
     }
   }
 
@@ -1957,10 +2080,13 @@ export class Session {
     } catch (error) { this.error(error); }
   }
 
-  private hasProvider() {
-    const settings = this.state.globals.settings;
-    return Boolean(settings.keys[settings.model.provider]);
+  get aiConnectionIssue() {
+    if (this.readOnly || this.closing) return 'Open an unlocked, editable tab to use AI.';
+    try { this.captureConnection('narrative', true); return ''; }
+    catch (error) { return this.diagnostics.clean((error as Error).message, this.providerSecrets); }
   }
+
+  hasProvider() { return !this.aiConnectionIssue; }
 
   private schedule(delay = 850) {
     clearTimeout(this.timer);
@@ -2001,7 +2127,7 @@ export class Session {
     // A queued write may have changed the inputs while the barrier drained.
     if (this.state.source !== source || this.state.derived !== derived || !currentRebuild() ||
       [...this.calls.keys()].some(task => task !== 'foundation' && task !== 'memory' && task !== 'background-analysis')) { this.schedule(); return; }
-    if (this.busy('memory') || this.busy('foundation')) return;
+    if (!this.hasProvider() || this.busy('memory') || this.busy('foundation')) return;
     const covered = coveredMemory(source, derived);
     const eligible = new Set(eligibleVersions(source, rebuilding));
     const exchanges: { segmentId: string; version: string; part: number; count: number; input: string; prose: string;
@@ -2156,7 +2282,7 @@ export class Session {
     const scope = this.state.source?.id;
     if (this.loadingDerived) await this.loadingDerived.catch(() => {});
     if (!scope || this.state.source?.id !== scope || this.readOnly || this.navigating || this.closing || this.startingRebuild || this.state.activity.memoryRebuilds?.[scope]) return;
-    if (!this.hasProvider()) { this.error(new MissingAIConnection('Add an API key before rebuilding automatic memory')); return; }
+    try { this.captureConnection('memory', true); } catch (error) { this.error(error); return; }
     this.startingRebuild = scope;
     this.emit();
     clearTimeout(this.timer);
@@ -2365,6 +2491,7 @@ export class Session {
     } catch { return true; } finally {
       await this.queue.flush();
       this.diagnostics.clear();
+      this.secrets.clear();
       this.readingPositions.clear();
       this.openDrafts.clear();
       this.materialInputs.clear();
@@ -2375,7 +2502,7 @@ export class Session {
       this.deferredDrive.clear();
       this.pendingSaves.clear();
       this.closed = true;
-      this.state = { globals: { ...this.state.globals, entries: [], settings: { ...this.state.globals.settings, keys: {} } }, activity: { opened: {} }, derived: emptyDerived(), drafts: emptyDrafts(), saving: false, error: '', damaged: false, optimize: false, driveConflicts: {} };
+      this.state = { globals: { ...this.state.globals, entries: [], settings: { ...this.state.globals.settings, keys: {}, custom: undefined } }, activity: { opened: {} }, derived: emptyDerived(), drafts: emptyDrafts(), saving: false, error: '', damaged: false, optimize: false, driveConflicts: {} };
     }
   }
 }

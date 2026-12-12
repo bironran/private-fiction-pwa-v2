@@ -221,7 +221,6 @@ function ImportEditor({ session, source, close, analyze }: { session: Session; s
   }
   const tokens = sourceTokens(preview?.parts ?? []);
   const total = sourceTokens([...(source.background ?? []), ...(preview?.parts ?? [])]);
-  const provider = session.snapshot.globals.settings.model.provider;
   return <>
     {!preview && <label>Text files or ZIP<input name="background-files" type="file" accept=".txt,.text,.md,.zip" multiple disabled={waiting || session.readOnly}
       onChange={event => void read(Array.from(event.target.files ?? []))} /></label>}
@@ -244,7 +243,7 @@ function ImportEditor({ session, source, close, analyze }: { session: Session; s
       <button type="button" onClick={close}>Cancel</button>
       {preview && <>
         <button type="button" className="outline" disabled={waiting || !preview.parts.length} onClick={() => void save(false)}>Import only</button>
-        <button type="button" className="primary" disabled={waiting || !preview.parts.length || !session.snapshot.globals.settings.keys[provider]?.trim()}
+        <button type="button" className="primary" disabled={waiting || !preview.parts.length || !session.hasProvider()}
           onClick={() => void save(true)}>Import &amp; analyze</button>
       </>}
     </div>
@@ -288,8 +287,7 @@ export function BackgroundDialog({ session, source, panel, close, change, discus
   const startingCandidate = useRef(candidate?.id).current;
   const capturedBrief = useRef(accepted?.revision).current;
   const capturedParts = useRef(backgroundBasis(source).parts).current;
-  const provider = session.snapshot.globals.settings.model.provider;
-  const canAnalyze = parts.length > 0 && !!session.snapshot.globals.settings.keys[provider]?.trim() && !session.readOnly;
+  const canAnalyze = parts.length > 0 && !!session.hasProvider() && !session.readOnly;
   const analyze = () => {
     selectBrief();
     change({ view: 'progress' });
@@ -305,7 +303,7 @@ export function BackgroundDialog({ session, source, panel, close, change, discus
     const part = panel.view === 'part' ? panel.part : undefined;
     return <Dialog title={part ? 'Background part' : 'Paste background'} className="background-dialog" close={close}>
       <PartEditor part={part} otherBytes={sourceBytes(parts.filter(item => item.id !== part?.id))} scope={source.id} session={session} close={close}
-        analyze={!part && session.snapshot.globals.settings.keys[provider]?.trim() ? analyzeAddedMaterial : undefined} remove={part && (() =>
+        analyze={!part && session.hasProvider() ? analyzeAddedMaterial : undefined} remove={part && (() =>
         void session.changeBackground(source.id, capturedParts, items => items.filter(item => item.id !== part.id)).then(saved => { if (saved) close(); }))} />
     </Dialog>;
   }
@@ -321,7 +319,7 @@ export function BackgroundDialog({ session, source, panel, close, change, discus
       <LargeWarning tokens={tokens} />
       {panel.view === 'regenerate' && <label>Comments (optional)<textarea name="background-comments" value={comments} maxLength={8000}
         onChange={event => setComments(event.target.value)} placeholder="What should Coauthor revisit or pay closer attention to?" /></label>}
-      {!canAnalyze && <p className="muted">Connect an AI provider in Settings to analyze saved background.</p>}
+      {!canAnalyze && <p className="muted">{session.aiConnectionIssue || 'Add background before analyzing.'}</p>}
       <div className="actions background-dialog-actions"><button type="button" onClick={close}>Cancel</button>
         <button className="primary" disabled={!canAnalyze}>{panel.view === 'regenerate' ? 'Regenerate & review' : 'Analyze & review'}</button></div>
     </form>

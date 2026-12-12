@@ -32,7 +32,7 @@ npm ci
 npm run dev
 ```
 
-Open the localhost URL printed by Vite. Create a vault and save a passage to write offline. To use Coauthor, select a model and enter its API key in Settings. Using a configured provider sends selected writing context and can incur charges. localhost and a secure web origin both support the browser cryptography used by the vault. Each origin and browser profile has its own local vault.
+Open the localhost URL printed by Vite. Create a vault and save a passage to write offline. To use Coauthor, choose an AI provider and enter its API key in Settings. Using AI sends the selected provider relevant unencrypted writing context and may incur charges. Localhost and a secure web origin both support the browser cryptography used by the vault. Each origin and browser profile has its own local vault.
 
 For the installable app and offline shell, run the production build and preview.
 
@@ -42,6 +42,14 @@ npm run preview
 ```
 
 Keep the vault passphrase and a separate backup. In **Settings → Drive & data**, use **Export encrypted backup…** to save the library or the open story with a separate passphrase. **Library → Import** opens the encrypted backup, previews its contents and creates independent local copies. The backup contains saved author material and excludes provider keys, device drafts and diagnostics. Plaintext v2 exports and format-2 plaintext ZIP import from v1 (a previous experimental version, private) remain available. The current application builds and runs independently of v1.
+
+## AI providers
+
+Venice is the initial selection. Settings and the Guide also offer OpenRouter, Hugging Face, NanoGPT and Custom (OpenAI-compatible). The NanoGPT preset suggests `z-ai/glm-5.3`. One selection serves Narrative, Coauthor, automatic Memory and Background analysis.
+
+For Custom, use the provider’s HTTPS base URL (for example, `https://api.example.com/v1`), exact model ID and API key. The key is bound to the full Chat Completions endpoint, including its path and port. The app shows the destination and asks you to authorize it separately on each device. Drive can sync the encrypted connection settings and key. Approval stays in the browser and can be revoked in Settings. Your endpoint needs a trusted TLS certificate and browser CORS support for POST requests with `Authorization` and `Content-Type`. Check the browser Network and Console tabs and the provider’s CORS policy if the request fails.
+
+The optional advanced JSON editor accepts documented generation controls such as `{"temperature":0.85}`. Private Fiction recommends disabling reasoning/thinking or setting it to Low for best narrative results. Higher reasoning settings may increase latency, consume output tokens and produce less natural creative writing. Results vary by model. **Test** sends a short synthetic prompt to check a nonstreaming JSON response. Streaming and narrative quality require separate checks.
 
 ## Optional Google Drive
 
@@ -80,7 +88,7 @@ See [current engineering status](docs/WORK-STATE.md) for coverage and validation
 
 ### Live model checks
 
-Run live model checks manually and only on explicit request. The ordinary unit and browser suites run without provider access. For a requested check, use an ignored root `venice.env` containing the Venice API key on one line. Keep the key out of commits, request captures and terminal output. Use Venice `google-gemma-4-31b-it` with reasoning Off unless the request specifies another configuration.
+Run live model checks manually and only on explicit request. The ordinary unit and browser suites run without provider access. For a requested check, use a local ignored key file such as `venice.env` or `nanogpt.env`, with the matching provider key on one line. Keep the key out of commits, request captures and terminal output. Use Venice `google-gemma-4-31b-it` with reasoning Off unless the request specifies another configuration.
 
 Use synthetic story material and the existing app request path. For a prompt comparison, hold the story, settings and provider configuration constant. Review complete replies and ideas in context, then verify what the app admitted. Record the request count and token usage against the authorized budget.
 

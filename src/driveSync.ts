@@ -1,3 +1,4 @@
+import { mergeAISelection, providerIds } from './providerConfig';
 import type { Envelope } from './crypto';
 import { compatibleBatches, foundationFields, same, type Activity, type Derived, type Globals, type Settings, type Source } from './domain';
 import { DriveFiles, validFile, type Locator } from './driveFiles';
@@ -30,12 +31,13 @@ function mergeGlobals(base: Globals | undefined, local: Globals, remote: Globals
   const b = remote.settings;
   const prior = base?.settings;
   const keys: Settings['keys'] = {};
-  for (const provider of ['venice', 'openrouter', 'huggingface'] as const) {
-    const selected = pick(`${provider} API key`, prior?.keys[provider], a.keys[provider], b.keys[provider]);
+  for (const provider of providerIds) {
+    if (provider === 'custom') continue;
+    const selected = pick(`${provider} API key`, prior?.keys?.[provider], a.keys?.[provider], b.keys?.[provider]);
     if (selected) keys[provider] = selected;
   }
   const settings = {
-    model: pick('AI model', prior?.model, a.model, b.model)!,
+    ...mergeAISelection(prior, a, b, pick),
     theme: pick('theme', prior?.theme, a.theme, b.theme)!,
     idleMinutes: pick('idle lock', prior?.idleMinutes, a.idleMinutes, b.idleMinutes)!,
     personality: pick('partnership defaults', prior?.personality, a.personality, b.personality)!,

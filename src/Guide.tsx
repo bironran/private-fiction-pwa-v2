@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { AIConnection, useAIConnection } from './AIConnection';
+import { reasoningRecommendation } from './providerConfig';
 import { DriveConnection } from './DriveConnection';
 import { chapters, GuideChapter } from './GuideChapters';
 import { Icon, type IconName } from './Icon';
@@ -66,14 +67,14 @@ export function Guide({ entry, session, close }: { entry: GuideEntry; session: S
   }, [page]);
 
   function go(next: Page, back = [...trail, page]) {
-    connection.stopTest();
+    connection.leave();
     setSaveError('');
     setTrail(back);
     setPage(next);
   }
   function closeGuide() {
     active.current = false;
-    connection.abort();
+    connection.leave();
     close();
   }
   function afterSetup(next: Page) {
@@ -85,8 +86,7 @@ export function Guide({ entry, session, close }: { entry: GuideEntry; session: S
     else go('contents', []);
   }
   function start() {
-    const configured = settings.model.id.trim() && settings.keys[settings.model.provider]?.trim();
-    go(configured ? session.driveConnected ? 0 : 'drive' : 'ai');
+    go(session.hasProvider() ? session.driveConnected ? 0 : 'drive' : 'ai');
   }
   function leaveAI() {
     connection.reset();
@@ -97,7 +97,7 @@ export function Guide({ entry, session, close }: { entry: GuideEntry; session: S
     connection.stopTest();
     setSaveError('');
     setSaving(true);
-    const saved = await session.settings(connection.apply(), connection.baseline, setSaveError);
+    const saved = await connection.save(connection.baseline, setSaveError);
     if (!active.current || session.lockSignal.aborted) return;
     setSaving(false);
     if (saved) leaveAI();
@@ -151,6 +151,8 @@ export function Guide({ entry, session, close }: { entry: GuideEntry; session: S
         <form id={formId} onSubmit={event => { event.preventDefault(); void saveAI(); }}>
           <AIConnection connection={connection} showHelp disabled={!canEdit || saving} />
         </form>
+        <p className="guide-note">{reasoningRecommendation} Test checks a short nonstreaming JSON response. Streaming and narrative quality require separate checks.</p>
+        <p className="guide-note">Custom requires a trusted HTTPS endpoint that allows browser requests. The app asks for approval on each device, even if Drive syncs the key. Hosting permits HTTPS connections in the browser’s content security policy. Endpoint approval is enforced by the app.</p>
       </>}
       {page === 'drive' && <>
         <p>Connect Google Drive to synchronize your encrypted vault between your computer, phone and other devices.</p>

@@ -72,7 +72,7 @@ No separate OOC product, OOC history or accompanying-OOC mode. No Director panel
 
 ### What remains
 
-Story editing, regeneration, rollback, direct Memory/Ideas editing, reusable starting projects, all three existing providers, idle lock, optional Drive sync, export/import and action-linked diagnostics. Successful v1 creative behavior is the baseline; v2 is not an excuse to restart prompt optimization.
+Story editing, regeneration, rollback, direct Memory/Ideas editing, reusable starting projects, the three original providers plus NanoGPT and Custom, idle lock, optional Drive sync, export/import and action-linked diagnostics. Successful v1 creative behavior is the baseline; v2 is not an excuse to restart prompt optimization.
 
 > Scope boundary: this is a single-author, multi-device writing app—not a real-time multiplayer editor, campaign simulator, generic agent platform or universal document database. Offline reading and editing remain useful without AI or Drive.
 
@@ -376,7 +376,7 @@ The UI must distinguish “saved locally,” “unsaved draft” and “waiting 
 <a id="s08"></a>
 ## S08 — AI architecture & one model selection
 
-Three responsibilities, one user-selected provider/model pair, and no user-facing task matrix.
+Three responsibilities share one user-selected provider, model and set of optional generation parameters.
 
 | Responsibility | Inputs / output / authority |
 | --- | --- |
@@ -392,7 +392,11 @@ Each task explains the purpose and authority of the context it receives. Current
 
 ### Provider support
 
-Retain Venice, OpenRouter and Hugging Face; Venice is the initial provider choice. Expose one active app-wide provider/model selection, used by all three responsibilities today. Internally use a small responsibility-to-model resolver that can support distinct selections for Narrative, Coauthor and Memory later (and freeze the resolved identity per call). Do not hard-wire a single model throughout the code, create a task/profile hierarchy, or expose/store user-editable per-role overrides in the initial UI. The resolver defaults all responsibilities to the one selected pair; no silent substitution. Retain provider adapters for transport and capability differences, not legacy profiles. The three provider names are confirmed in v1’s model-selection document [V1].
+Offer Venice, OpenRouter, Hugging Face, NanoGPT and Custom (OpenAI-compatible). Venice is the initial choice. The four named providers have fixed HTTPS base URLs and editable suggested model IDs. NanoGPT starts with `z-ai/glm-5.3` at `https://api.nano-gpt.com/api/v1`. Custom starts with an empty model ID and uses an author-entered HTTPS base URL. The internal resolver uses the selected configuration for Narrative, Coauthor, Memory and Background analysis. The UI exposes one configuration with no per-task overrides, dynamic catalog or silent substitution.
+
+The shared connection form shows the API base URL, model, key and optional, initially collapsed advanced JSON editor. Named provider URLs are read-only. Empty advanced parameters preserve the default provider body. The editor accepts finite sampling values for temperature, top_p, top_k, min_p, frequency_penalty, presence_penalty, repetition_penalty and seed, plus a single supported reasoning dialect. App-owned fields such as messages, budgets, streaming, tools and provider routing stay protected. Provider and model determine support. Explicit reasoning settings override conflicting built-in reasoning defaults while preserving existing routing, privacy and search settings. Private Fiction recommends disabling reasoning/thinking or setting it to Low for best narrative results. Higher reasoning settings may increase latency, consume output tokens and produce less natural creative writing. Results vary by model.
+
+Each operation captures its model and parameters through retries and Background subcalls. The deliberate Test uses the same validated body builder with a short synthetic prompt and a 128-token nonstreaming JSON check. The Test measures connectivity and JSON response only. Explicitly saving valid settings can proceed offline. A new provider selection starts with its suggested ID and empty advanced options. Editing a model ID within a provider keeps the displayed options.
 
 Quality experiments use the actual Gemma configuration working in v1, not Qwen as a proxy. Resolve and record its exact current provider model ID, context capability, reasoning mode and request settings at execution time. “Gemma · current tested model” in the screen design is a display placeholder, not an invented API identifier or a fresh model recommendation.
 
@@ -402,7 +406,7 @@ Keep request-specific output budgets and format requirements internal. A selecte
 
 Structured decoders collect independently detectable blocking issues within the existing field bounds and reject the candidate as a whole. Optional proposal filtering and participation fallbacks still apply. A permitted fresh second chance includes the same original instructions and user context, with `validationFeedback` giving field paths and expected corrections. The feedback has application authority only. Formatting-only repair still preserves original keys and values in order. If Coauthor can take a fresh second chance after a failed format repair, include distinct issues from both attempts. Memory and Foundation stop after a failed format repair. Incomplete responses use the existing fresh-response path. Cancellation, supersession, transport failure and local save failure do not earn another attempt. Session Diagnostics retain the blocking issues and the actual redacted requests in one chain.
 
-Capture the selected provider/model and source revisions with each dispatched operation. Changing settings affects later requests. Cancel superseded calls where supported and fence their results regardless of transport behavior. Ordering follows operation generation and exact target/source revisions, not arrival time; a stale response cannot override a newer admitted result. Independent compatible requests need not be serialized. Never automatically retry a visible partial narrative as though the first call produced nothing; show the partial draft and a deliberate retry action.
+Capture the selected provider/model, generation parameters and source revisions with each dispatched operation. Changing settings affects later requests. Cancel superseded calls where supported and fence their results regardless of transport behavior. Ordering follows operation generation and exact target/source revisions, not arrival time; a stale response cannot override a newer admitted result. Independent compatible requests need not be serialized. Never automatically retry a visible partial narrative as though the first call produced nothing; show the partial draft and a deliberate retry action.
 
 ### Context budget
 
@@ -466,7 +470,7 @@ At a fixed available viewport and zoom, the app shell, header, pane headings, mo
 
 Actual available viewport changes (device rotation, window resize, zoom, and opening/closing the physical on-screen keyboard) are responsive-layout boundaries, not app-state exceptions. Preserve the earlier owner requirement to hide nonessential chrome with the keyboard open; within either keyboard state the geometry must be stable. Do not infer keyboard opening from focus alone. If a genuinely small viewport requires a more compact arrangement, choose it from the available viewport, not the text length or operational status. Dialogs and panels should overlay the existing shell or use their own independently scrolling view rather than push its vertical regions.
 
-Settings also retain lock/privacy, provider credentials, Drive connection and import/export. Do not reintroduce a generalized “advanced AI” area for discarded controls. [D07, M01–M04]
+Settings also retain lock/privacy, provider credentials, Drive connection and import/export. Advanced generation parameters live in the shared connection form. [D07, M01–M04]
 
 <a id="s10"></a>
 ## S10 — Storage: five independent responsibilities
@@ -647,7 +651,11 @@ Browser JavaScript cannot promise physical erasure of every historical memory co
 
 ### Credentials [R07]
 
-Owner decision: provider API keys are synced as sensitive encrypted contents of stream 1, alongside provider/model configuration. Only an unlocked vault may decrypt and use them. Never expose them in structural plaintext, story/project exports, either diagnostics export, request logs or UI screenshots. Drive login and authorization tokens are device-local; each device connects independently. Do not sync Drive tokens or login sessions. A vault unlock is not a reason to re-upload unchanged credentials. Conflicting key edits follow stream-1 authority/conflict rules without displaying secret values.
+Provider API keys and active model settings are synced as sensitive encrypted contents of stream 1. Only an unlocked vault may decrypt and use them. Exclude keys and endpoint approvals from story/project exports, encrypted library backups and diagnostics. Drive login is device-local and uses its own authorization. Stream-1 conflicts preserve the Custom endpoint and key as one binding. When an active Custom selection is involved, conflict resolution keeps the binding and the selection together. Conflict labels omit values. Earlier clients can discard a Custom configuration on save. An incomplete or malformed connection requires repair before use.
+
+Custom accepts unambiguous absolute HTTPS URLs with no user information, query or fragment. The app preserves the base path and non-default port, canonicalizes a terminal Chat Completions suffix and displays the exact POST destination before consent. A path, port or host change requires a new key and approval. Each browser origin and local vault holds one separate device-local grant for the saved endpoint. Sync and backup restore never confer approval. Explicit approval of an unsaved draft permits only the deliberate synthetic Test and becomes persistent when that draft is saved. Revocation and changes to the committed binding cancel dependent work and fence late results. Automatic maintenance may resume when the saved configuration becomes usable. Foreground work requires the ordinary explicit author action.
+
+AI requests go directly from the browser page to the chosen HTTPS endpoint, with bearer authentication and no cookies, redirects, referrer or request caching. Custom providers must support Chat Completions and browser CORS for POST with Authorization and Content-Type. Hosting permits HTTPS connections in `connect-src`. The Custom approval is application-level consent. The browser’s policy still permits HTTPS connections by scripts running in the page.
 
 On unlock, a vault with completed Drive setup can reuse an unexpired token encrypted in the browser’s local vault, including after app relaunch. The unlocked vault verifies access to its saved Drive header before syncing. If there is no usable token, unlock attempts one prompt-free authorization. Returning to an unlocked app can retry a failed connection with the saved credential. The header uses the existing sync status slot for connection errors and **Connect**. That action opens Google account selection from the author’s click. **Disconnect this device** clears the saved token and pauses automatic reconnection until the author connects again. The pause is device-local, and local writing remains available throughout.
 
@@ -945,7 +953,7 @@ One connection, one model, and a small set of partnership controls.
 
 ![D07: Settings](design/screens/D07.png)
 
-- Venice, OpenRouter and Hugging Face remain. The model label here is a placeholder, not an API ID.
+- The Settings mockup predates the NanoGPT and Custom options. Its model label is illustrative.
 - POV and agency share an editor but retain distinct meanings. Prose preferences link to the foundation.
 - Personality exposes one active description and sample starting text. Provider keys sync encrypted; Drive login stays per device. Light/Dark/System, privacy/lock, Drive/data and diagnostics remain reachable.
 - Review: whether the single description and sample starting text are sufficient; no personality-management matrix.

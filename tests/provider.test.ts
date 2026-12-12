@@ -1,7 +1,8 @@
 import { expect, test, vi } from 'vitest';
 import { Diagnostics } from '../src/diagnostics';
-import { createCompletion, resolveModel, testAIConnection, wire } from '../src/provider';
-import { defaultProviderModels, initialGlobals, type Model } from '../src/domain';
+import { createCompletion, MissingAIConnection, resolveModel, testAIConnection, wire } from '../src/provider';
+import { initialGlobals, type Model } from '../src/domain';
+import { normalizeCustomUrl, parseParameters, providerIds, providers } from '../src/providerConfig';
 
 test.each([
   ['venice', 'https://api.venice.ai/api/v1/chat/completions'],
@@ -49,7 +50,7 @@ test.each([
   ['huggingface', 'https://router.huggingface.co/v1/chat/completions'],
 ] as const)('%s dispatches one bounded completion with the production route and privacy settings', async (provider, url) => {
   const fetcher = vi.fn<typeof fetch>(async () => Response.json(testEnvelope('<think>hidden-canary</think> {"status":"ok"} ')));
-  const model = { provider, id: defaultProviderModels[provider] };
+  const model = { provider, id: providers[provider].model };
   const signal = new AbortController().signal;
   const messages = [{ role: 'user' as const, content: 'This is a connection test.\nReturn only this JSON object:\n{"status":"ok"}' }];
   expect(await testAIConnection(model, 'synthetic-test-key', signal, fetcher)).toBe('Connection and JSON response verified.');
@@ -111,4 +112,93 @@ test('diagnostics display nested JSON request values and keep raw visible replie
   expect(copy.request.messages[0].content).toEqual({ payload: [{ text: 'a secret [redacted] with prose' }], ordinary: 'true' });
   expect(copy.response).toBe(trace.response);
   expect(chain.copy('a', false)).not.toContain('prose');
+});
+
+test('the original adapters keep their exact default controls and named reasoning overrides preserve protected defaults', () => {
+  const messages = [{ role: 'user' as const, content: 'Synthetic' }];
+  const base = { messages, stream: false, max_tokens: 8192 };
+  const defaults = {
+    store: false, reasoning: { enabled: false },
+    venice_parameters: {
+      enable_web_search: 'off', enable_web_scraping: false, enable_web_citations: false, include_search_results_in_stream: false,
+      include_venice_system_prompt: false, disable_thinking: true, strip_thinking_response: false,
+    },
+  };
+  expect(wire({ provider: 'venice', id: 'v', parameters: {} }, 'discuss', messages)).toEqual({ ...base, model: 'v', ...defaults });
+  expect(wire({ provider: 'openrouter', id: 'o' }, 'discuss', messages)).toEqual({
+    ...base, model: 'o', reasoning: { enabled: false, exclude: true }, provider: { allow_fallbacks: false },
+  });
+  expect(wire({ provider: 'huggingface', id: 'h' }, 'discuss', messages)).toEqual({ ...base, model: 'h' });
+  expect(wire({ provider: 'venice', id: 'v', parameters: { temperature: 0.85, reasoning: { enabled: true } } }, 'discuss', messages)).toEqual({
+    ...base, model: 'v', ...defaults, temperature: 0.85, reasoning: { enabled: true },
+    venice_parameters: { ...defaults.venice_parameters, disable_thinking: false },
+  });
+  expect(wire({ provider: 'openrouter', id: 'o', parameters: { reasoning: { effort: 'low' } } }, 'discuss', messages)).toEqual({
+    ...base, model: 'o', reasoning: { effort: 'low', exclude: true }, provider: { allow_fallbacks: false },
+  });
+  for (const provider of providerIds) {
+    expect(wire({ provider, id: 'sampling-model', parameters: { top_p: 0.9 } }, 'memory', messages)).toMatchObject({ top_p: 0.9, max_tokens: 3072 });
+  }
+});
+
+test('advanced JSON accepts only typed generation controls and a compatible reasoning dialect', () => {
+  expect(parseParameters(' ', 'venice')).toEqual({});
+  expect(parseParameters('{"reasoning_effort":"low"}', 'nanogpt')).toEqual({ reasoning_effort: 'low' });
+  expect(parseParameters('{"reasoning":{"effort":"low"}}', 'nanogpt')).toEqual({ reasoning: { effort: 'low' } });
+  expect(parseParameters('{"thinking":{"type":"disabled"}}', 'custom')).toEqual({ thinking: { type: 'disabled' } });
+  for (const text of ['[]', 'null', '{', '{"temperature":-1}', '{"temperature":1e999}', '{"top_p":2}', '{"seed":2.5}',
+    '{"model":"wrong"}', '{"messages":[]}', '{"n":2}', '{"max_completion_tokens":500}', '{"extra_body":{}}', '{"provider":{}}',
+    '{"venice_parameters":{"enable_web_search":"on"}}', '{"__proto__":{}}', '{"reasoning":{"constructor":{}}}',
+    '{"reasoning":{"enabled":false,"effort":"high"}}', '{"reasoning":{"effort":"low"},"reasoning_effort":"low"}',
+    '{"thinking":{"type":"enabled"},"reasoning":{"enabled":true}}', ' '.repeat(4097)]) {
+    expect(() => parseParameters(text, 'custom'), text.slice(0, 80)).toThrow();
+  }
+  expect(() => parseParameters('{"reasoning_effort":"low"}', 'openrouter')).toThrow('For OpenRouter');
+  expect(() => parseParameters('{"reasoning":{"enabled":true}}', 'nanogpt')).toThrow('For NanoGPT');
+});
+
+test('Custom canonicalizes the exact endpoint and rejects ambiguous URLs', () => {
+  expect(normalizeCustomUrl('  HTTPS://Endpoint.invalid:443/Case/chat/completions/  ')).toEqual({
+    baseUrl: 'https://endpoint.invalid/Case', endpoint: 'https://endpoint.invalid/Case/chat/completions',
+  });
+  expect(normalizeCustomUrl('https://Endpoint.invalid:9443/tenant/')).toEqual({
+    baseUrl: 'https://endpoint.invalid:9443/tenant', endpoint: 'https://endpoint.invalid:9443/tenant/chat/completions',
+  });
+  for (const input of ['http://localhost:9000', 'https:///endpoint.invalid', 'https://user@endpoint.invalid',
+    'https://@endpoint.invalid', 'https://endpoint.invalid/#', 'https://endpoint.invalid/?', 'https://endpoint.invalid/../api',
+    'https://endpoint.invalid/a%2fb', 'https://endpoint.invalid/%252e%252e', 'https://endpoint.invalid/%2e/p',
+    'https://endpoint.invalid//p', 'https://127.1/p', 'https://endpoint.invalid/char\tliteral',
+    'https://endpoint.invalid/chat/completions/chat/completions', 'https://endpoint.invalid/%63hat/completions/chat/completions']) {
+    expect(() => normalizeCustomUrl(input), input).toThrow();
+  }
+});
+
+test('Custom on the common transport checks the exact captured credential and destination before sending', async () => {
+  const fetcher = vi.fn<typeof fetch>(async () => Response.json(testEnvelope('{"status":"ok"}')));
+  const model: Model = { provider: 'custom', id: 'fixture-model', parameters: { thinking: { type: 'disabled' } } };
+  const signal = new AbortController().signal;
+  const endpoint = 'https://host.invalid:8443/tenant/chat/completions';
+  const key = 'fixture-custom-key';
+  const request = { model, key, signal, task: 'memory' as const, messages: [{ role: 'user' as const, content: 'Synthetic memory' }] };
+  await expect(createCompletion(fetcher)(request)).rejects.toThrow('Authorize');
+  const deny = { endpoint, check: () => { throw new MissingAIConnection('Authorize first.'); } };
+  expect(await testAIConnection(model, key, signal, fetcher, deny)).toBe('Authorize first.');
+  expect(fetcher).not.toHaveBeenCalled();
+  const custom = { endpoint, check: vi.fn() };
+  expect(await testAIConnection(model, key, signal, fetcher, custom)).toBe('Connection and JSON response verified.');
+  await createCompletion(fetcher)({ ...request, custom });
+  expect(custom.check.mock.calls).toEqual([[endpoint, key], [endpoint, key]]);
+  for (const [url, options] of fetcher.mock.calls) {
+    expect(url).toBe(endpoint);
+    expect(options).toMatchObject({ method: 'POST', redirect: 'error', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer' });
+    expect(JSON.parse(options!.body as string)).toMatchObject({ thinking: { type: 'disabled' }, stream: false });
+  }
+  expect(JSON.parse(fetcher.mock.calls[0][1]!.body as string).max_tokens).toBe(128);
+  expect(JSON.parse(fetcher.mock.calls[1][1]!.body as string).max_tokens).toBe(3072);
+});
+
+test('diagnostics redact JSON-escaped fragments of credentials even in a malformed reply', () => {
+  const diagnostics = new Diagnostics();
+  const escaped = String.raw`old-cu\u0073tom-ke\u0079`;
+  expect(diagnostics.clean(`{"reply":"${escaped}"`, ['old-custom-key'])).toBe('{"reply":"[redacted]"');
 });

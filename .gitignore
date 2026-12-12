@@ -6,6 +6,7 @@ playwright-report/
 test-results/
 .env*
 /venice.env
+/nanogpt.env
 *.local
 *.zip
 *.vault

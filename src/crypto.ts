@@ -67,7 +67,7 @@ export async function unlockVault(password: string, header: Header) {
 }
 
 export class VaultCipher {
-  constructor(private readonly vault: string, private root: CryptoKey | undefined) {}
+  constructor(readonly vault: string, private root: CryptoKey | undefined) {}
 
   clear() { this.root = undefined; }
 

@@ -706,6 +706,13 @@ dialog .ai-connection > label { margin-block: .85rem .35rem; }
 .provider-help[open] summary .outline-icon { transform: rotate(90deg); }
 .provider-help a { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); }
 .provider-help ol { margin: .2rem 0 .6rem; }
+.advanced-parameters textarea { width: 100%; font-family: ui-monospace, monospace; resize: vertical; }
+.custom-endpoint { display: grid; justify-items: start; gap: .35rem; margin-block: .75rem; }
+.custom-endpoint code, .custom-authorization code { overflow-wrap: anywhere; }
+dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
+.custom-authorization input[type="checkbox"] { width: auto; min-height: auto; margin-top: .3rem; }
+.custom-authorization .actions { justify-content: flex-end; }
+
 .ai-test { margin: .85rem 0; }
 .ai-test .actions { margin-top: 0; }
 .ai-test [role="status"]:not(:empty) { margin-top: .45rem; }

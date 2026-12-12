@@ -1,3 +1,4 @@
+import { customAuthorizationStorageKey } from './providerConfig';
 import { appendPublication, publicationKey, summarizePublication, syncKey, syncStream, type Publication, type PublicationWrites, type Snapshot, type SyncState, type PackRef, type Stream } from './syncState';
 import { makeVault, unlockVault, VaultCipher, type Envelope, type Header } from './crypto';
 import { emptyDerived, emptyDrafts, initialGlobals, same, type Activity, type Derived, type Drafts, type Globals, type Source } from './domain';
@@ -319,6 +320,7 @@ export class LocalDatabase {
       };
     });
     if (deleted) {
+      try { localStorage.removeItem(customAuthorizationStorageKey(this.db.name, vault)); } catch { /* Site storage may be disabled. */ }
       try {
         for (const key of Object.keys(sessionStorage)) {
           if (key.startsWith(driveAuthorizationPrefix)) sessionStorage.removeItem(key);
@@ -343,6 +345,8 @@ export class Repository {
   private stopObserving?: () => void;
 
   private constructor(readonly local: LocalDatabase, private readonly cipher: VaultCipher, readonly syncDiagnostics = new SyncDiagnostics()) {}
+
+  get vaultId() { return this.cipher.vault; }
 
   static async create(local: LocalDatabase, password: string) {
     const { root, header } = await makeVault(password);

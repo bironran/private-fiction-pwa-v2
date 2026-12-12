@@ -12,7 +12,7 @@ type PostTrace = {
   ideas?: ReturnType<typeof classifyIdea>[];
   observation?: ObservationStatus;
 };
-export type Trace = { id: string; chain: string; task: Task; attempt?: 'format repair' | 'second chance'; model?: Model; started: number; writingAnchor?: string; first?: number; ms?: number; outcome: string; omitted: string[]; before?: { turns: number; derivedBatches: number; founded: boolean }; request: unknown; response: string; after?: string; detail?: string; post?: PostTrace; returnedImportance?: string; background?: BackgroundCoverage; usage?: Usage };
+export type Trace = { id: string; chain: string; task: Task; attempt?: 'format repair' | 'second chance'; model?: Pick<Model, 'provider' | 'id'>; started: number; writingAnchor?: string; first?: number; ms?: number; outcome: string; omitted: string[]; before?: { turns: number; derivedBatches: number; founded: boolean }; request: unknown; response: string; after?: string; detail?: string; post?: PostTrace; returnedImportance?: string; background?: BackgroundCoverage; usage?: Usage };
 
 function decodedContainer(text: string): unknown {
   try {
@@ -57,9 +57,18 @@ export class Diagnostics {
     return this.redact(value, keys).slice(0, 65_536);
   }
 
-  private redact(value: string, keys: string[]) {
-    for (const secret of keys.filter(Boolean)) {
+  redact(value: string, keys: string[]) {
+    for (const secret of new Set(keys.filter(Boolean))) {
       value = value.replaceAll(secret, '[redacted]').replaceAll(JSON.stringify(secret).slice(1, -1), '[redacted]');
+      if (value.includes('\\') && secret.length <= 512) {
+        const pattern = secret.split('').map(character => {
+          const literal = character.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const hex = character.charCodeAt(0).toString(16).padStart(4, '0').replace(/[a-f]/g, digit => `[${digit}${digit.toUpperCase()}]`);
+          const escape = ({ '"': '"', '/': '/', '\\': '\\\\', '\n': 'n', '\r': 'r', '\t': 't' } as Record<string, string>)[character];
+          return `(?:${escape ? `\\\\+${escape}|` : ''}\\\\+u${hex}|${literal})`;
+        }).join('');
+        value = value.replace(new RegExp(pattern, 'g'), '[redacted]');
+      }
     }
     return value;
   }
