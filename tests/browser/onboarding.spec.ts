@@ -34,10 +34,9 @@ async function openMenu(page: Page, action: string) {
 }
 
 async function newEntry(page: Page, title: string, kind = 'story') {
-  await press(page, 'New story');
+  await press(page, kind === 'project' ? 'New story generator' : 'New story');
   await page.getByLabel('Title', { exact: true }).fill(title);
-  if (kind === 'project') await page.getByLabel('Start with').selectOption(kind);
-  await press(page, 'Create');
+  await press(page, kind === 'project' ? 'Create generator' : 'Create story');
   await expect(page.getByLabel(kind === 'story' ? 'Story draft' : 'Brainstorm draft')).toBeVisible();
 }
 
@@ -116,7 +115,7 @@ test('onboarding saves only the chosen connection, keeps drafts on Back, and pre
   await press(page, 'Finish');
   await expect(gettingStarted(page)).toHaveCount(0);
   await expect(page.getByText('Your library is empty.')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'New story' })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'New story', exact: true })).toBeFocused();
 
   await page.reload();
   await unlockVault(page);
@@ -327,6 +326,9 @@ test('Guide preserves the writing workspace, grouped menus and origin focus', as
   await reader.goto('/');
   await unlockVault(reader);
   await expect(reader.getByRole('status', { name: 'Read-only tab' })).toBeVisible();
+  for (const action of ['Import', 'New story', 'New story generator']) {
+    await expect(reader.getByRole('button', { name: action, exact: true })).toBeDisabled();
+  }
   await openMenu(reader, 'Guide');
   await press(reader, 'POV and agency');
   await expect(guide(reader)).toContainText('Voice determines how the narrative is told.');

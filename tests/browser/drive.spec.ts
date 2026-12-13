@@ -65,9 +65,9 @@ test('opening and typing stay read-only on Drive until Foundation is explicitly 
   await page.getByLabel('Confirm passphrase').fill(password);
   await page.getByRole('button', { name: 'Create vault' }).click();
   await page.getByRole('button', { name: 'Skip for now' }).click();
-  await page.getByRole('button', { name: 'New story' }).click();
+  await page.getByRole('button', { name: 'New story', exact: true }).click();
   await page.getByLabel('Title', { exact: true }).fill('The harbor key');
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await page.getByRole('button', { name: 'Create story', exact: true }).click();
   await addPassage(page, 'The water was still.');
   await page.getByLabel('App menu').click();
   await page.getByRole('button', { name: 'POV & agency' }).click();
@@ -75,10 +75,9 @@ test('opening and typing stay read-only on Drive until Foundation is explicitly 
   await page.getByRole('textbox', { name: 'Character name' }).fill('Nila');
   await page.getByRole('button', { name: 'Save partnership' }).click();
   await page.getByRole('button', { name: 'Open library' }).click();
-  await page.getByRole('button', { name: 'New story' }).click();
+  await page.getByRole('button', { name: 'New story generator', exact: true }).click();
   await page.getByLabel('Title', { exact: true }).fill('The harbor generator');
-  await page.getByLabel('Start with').selectOption('project');
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await page.getByRole('button', { name: 'Create generator', exact: true }).click();
   await page.getByRole('button', { name: 'Open library' }).click();
   await page.getByRole('button', { name: 'The harbor key', exact: true }).click();
   const connected = await settings(page);
@@ -138,9 +137,9 @@ test('a completed Drive purge disappears from Settings and stays hidden after un
   await page.getByLabel('Confirm passphrase').fill(password);
   await page.getByRole('button', { name: 'Create vault' }).click();
   await page.getByRole('button', { name: 'Skip for now' }).click();
-  await page.getByRole('button', { name: 'New story' }).click();
+  await page.getByRole('button', { name: 'New story', exact: true }).click();
   await page.getByLabel('Title', { exact: true }).fill('The night ferry');
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await page.getByRole('button', { name: 'Create story', exact: true }).click();
   const prose = 'The ferry waited under the lamp.';
   await addPassage(page, prose);
   const connected = await settings(page);
@@ -202,9 +201,9 @@ test('Purge all confirms the removed items and keeps only unfinished items avail
   const sourceUploads = () => fixture.events.filter(event => event.method === 'POST' && event.slot?.startsWith('2.1/'));
   const titles = ['The old bridge', 'The empty station', 'The garden'];
   for (const [index, title] of titles.entries()) {
-    await page.getByRole('button', { name: 'New story' }).click();
+    await page.getByRole('button', { name: 'New story', exact: true }).click();
     await page.getByLabel('Title', { exact: true }).fill(title);
-    await page.getByRole('button', { name: 'Create', exact: true }).click();
+    await page.getByRole('button', { name: 'Create story', exact: true }).click();
     await expect(page.locator('.app-title')).toHaveText(title);
     await expect.poll(() => sourceUploads().length).toBe(index + 1);
     if (index < 2) await removeStory(page);
@@ -260,9 +259,9 @@ test('the first encrypted backup works after an offline reload', async ({ page, 
   await page.getByLabel('Confirm passphrase').fill(password);
   await page.getByRole('button', { name: 'Create vault' }).click();
   await page.getByRole('button', { name: 'Skip for now' }).click();
-  await page.getByRole('button', { name: 'New story' }).click();
+  await page.getByRole('button', { name: 'New story', exact: true }).click();
   await page.getByLabel('Title', { exact: true }).fill('Offline archive');
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await page.getByRole('button', { name: 'Create story', exact: true }).click();
   const prose = 'The keeper lit the lamp.';
   await addPassage(page, prose);
 
@@ -292,9 +291,9 @@ test('desktop and phone profile restore selectively, keep both versions, and ope
   await page.getByLabel('Confirm passphrase').fill(password);
   await page.getByRole('button', { name: 'Create vault' }).click();
   await page.getByRole('button', { name: 'Skip for now' }).click();
-  await page.getByRole('button', { name: 'New story' }).click();
+  await page.getByRole('button', { name: 'New story', exact: true }).click();
   await page.getByLabel('Title', { exact: true }).fill('A lighthouse');
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await page.getByRole('button', { name: 'Create story', exact: true }).click();
   await page.getByLabel('App menu').click();
   await page.getByRole('button', { name: 'POV & agency' }).click();
   await page.getByRole('button', { name: 'Add character' }).click();
@@ -306,10 +305,9 @@ test('desktop and phone profile restore selectively, keep both versions, and ope
   await page.getByRole('button', { name: 'Nila', exact: true }).click();
   await addPassage(page, 'The tide reached the steps.');
   await page.getByRole('button', { name: 'Open library' }).click();
-  await page.getByRole('button', { name: 'New story' }).click();
+  await page.getByRole('button', { name: 'New story generator', exact: true }).click();
   await page.getByLabel('Title', { exact: true }).fill('Island generator');
-  await page.getByLabel('Start with').selectOption('project');
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await page.getByRole('button', { name: 'Create generator', exact: true }).click();
   await expect(page.getByLabel('Brainstorm draft')).toBeVisible();
   await page.getByRole('button', { name: 'Memory', exact: true }).click();
   await page.getByLabel('Foundation', { exact: true }).fill('An island where the lamps never dim.');
@@ -508,9 +506,9 @@ test('vault unlock reuses encrypted Drive authorization and the header recovers 
   await page.getByLabel('Confirm passphrase').fill(password);
   await page.getByRole('button', { name: 'Create vault' }).click();
   await page.getByRole('button', { name: 'Skip for now' }).click();
-  await page.getByRole('button', { name: 'New story' }).click();
+  await page.getByRole('button', { name: 'New story', exact: true }).click();
   await page.getByLabel('Title', { exact: true }).fill('The keeper');
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await page.getByRole('button', { name: 'Create story', exact: true }).click();
   await addPassage(page, 'The light reached the far shore.');
   expect(prompts).toHaveLength(0);
   expect(fixture.events).toHaveLength(0);
@@ -632,9 +630,9 @@ test('Sync diagnostics follows the actual receipt and leaves storage, Drive and 
   };
   const close = async () => page.getByRole('button', { name: 'Close dialog' }).click();
   const story = async (title: string) => {
-    await page.getByRole('button', { name: 'New story' }).click();
+    await page.getByRole('button', { name: 'New story', exact: true }).click();
     await page.getByLabel('Title', { exact: true }).fill(title);
-    await page.getByRole('button', { name: 'Create', exact: true }).click();
+    await page.getByRole('button', { name: 'Create story', exact: true }).click();
     await expect(page.getByLabel('Story draft')).toBeVisible();
   };
   await page.route('https://api.venice.ai/api/v1/chat/completions', async route => {
@@ -786,9 +784,9 @@ test('dirty unlock verifies the uncertain file and drains saved work without hyd
   const header = page.locator('.app-header');
   const status = (name: string) => header.getByRole('status', { name, exact: true });
   const create = async (title: string) => {
-    await page.getByRole('button', { name: 'New story' }).click();
+    await page.getByRole('button', { name: 'New story', exact: true }).click();
     await page.getByLabel('Title', { exact: true }).fill(title);
-    await page.getByRole('button', { name: 'Create', exact: true }).click();
+    await page.getByRole('button', { name: 'Create story', exact: true }).click();
     await expect(page.getByLabel('Story draft')).toBeVisible();
   };
   await page.goto('/');
@@ -864,9 +862,9 @@ test('Chromium quota exhaustion leaves saved writing exportable, with unsaved in
   await page.getByLabel('Confirm passphrase').fill(password);
   await page.getByRole('button', { name: 'Create vault' }).click();
   await page.getByRole('button', { name: 'Skip for now' }).click();
-  await page.getByRole('button', { name: 'New story' }).click();
+  await page.getByRole('button', { name: 'New story', exact: true }).click();
   await page.getByLabel('Title', { exact: true }).fill('Quota recovery');
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await page.getByRole('button', { name: 'Create story', exact: true }).click();
   await addPassage(page, 'An opening saved before syncing.');
   const driveData = await settings(page);
   const driveStatus = driveData.getByRole('status', { name: 'Drive status' });

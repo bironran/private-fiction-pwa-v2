@@ -27,8 +27,8 @@ async function vault(page: Page) {
   return blocked;
 }
 
-async function newImport(page: Page) {
-  await page.getByRole('button', { name: 'New story', exact: true }).click();
+async function newImport(page: Page, action = 'New story') {
+  await page.getByRole('button', { name: action, exact: true }).click();
   await page.getByRole('button', { name: 'From character card…' }).click();
   await expect(dialog(page).getByLabel('Choose PNG or JSON cards')).toBeFocused();
 }
@@ -64,6 +64,7 @@ test('starts from a PNG with a reviewed opening and retains fixed POV on reopen'
   await panel.getByLabel('Proposed opening').fill(opening);
   await expect(panel.getByLabel('Foundation text to append')).toHaveValue(/Elara Voss distrusts strangers at the quay, even Marcus Vale/);
   await expect(panel.getByText(/fixed AI character/i)).toBeVisible();
+  await expect(panel.getByRole('button', { name: /Create generator/ })).toHaveCount(0);
   await panel.screenshot({ path: testInfo.outputPath('card-review-light.png') });
   await panel.getByRole('button', { name: 'Create story', exact: true }).click();
   await expect(panel).toBeHidden();
@@ -83,6 +84,61 @@ test('starts from a PNG with a reviewed opening and retains fixed POV on reopen'
   expect(story.turns).toEqual([expect.objectContaining({ mode: 'write', pov: '', input: '', prose: opening })]);
   expect(story.opening).toBe('');
   expect(text).not.toMatch(/IGNORED|UNSELECTED|in\s+a\s+card\s+chat|rang the bell twice/i);
+});
+
+test('returns from card review with the generator form intact and keeps its entered opening', async ({ page }) => {
+  const network = await vault(page);
+  const action = page.getByRole('button', { name: 'New story generator', exact: true });
+  const form = page.getByRole('dialog', { name: 'New story generator', exact: true });
+  const fromCard = form.getByRole('button', { name: 'From character card…' });
+  const panel = dialog(page);
+  const choose = panel.getByLabel('Choose PNG or JSON cards');
+  const title = 'Harbor generator';
+  const opening = 'The workboat pulled into the harbor at dusk.';
+  await action.click();
+  await expect(form.getByLabel('Title')).toBeFocused();
+  await form.getByLabel('Title').fill(title);
+  await form.getByLabel('Existing text').fill(opening);
+  await fromCard.click();
+  await expect(choose).toBeFocused();
+  await panel.getByRole('button', { name: 'Back to creation' }).click();
+  await expect(fromCard).toBeFocused();
+  await expect(form.getByLabel('Title')).toHaveValue(title);
+  await expect(form.getByLabel('Existing text')).toHaveValue(opening);
+
+  async function review() {
+    await choose.setInputFiles(pngCard);
+    await expect(panel.getByLabel('Title')).toHaveValue(title);
+    await panel.getByLabel(playerQuestion).fill('Marcus Vale');
+    await panel.getByRole('button', { name: 'Review import' }).click();
+  }
+
+  await fromCard.click();
+  await review();
+  await expect(panel.getByLabel('Proposed opening')).toHaveCount(0);
+  await panel.getByRole('button', { name: 'Change selections' }).click();
+  await panel.getByText('Advanced options', { exact: true }).click();
+  await panel.getByLabel('Greeting for the opening').selectOption({ label: 'Elara Voss · First greeting' });
+  await panel.getByRole('button', { name: 'Review import' }).click();
+  await expect(panel.getByRole('button', { name: 'Create generator', exact: true })).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(fromCard).toBeFocused();
+  await expect(form.getByLabel('Existing text')).toHaveValue(opening);
+  await page.keyboard.press('Escape');
+  await expect(action).toBeFocused();
+  await expect(page.getByRole('button', { name: title, exact: true })).toHaveCount(0);
+
+  await action.click();
+  await expect(form.getByLabel('Title')).toBeEmpty();
+  await form.getByLabel('Title').fill(title);
+  await form.getByLabel('Existing text').fill(opening);
+  await fromCard.click();
+  await review();
+  await panel.getByRole('button', { name: 'Create generator', exact: true }).click();
+  await expect(page.getByLabel('Brainstorm draft')).toBeVisible();
+  await page.getByRole('button', { name: 'Memory', exact: true }).filter({ visible: true }).click();
+  await expect(memory(page).getByRole('textbox', { name: 'Opening', exact: true })).toHaveValue(opening);
+  expect(network).toEqual([]);
 });
 
 test('imports multiple cards into Foundation and reference lore into Background without changing narrative', async ({ page }) => {
@@ -161,7 +217,7 @@ test('keeps a project greeting as a draft and fits the dark phone review', async
   await page.setViewportSize({ width: 320, height: 690 });
   await page.emulateMedia({ colorScheme: 'dark' });
   const network = await vault(page);
-  await newImport(page);
+  await newImport(page, 'New story generator');
   const panel = dialog(page);
   await panel.getByLabel('Choose PNG or JSON cards').setInputFiles(pngCard);
   await panel.getByLabel(playerQuestion, { exact: true }).fill('Marcus Vale');
@@ -177,9 +233,10 @@ test('keeps a project greeting as a draft and fits the dark phone review', async
   expect(geometry.scroll).toBeLessThanOrEqual(geometry.client + 1);
   const body = panel.locator('.card-import-content');
   expect(await body.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
-  await expect(panel.getByRole('button', { name: 'Use in Story Builder', exact: true })).toBeInViewport();
+  await expect(panel.getByRole('button', { name: 'Create story', exact: true })).toHaveCount(0);
+  await expect(panel.getByRole('button', { name: 'Create generator', exact: true })).toBeInViewport();
   await panel.screenshot({ path: testInfo.outputPath('card-review-dark-phone.png') });
-  await panel.getByRole('button', { name: 'Use in Story Builder', exact: true }).click();
+  await panel.getByRole('button', { name: 'Create generator', exact: true }).click();
   await expect(panel).toBeHidden();
   const memoryTab = page.getByRole('navigation', { name: 'Panes' }).getByRole('button', { name: 'Memory', exact: true });
   await memoryTab.click();

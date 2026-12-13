@@ -31,6 +31,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
   const unread = Boolean(latestReply && latestReply.id !== seen && (mobile !== 'coauthor' || work !== 'writing'));
   const menus = useRef<HTMLDetailsElement>(null);
   const newStory = useRef<HTMLButtonElement>(null);
+  const newGenerator = useRef<HTMLButtonElement>(null);
 
   useViewport();
 
@@ -228,9 +229,19 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
       </div>
     </header>
     {!source ? <section className="library">
-      <div className="library-heading"><div><span className="eyebrow">Private Fiction</span><h1>Library</h1></div>
-        <div className="actions"><button type="button" className="outline" disabled={session.readOnly} onClick={() => openPanel({ kind: 'import' })}>Import</button>
-          <button className="primary" type="button" ref={newStory} disabled={session.readOnly} onClick={() => openPanel({ kind: 'new' })}>New story</button></div></div>
+      <div className="library-heading">
+        <div><span className="eyebrow">Private Fiction</span><h1>Library</h1></div>
+        <button type="button" className="outline" disabled={session.readOnly} onClick={() => openPanel({ kind: 'import' })}>Import</button>
+        <div className="library-create">
+          <button type="button" className="primary" ref={newStory} disabled={session.readOnly} onClick={() => openPanel({ kind: 'new', target: 'story' })}>
+            <span aria-hidden="true">+</span> New story
+          </button>
+          <button type="button" className="outline accent" aria-label="New story generator" ref={newGenerator} disabled={session.readOnly}
+            onClick={() => openPanel({ kind: 'new', target: 'project' })}>
+            <span aria-hidden="true">+</span> <span className="generator-label-full">New story generator</span><span className="generator-label-short">New generator</span>
+          </button>
+        </div>
+      </div>
       {(['story', 'project'] as const).map(kind => {
         const entries = globals.entries.filter(entry => entry.kind === kind && !entry.deleted)
           .sort((a, b) => session.storyUpdatedAt(b) - session.storyUpdatedAt(a));
@@ -307,6 +318,9 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
     {panel && panel.kind !== 'background' && <Panels key={panel.kind} panel={panel} open={openPanel} close={() => {
       setPanel(current => current === panel ? undefined : current);
       if (panel.kind === 'guide' && panel.entry === 'welcome') requestAnimationFrame(() => newStory.current?.focus({ preventScroll: true }));
+      if (panel.kind === 'new') requestAnimationFrame(() => {
+        (panel.target === 'story' ? newStory : newGenerator).current?.focus({ preventScroll: true });
+      });
     }} session={session} title={title}
       lock={lock} switchWorkspace={switchWorkspace} />}
   </main>;

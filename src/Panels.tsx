@@ -492,9 +492,12 @@ export function Panels(props: Props) {
   if (panel.kind === 'sync-diagnostics') return <SyncDiagnosticsPanel session={session} target={panel} close={close}
     settings={() => open({ kind: 'settings', driveData: true })} />;
   if (panel.kind === 'import') return <ImportPanel {...props} />;
-  if (panel.kind === 'new') return <NewStoryPanel {...props} />;
-  if (panel.kind === 'character-cards') return panel.from === 'new' || source
-    ? <CharacterCardDialog key={panel.from} session={session} source={panel.from === 'new' ? undefined : source}
+  if (panel.kind === 'new') return <NewStoryPanel {...props} panel={panel} />;
+  if (panel.kind === 'character-cards') {
+    const destination = panel.from === 'new'
+      ? { creation: panel.creation, back: () => open({ kind: 'new', ...panel.creation, returning: true }) }
+      : source ? { source } : undefined;
+    return destination ? <CharacterCardDialog key={panel.from} session={session} {...destination}
       close={close} switchWorkspace={switchWorkspace} analyze={(scope, providerUnchanged) => {
         const saved = session.snapshot.source;
         if (saved?.id !== scope || session.lockSignal.aborted || session.readOnly) { close(); return; }
@@ -505,6 +508,7 @@ export function Panels(props: Props) {
           void session.analyzeBackground('', scope);
         }
       }} /> : null;
+  }
   if (!source) return null;
   if (panel.kind === 'extracted-foundation') {
     const fields = foundationFields(source, session.snapshot.derived);
@@ -688,28 +692,29 @@ export function Panels(props: Props) {
   </form></Dialog>;
 }
 
-function NewStoryPanel({ session, open, close, switchWorkspace }: Props) {
-  const [kind, setKind] = useState<Entry['kind']>('story');
+function NewStoryPanel({ session, open, close, switchWorkspace, panel }: Props & { panel: Extract<Panel, { kind: 'new' }> }) {
+  const { target, title, opening, returning } = panel;
+  const generator = target === 'project';
   const [error, setError] = useState('');
-  return <Dialog title="New story" close={close}><form onSubmit={event => {
+  return <Dialog title={generator ? 'New story generator' : 'New story'}
+    subtitle={generator ? 'Develop a reusable starting point with Coauthor.' : 'Start writing with Coauthor.'} close={close}><form onSubmit={event => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    const opening = field(data, 'opening');
     setError('');
-    void session.create(field(data, 'title'), kind, source => ({ ...source, opening })).then(saved => {
-      if (saved) { switchWorkspace(kind === 'project' ? 'brainstorm' : 'writing'); close(); }
-      else setError(session.snapshot.error || 'This story or project could not be created.');
+    void session.create(field(data, 'title'), target, source => ({ ...source, opening: field(data, 'opening') })).then(saved => {
+      if (saved) { switchWorkspace(generator ? 'brainstorm' : 'writing'); close(); }
+      else setError(session.snapshot.error || 'Creation failed. Try again.');
     });
   }}>
-    <label>Title<input name="title" maxLength={180} autoFocus required /></label>
-    <label>Start with<select name="story-kind" value={kind} onChange={event => setKind(event.target.value as Entry['kind'])}>
-      <option value="story">Blank story</option><option value="project">Reusable Brainstorm project</option>
-    </select></label>
-    {kind === 'project' && <label>Existing text <span className="muted">(optional)</span><textarea name="opening" maxLength={32_000} placeholder="Paste prose to use as the project opening." /></label>}
+    <label>Title<input name="title" defaultValue={title} maxLength={180} data-dialog-focus={!returning || undefined} required /></label>
+    {generator && <label>Existing text <span className="muted">(optional)</span><textarea name="opening" defaultValue={opening} maxLength={32_000} placeholder="Paste prose to use as the generator opening." /></label>}
     {error && <p className="warning" role="alert">{error}</p>}
     <div className="actions">
-      {button('Create', session.readOnly)}
-      <button type="button" className="outline" disabled={session.readOnly} onClick={() => open({ kind: 'character-cards', from: 'new' })}>From character card…</button>
+      {button(generator ? 'Create generator' : 'Create story', session.readOnly)}
+      <button type="button" className="outline" data-dialog-focus={returning || undefined} disabled={session.readOnly} onClick={event => {
+        const data = new FormData(event.currentTarget.form!);
+        open({ kind: 'character-cards', from: 'new', creation: { target, title: field(data, 'title'), opening: field(data, 'opening') } });
+      }}>From character card…</button>
     </div>
   </form></Dialog>;
 }

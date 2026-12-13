@@ -7,7 +7,8 @@ import {
   type CardSelection, type CardUse, type CharacterImportPlan,
 } from './characterCardPlan';
 import { clearCardOpening, openingEvidence, suggestCardAgreement } from './characterCardPrescan';
-import { foundationFields, newSource, same, storyVoices, type Entry, type Partnership, type Source, type Workspace } from './domain';
+import { foundationFields, newSource, same, storyVoices, type Partnership, type Source, type Workspace } from './domain';
+import type { NewSourceDraft } from './Panes';
 import { FocalCharacterFields, NarrationFields } from './PartnershipFields';
 import { providers } from './providerConfig';
 import type { Session } from './session';
@@ -126,15 +127,15 @@ function AgreementReview({ value, changes, previous }: { value: Partnership; cha
   </section>;
 }
 
-export function CharacterCardDialog({ session, source, close, switchWorkspace, analyze }: {
-  session: Session; source?: Source; close: () => void; switchWorkspace: (workspace: Workspace) => void;
+export function CharacterCardDialog({ session, source, creation, back, close, switchWorkspace, analyze }: {
+  session: Session; close: () => void; switchWorkspace: (workspace: Workspace) => void;
   analyze: (scope: string, providerUnchanged: boolean) => void;
-}) {
+} & ({ source: Source; creation?: never; back?: never } | { source?: never; creation: NewSourceDraft; back: () => void })) {
   const [original, setOriginal] = useState(source);
   const [initial] = useState(() => newSource('', 'story', session.snapshot.globals.settings).partnership);
   const [cards, setCards] = useState<CardSelection[]>([]);
   const [failures, setFailures] = useState<{ filename: string; error: string }[]>([]);
-  const [title, setTitle] = useState('');
+  const [title, setTitle] = useState(creation?.title ?? '');
   const [edit, setEdit] = useState<NarrationEdit>({});
   const [advanced, setAdvanced] = useState(false);
   const [applySuggestion, setApplySuggestion] = useState(false);
@@ -167,6 +168,9 @@ export function CharacterCardDialog({ session, source, close, switchWorkspace, a
   const includesCharacter = cards.some(card => card.use === 'adopt');
   const authors = characters.filter(person => person.owner === 'author');
   const existingStory = original?.kind === 'story';
+  const currentOpening = original?.opening ?? creation?.opening;
+  const createLabel = creation?.target === 'project' ? 'Create generator' : 'Create story';
+  const cancel = back ?? close;
   const openings = existingStory ? [] : cards.flatMap((card, i) => {
     if (card.use !== 'adopt') return [];
     return card.card.greetings.flatMap((text, index) => text.trim() ? [{
@@ -176,7 +180,7 @@ export function CharacterCardDialog({ session, source, close, switchWorkspace, a
   });
 
   function setup() {
-    const automaticOpening = opening !== undefined || existingStory ? undefined : clearCardOpening(cards, resolved, original?.opening);
+    const automaticOpening = opening !== undefined || existingStory ? undefined : clearCardOpening(cards, resolved, currentOpening);
     const chosen = openings.find(option => option.id === (opening ?? automaticOpening));
     const provisional = { ...base, characters };
     const suggested = suggestCardAgreement(provisional, cards, resolved, opening === undefined ? undefined : chosen);
@@ -231,7 +235,7 @@ export function CharacterCardDialog({ session, source, close, switchWorkspace, a
         ? [initialCardSelection(result.card, result.filename, player)] : []);
       setFailures(results.filter(result => 'error' in result));
       setCards(usable);
-      if (!original && usable.length) setTitle((usable[0].name + (usable.length > 1 ? ' and company' : '')).slice(0, 180));
+      if (creation && !creation.title?.trim() && usable.length) setTitle((usable[0].name + (usable.length > 1 ? ' and company' : '')).slice(0, 180));
     } catch (failure) {
       if (!signal.aborted) setError(failure instanceof Error ? failure.message : 'The files could not be read.');
     } finally {
@@ -241,7 +245,7 @@ export function CharacterCardDialog({ session, source, close, switchWorkspace, a
 
   function reviewImport() {
     if (roster.error) { setError(roster.error); return; }
-    if (!original && !title.trim()) { setError('Enter a title for the story or project.'); return; }
+    if (!original && !title.trim()) { setError('Enter a title.'); return; }
     const prepared = trySetup();
     if (typeof prepared === 'string') { setError(prepared); return; }
     const { chosen, agreement, suggestion, reasons } = prepared;
@@ -288,9 +292,9 @@ export function CharacterCardDialog({ session, source, close, switchWorkspace, a
   const settingsSnapshot = session.snapshot.globals.settings;
   const wantsAnalysis = !!review?.plan.background.length && review.mappings.some(mapping => mapping.destination === 'analyze');
   const canAnalyze = wantsAnalysis && session.hasProvider() && navigator.onLine;
-  const unconfirmed = Boolean((macros?.supported.length && !allowLiteral) || (original?.opening && review?.plan.opening !== undefined && !replaceOpening));
+  const unconfirmed = Boolean((macros?.supported.length && !allowLiteral) || (currentOpening && review?.plan.opening !== undefined && !replaceOpening));
 
-  async function save(kind?: Entry['kind'], withAnalysis = false) {
+  async function save(withAnalysis = false) {
     if (!review || problem || unconfirmed || (withAnalysis && !canAnalyze) || saveInProgress.current ||
       session.characterImportBusy || session.readOnly || session.lockSignal.aborted) return;
     saveInProgress.current = true;
@@ -301,15 +305,15 @@ export function CharacterCardDialog({ session, source, close, switchWorkspace, a
       if (original) {
         const issue = await session.saveCharacterImport(original, review.plan);
         if (issue) { setError(issue); return; }
-      } else if (kind) {
+      } else if (creation) {
         const plan = review.plan;
         const parts = characterImportParts(plan);
-        const saved = await session.create(title, kind, fresh => {
+        const saved = await session.create(title, creation.target, fresh => {
           target = fresh.id;
-          return applyCharacterImport(fresh, plan, parts);
+          return applyCharacterImport({ ...fresh, opening: creation.opening ?? fresh.opening }, plan, parts);
         });
-        if (!saved) { setError(session.snapshot.error || 'The new story or project could not be saved. Try again.'); return; }
-        if (session.snapshot.source?.id === target) switchWorkspace(kind === 'story' ? 'writing' : 'brainstorm');
+        if (!saved) { setError(session.snapshot.error || 'The import could not be saved. Try again.'); return; }
+        if (session.snapshot.source?.id === target) switchWorkspace(creation.target === 'story' ? 'writing' : 'brainstorm');
       }
       if (!mounted.current || session.lockSignal.aborted) return;
       if (withAnalysis && target && session.snapshot.source?.id === target) {
@@ -344,7 +348,7 @@ export function CharacterCardDialog({ session, source, close, switchWorkspace, a
     (openingScan.tense && review.agreement.tense && review.agreement.tense !== 'text' && openingScan.tense !== review.agreement.tense));
   const disabled = saving || session.readOnly || session.characterImportBusy || Boolean(problem) || unconfirmed;
   const staleScope = original && source?.id !== original.id;
-  return <Dialog title="Import character cards" className="background-dialog card-import-dialog" close={() => { if (!saveInProgress.current) close(); }}>
+  return <Dialog title="Import character cards" className="background-dialog card-import-dialog" close={() => { if (!saveInProgress.current) cancel(); }}>
     <div className="card-import-content">{staleScope ? <p role="alert">This story changed. Close the preview and reopen the import in the intended story.</p> : review ? <>
       <h3 ref={step} tabIndex={-1}>Review import{!original && ` · ${title}`}</h3>
       {failures.length > 0 && <p className="warning">{failures.length} unreadable {failures.length === 1 ? 'file will' : 'files will'} be left out.</p>}
@@ -376,27 +380,20 @@ export function CharacterCardDialog({ session, source, close, switchWorkspace, a
       {review.suggestion ? <p className="muted">Suggested in Advanced options: {review.suggestion}. {review.reasons.join(' · ')}.</p> :
         review.reasons.length > 0 && includesCharacter && <p className="muted">Card evidence: {review.reasons.join(' · ')}.</p>}
       {review.plan.opening !== undefined && <section>
-        {original?.opening && <>
-          <details><summary>Current project opening</summary><p className="card-import-text">{original.opening}</p></details>
+        {currentOpening && <>
+          <details><summary>Current project opening</summary><p className="card-import-text">{currentOpening}</p></details>
           <label className="check"><input type="checkbox" checked={replaceOpening} disabled={saving} onChange={event => setReplaceOpening(event.target.checked)} /> Replace the current project opening</label>
         </>}
         <label>Proposed opening<textarea className="background-editor" readOnly={saving} value={review.plan.opening}
           onChange={event => changeText({ ...review.plan, opening: event.target.value })} /></label>
-        <p className="muted">{original ? 'This saves an Opening draft for later review.' :
-          'Create story makes this prose the first passage. Story Builder saves it as an Opening draft.'}</p>
+        <p className="muted">{creation?.target === 'story' ? 'This becomes the first passage of your story.' :
+          'This saves an Opening draft for later review.'}</p>
         {openingMismatch && <p className="warning">The opening may differ from the reviewed voice or tense. Edit it here or revisit POV &amp; agency in Advanced options.</p>}
         <button type="button" disabled={saving} onClick={() => changeText({ ...review.plan, opening: undefined })}>Leave opening unused</button>
       </section>}
       {wantsAnalysis && original?.backgroundBrief &&
         <p className="muted">You can add comments and confirm regeneration after saving. The accepted Brief stays in use until you accept a replacement.</p>}
       {canAnalyze && <p className="muted">Large readings can use up to 7 stages in batches, with one retry per stage.</p>}
-      {canAnalyze && !original && <details>
-        <summary>Use in Story Builder</summary>
-        <div className="actions">
-          <button type="button" className="outline" disabled={disabled} onClick={() => void save('project')}>Use in Story Builder without analysis</button>
-          <button type="button" className="outline" disabled={disabled} onClick={() => void save('project', true)}>Use in Story Builder &amp; analyze</button>
-        </div>
-      </details>}
       {problem && <p className="warning" role="alert">{problem}</p>}
       {error && <p className="warning" role="alert">{error}</p>}
       {session.characterImportBusy && <p className="muted">Save is available after the current writing action.</p>}
@@ -441,7 +438,7 @@ export function CharacterCardDialog({ session, source, close, switchWorkspace, a
           </details>}
           {openings.length > 0 && <label>Greeting for the opening<select value={opening ?? 'automatic'} onChange={event => setOpening(event.target.value === 'automatic' ? undefined : event.target.value)}>
             <option value="automatic">Automatic{controls?.chosen ? ` · ${controls.chosen.label}` : ''}</option>
-            <option value="">{original?.opening ? 'Keep existing opening' : 'No opening'}</option>
+            <option value="">{currentOpening ? 'Keep existing opening' : 'No opening'}</option>
             {openings.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
           </select></label>}
         </details>
@@ -458,20 +455,20 @@ export function CharacterCardDialog({ session, source, close, switchWorkspace, a
           setReview(undefined); setError('');
           if (source && source.id === original?.id && source !== original) { setOriginal(source); setEdit({}); }
         }}>{edited ? 'Discard edits & go back' : 'Change selections'}</button>
-        {!original && !canAnalyze && <button type="button" className="outline" disabled={disabled} onClick={() => void save('project')}>Use in Story Builder</button>}
         <button type="button" className={canAnalyze ? 'outline' : 'primary'} disabled={disabled}
-          onClick={() => void save(original ? undefined : 'story')}>{saving ? 'Saving…' : original ? wantsAnalysis ? 'Import only' : 'Save import' :
-            wantsAnalysis ? 'Create story without analysis' : 'Create story'}</button>
-        {canAnalyze && <button type="button" className="primary" disabled={disabled} onClick={() => void save(original ? undefined : 'story', true)}>
-          {original ? 'Import & analyze' : 'Create story & analyze'}
+          onClick={() => void save()}>{saving ? 'Saving…' : original ? wantsAnalysis ? 'Import only' : 'Save import' :
+            wantsAnalysis ? `${createLabel} without analysis` : createLabel}</button>
+        {canAnalyze && <button type="button" className="primary" disabled={disabled} onClick={() => void save(true)}>
+          {original ? 'Import & analyze' : `${createLabel} & analyze`}
         </button>}
         </div>
       </div>
-    : cards.length > 0 &&
+    : (hasCards || back) &&
         <div className="actions background-dialog-actions card-import-actions">
-          <button type="button" onClick={() => filePicker.current?.click()}>Choose different files</button>
-          <button type="button" onClick={close}>Cancel</button>
-          <button type="button" className="primary" disabled={session.readOnly || !cards.some(card => card.use !== 'skip')} onClick={reviewImport}>Review import</button></div>
+          {hasCards && <button type="button" onClick={() => filePicker.current?.click()}>Choose different files</button>}
+          <button type="button" onClick={cancel}>{back ? 'Back to creation' : 'Cancel'}</button>
+          {hasCards && <button type="button" className="primary" disabled={session.readOnly || !cards.some(card => card.use !== 'skip')} onClick={reviewImport}>Review import</button>}
+        </div>
     )}
   </Dialog>;
 }

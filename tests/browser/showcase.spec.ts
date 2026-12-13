@@ -139,7 +139,7 @@ test('onboarding and Guide playback preserve setup, reading position and story s
 
   await press(page, 'New story');
   await page.getByLabel('Title', { exact: true }).fill('A synthetic showcase story');
-  await press(page, 'Create');
+  await press(page, 'Create story');
   await press(page, 'Add passage');
   await page.getByLabel('Passage', { exact: true }).fill('The library opened just before dawn.');
   await press(page, 'Save passage');

@@ -6,16 +6,20 @@ import type { Session } from './session';
 import type { GuideEntry } from './Guide';
 import { shortcuts } from './ui';
 
+export type NewSourceDraft = { target: Entry['kind']; title?: string; opening?: string };
+
 export type Panel = { kind: 'settings'; driveData?: boolean; savedBackup?: boolean } |
   { kind: 'guide'; entry: GuideEntry } |
-  { kind: 'partnership' | 'personality' | 'viewpoints' | 'new' | 'passage' | 'rename' | 'import' | 'project-text' | 'foundation' | 'extracted-foundation' } |
+  { kind: 'partnership' | 'personality' | 'viewpoints' | 'passage' | 'rename' | 'import' | 'project-text' | 'foundation' | 'extracted-foundation' } |
+  ({ kind: 'new'; returning?: boolean } & NewSourceDraft) |
   { kind: 'edit' | 'rollback'; turn: Turn } | { kind: 'copy'; through?: string; target: 'story' | 'project' } | { kind: 'remove-source'; entry: Entry } |
   { kind: 'remove-turn'; preview: NonNullable<ReturnType<Session['removalPreview']>> } |
   { kind: 'removed-text'; text: string } |
   { kind: 'revision-draft'; story: string; turn: Turn; draft: NonNullable<Session['snapshot']['drafts']['revision']> } |
   { kind: 'idea'; idea?: Idea } | { kind: 'rebuild-memory' | 'unsaved-input' } | { kind: 'proposal'; proposal: Proposal } | { kind: 'diagnostics'; chain?: string } |
   { kind: 'background'; panel: BackgroundPanel } |
-  { kind: 'character-cards'; from: 'new' | 'foundation' | 'background' } |
+  { kind: 'character-cards'; from: 'new'; creation: NewSourceDraft } |
+  { kind: 'character-cards'; from: 'foundation' | 'background' } |
   { kind: 'sync-diagnostics'; stream?: string; sequence?: number };
 
 type PaneProps = { session: Session; source: Source; active: boolean; open: (panel: Panel) => void };

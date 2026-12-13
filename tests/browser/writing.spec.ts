@@ -71,9 +71,9 @@ async function setup(page: Page, title: string, model = true) {
     await page.getByLabel('API key', { exact: true }).fill(syntheticKey);
     await page.getByRole('button', { name: 'Save settings' }).click();
   }
-  await page.getByRole('button', { name: 'New story' }).click();
+  await page.getByRole('button', { name: 'New story', exact: true }).click();
   await page.getByLabel('Title', { exact: true }).fill(title);
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await page.getByRole('button', { name: 'Create story', exact: true }).click();
   await expect(page.getByLabel('Story draft')).toBeVisible();
 }
 
@@ -536,11 +536,10 @@ test('a generator can review foundation and opening changes and save an independ
   });
   await setup(page, 'Scratch story');
   await page.getByRole('button', { name: 'Library', exact: true }).click();
-  await page.getByRole('button', { name: 'New story' }).click();
+  await page.getByRole('button', { name: 'New story generator', exact: true }).click();
   await page.getByLabel('Title', { exact: true }).fill('Island project');
-  await page.getByLabel('Start with').selectOption('project');
   await page.getByLabel('Existing text').fill('Mara reached the dock before sunrise.');
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await page.getByRole('button', { name: 'Create generator', exact: true }).click();
   await page.getByRole('button', { name: 'Suggest story foundations and opening' }).click();
   await expect(page.getByRole('button', { name: 'Use as project opening' })).toBeVisible();
   await page.getByRole('button', { name: 'Memory', exact: true }).click();
@@ -1258,10 +1257,9 @@ test('a reusable project creates independent stories and the built shell reopens
   const fake = await fakeProvider(page);
   await setup(page, 'Working story', false);
   await page.getByRole('button', { name: 'Library', exact: true }).click();
-  await page.getByRole('button', { name: 'New story' }).click();
+  await page.getByRole('button', { name: 'New story generator', exact: true }).click();
   await page.getByLabel('Title', { exact: true }).fill('Island project');
-  await page.getByLabel('Start with').selectOption('project');
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await page.getByRole('button', { name: 'Create generator', exact: true }).click();
   await page.getByRole('button', { name: 'Memory', exact: true }).click();
   await page.getByLabel('Foundation', { exact: true }).fill('An island where the lamps never dim.');
   await page.getByLabel('Opening', { exact: true }).fill('The ferry passed the smallest island.');

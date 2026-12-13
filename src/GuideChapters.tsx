@@ -16,7 +16,7 @@ export function GuideChapter({ chapter }: { chapter: number }) {
   switch (chapter) {
     case 0: return <>
       <p>Each story has its own narrative, characters, ideas, memory and creative partnership.</p>
-      <p>Choose <strong>New story</strong> in the Library. In Writing, the Story pane contains your narrative and Coauthor is alongside it. On a phone, switch between Story and Coauthor to return to either draft.</p>
+      <p>Choose <strong>New story</strong> in the Library, enter a title, and select <strong>Create story</strong> to open Writing. The Story pane contains your narrative and Coauthor is alongside it. On a phone, switch between Story and Coauthor to return to either draft.</p>
       <div className="card guide-example">
         <p><strong>Write</strong> adds your words to the retained story when saved.<br /><em>Mara opened the door and listened.</em></p>
         <p><strong>Instruct</strong> tells the AI what you want to happen without inserting your instruction into the story.<br /><em>Have Mara discover something unexpected inside.</em></p>
@@ -63,9 +63,9 @@ export function GuideChapter({ chapter }: { chapter: number }) {
     </>;
     case 4: return <>
       <h4>Foundation</h4>
-      <p>Choose <strong>From character card…</strong> when creating a story, or import an original PNG or JSON card from Foundation or Background in Brainstorm → Memory. Enter the character’s story name. If the card uses a player placeholder, answer <strong>Who does the card's player character ({'{{user}}'}) refer to?</strong> for that card. The review shows the mapped names, editable material, and any proposed changes to ownership, voice, or tense.</p>
-      <p>A local scan sends compact profiles to Foundation and recommends Background analysis for richer material. Open <strong>Advanced options</strong> to choose a destination, use a card as reference, adjust POV &amp; agency, or select fields, lore and greetings. You can save without analysis. If you choose to analyze, the app saves first, then uses your selected provider to prepare a Background Brief for separate review.</p>
-      <p>Review any proposed opening before creating the story. It becomes the first passage when you create a story, or stays an editable draft in Story Builder. Existing story passages stay in place. Voice examples and lore are reference material, and lore triggers and reveal rules do not carry over.</p>
+      <p>Choose <strong>From character card…</strong> in either creation dialog to import into that story or generator. You can also import an original PNG or JSON card from Foundation or Background in Brainstorm → Memory. Enter the character’s story name. If the card uses a player placeholder, answer <strong>Who does the card's player character ({'{{user}}'}) refer to?</strong> for that card. The review shows the mapped names, editable material, and any proposed changes to ownership, voice, or tense.</p>
+      <p>A local scan sends compact profiles to Foundation and recommends Background analysis for richer material. Open <strong>Advanced options</strong> to route card material to Foundation or Background, use a card as reference, adjust POV &amp; agency, or select fields, lore and greetings. You can save without analysis. If you choose to analyze, the app saves first, then uses your selected provider to prepare a Background Brief for separate review.</p>
+      <p>Review any proposed opening before saving. It becomes the first passage when you create a story, or stays an editable draft in Story Builder. Existing story passages stay in place. Voice examples and lore are reference material, and lore triggers and reveal rules do not carry over.</p>
       <p>Describe your world, characters, relationships, premise and writing preferences in ordinary language.</p>
       <p className="card guide-example">Mara is a retired detective in a small coastal town. She hides her anxiety behind dry humor. Keep dialogue understated and tension gradual.</p>
       <p>Edit the foundation yourself, or ask Coauthor in Writing or Brainstorm to suggest changes. Review changes before accepting them. Brainstorm gives you room to develop the larger foundation.</p>
@@ -96,8 +96,7 @@ export function GuideChapter({ chapter }: { chapter: number }) {
     </>;
     case 6: return <>
       <p>A story generator is a brainstorming session with your Coauthor, creating a reusable starting point for new stories. Develop a premise, characters, world, ideas and an optional opening before writing.</p>
-      <p><strong>Start blank.</strong> Choose a reusable Brainstorm project from <strong>New story</strong> and imagine a world together.</p>
-      <p><strong>Start with existing text.</strong> Paste text to use as the project’s opening. Discuss it with Coauthor to capture the setting, characters, details and voice. You can use this to write in an established world.</p>
+      <p>Choose <strong>New story generator</strong> in the Library (<strong>New generator</strong> on narrow screens). Enter a title and, if you already have prose you want to start from, paste it in <strong>Existing text</strong> to use as the opening. Select <strong>Create generator</strong> to develop it with Coauthor in Brainstorm. Discuss the opening with Coauthor to capture its setting, characters and voice.</p>
       <p>You can also choose <strong>Create story generator</strong> in an existing story’s menu to copy its reviewed foundation and selected ideas.</p>
       <figure className="card guide-diagram">
         <strong>The Coastal Town</strong><small>Story generator</small><Icon name="down" />

@@ -223,7 +223,11 @@ Exactly one current unaccepted summary card floats at the chronological end of t
 
 On valid structured Brainstorm idea output, create/update the corresponding saved Idea in 2.1 as part of reply admission (new ideas default to Later unless the author explicitly directed Now). The transcript shows a linked saved object and the right-hand Ideas view updates immediately. No separate approval click or summary acceptance is required. Use stable proposal/operation identities to avoid duplicate ideas on retries; malformed or ambiguous updates do not silently overwrite an existing author decision. Natural-language suggestions without structured idea data remain discussion; do not invent a second blocking extraction stage solely to convert them. Async batched lifecycle/interpretation belongs in 2.2; it must not block discussion or automatically promote speculative ideas into canon, activate Later ideas against author intent, or delete author-owned objects. Direct editing, Now/Later/Done and reviewable foundation/fact/prose proposals remain as before. Writing Coauthor can see these saved ideas under the normal idea selection rules even if the originating discussion summary has not been accepted. Only explicit author acceptance publishes foundation/fact/prose changes. [D03, D11, D15, D16, M03, M07]
 
-### Create a new story
+### Create a story or reusable story generator
+
+The Library offers **Import**, **New story**, and **New story generator** above both shelves, including when the Library is empty. On wide layouts the heading and all three actions share one row. On narrow layouts, Import stays beside the heading and the creation actions share a second row at equal widths. **New generator** is the shorter visible label and **New story generator** remains its accessible name.
+
+**New story** asks for a title. **Create story** opens a blank story in Writing. **New story generator** asks for a title and optional existing text for the opening. **Create generator** opens the reusable project in Brainstorm. Both dialogs offer **From character card…**. Creation is disabled in a read-only tab.
 
 A new-story project has its own title, discussion, foundation, ideas and optional opening. It uses the same immediate idea admission and summary lifecycle, with a nonclickable Before opening epoch. It has no active narrative timeline until a story is created. It uses the same Brainstorm machinery rather than a separate Builder pipeline with its own roles or personality.
 
@@ -242,13 +246,13 @@ A new-story project has its own title, discussion, foundation, ideas and optiona
 
 ### Import character cards
 
-Choose **From character card…** in the Library’s New story dialog, or **Import character card…** in Brainstorm → Memory under Foundation or Background. Import locally from UTF-8 JSON or original PNG with standard uncompressed `chara` or `ccv3` text metadata. Support flat V1, wrapped V2 and the core of V3. A usable V3 chunk takes precedence in a dual-format PNG. A usable legacy fallback is identified before save. Imports accept up to 32 files and 20 MiB per selection, with a 2 MiB decoded JSON limit per card. Unsupported formats and malformed files receive local feedback.
+Choose **From character card…** in either Library creation dialog, or **Import character card…** in Brainstorm → Memory under Foundation or Background. From the Library, review and save to the destination already chosen. Returning from import restores the creation form, including its title and any existing text. Import locally from UTF-8 JSON or original PNG with standard uncompressed `chara` or `ccv3` text metadata. Support flat V1, wrapped V2 and the core of V3. A usable V3 chunk takes precedence in a dual-format PNG. A usable legacy fallback is identified before save. Imports accept up to 32 files and 20 MiB per selection, with a 2 MiB decoded JSON limit per card. Unsupported formats and malformed files receive local feedback.
 
 Use the character’s canonical story name for every `{{char}}` occurrence in selected text, including lore labels. **Who does the card's player character ({{user}}) refer to?** sets the single player mapping for each card that uses it. Other macros stay literal. Review any supported placeholders that remain literal after editing. Runtime overrides, triggers, assets, extensions and creator notes stay out of imported source.
 
 A local prescan routes compact adopted profiles to Foundation and recommends Background analysis for richer material or when an append would exceed the Foundation used in creative requests. An adopted Background route keeps a short identity note in Foundation and detailed material in Background. Enabled lore defaults to reference in Background. New adopted characters default to Coauthor ownership. An explicit player identity may add an author-controlled character, and existing ownership stays in place by default. Clear narrative prose can suggest voice and tense independently. Clear viewpoint or player-control cues can suggest knowledge or agency limits. Established narration and control settings require opt-in to change. Collapsed **Advanced options** exposes intent, routing, selection, and agreement controls. Reference-only imports preserve the agreement.
 
-Review the exact material and any proposed opening before saving. A clear primary greeting may be suggested for a new story or project. Existing story passages stay in place, and replacing an existing project Opening needs confirmation. A reviewed opening is an authored passage in a new story and an editable draft in Story Builder.
+Review the exact material and any proposed opening before saving. A clear primary greeting may be suggested for a new story or generator. Existing story passages stay in place. A generator keeps its existing or entered opening unless the writer reviews and confirms a replacement. A reviewed opening is an authored passage in a new story and an editable draft in Story Builder.
 
 The importer saves material and approved settings together in ordinary author source. It uses existing story, export, backup, Memory and sync formats. Import works offline. An explicit analysis action saves first, then uses the existing Background Brief workflow and the selected provider. An existing Brief requires regeneration confirmation and stays active until the author accepts a replacement. Writing can use the saved material while the Brief is pending. Current agreement, retained story and author corrections govern subsequent writing. Examples, unadopted openings and reference do not establish story events.
 
@@ -965,7 +969,7 @@ Only small catalog data is needed to select a story or return to a project.
 - Stories and reusable projects are separate sections. Opening a remote story downloads only that selected story.
 - Titles and stable metadata come from 1. Approximate recent ordering can come from 3 and may be stale without harming data.
 - Illustrative cards use typographic color blocks, not AI-generated cover images or a new cover-generation subsystem.
-- Review: compact rows versus cards, visibility of local availability, and quick access to New story / Import.
+- The Library header gives direct access to Import, New story and New story generator on wide and narrow layouts.
 
 ### D07 — Settings
 

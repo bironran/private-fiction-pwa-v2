@@ -113,10 +113,9 @@ async function setup(page: Page, title: string) {
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByLabel('API key', { exact: true }).fill(inputKey);
   await page.getByRole('button', { name: 'Save settings' }).click();
-  await page.getByRole('button', { name: 'New story' }).click();
+  await page.getByRole('button', { name: 'New story generator', exact: true }).click();
   await page.getByLabel('Title', { exact: true }).fill(title);
-  await page.getByLabel('Start with').selectOption('project');
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await page.getByRole('button', { name: 'Create generator', exact: true }).click();
 }
 const memory = (page: Page) => page.getByRole('region', { name: 'Memory', exact: true });
 const material = (page: Page, view: string) => page.getByRole('navigation', { name: 'Story foundations' }).getByRole('button', { name: view, exact: true });
