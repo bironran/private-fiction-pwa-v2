@@ -9,10 +9,12 @@ import type { Session } from './session';
 import { Dialog } from './ui';
 
 export type FoundationView = 'foundation' | 'background' | 'brief';
-export type BackgroundPanel =
-  | { view: 'paste' | 'import' | 'analyze' | 'regenerate' | 'progress' | 'review' | 'edit-brief' }
+export type BackgroundPanel = (
+  | { view: 'paste' | 'import' | 'analyze' | 'regenerate' | 'review' | 'edit-brief' }
+  | { view: 'progress'; previousCandidate?: string }
   | { view: 'part'; part: BackgroundPart }
-  | { view: 'passage'; reference: BackgroundReference };
+  | { view: 'passage'; reference: BackgroundReference }
+) & { scope?: string };
 
 const format = (value: number) => value.toLocaleString();
 const partsLabel = (length: number) => `${length} ${length === 1 ? 'part' : 'parts'}`;
@@ -127,7 +129,7 @@ export function StoryFoundations({ source, session, view, choose, open, importCa
         </details>}
       </>}
       {notice && <p className="background-notice warning">{notice}</p>}
-      {running && <div className="background-notice" role="status">Analysis in progress. <button type="button" onClick={() => open({ view: 'progress' })}>Show progress</button></div>}
+      {running && <div className="background-notice" role="status">Analysis in progress. <button type="button" onClick={() => open({ view: 'progress', previousCandidate: candidate?.id })}>Show progress</button></div>}
       {error && <div className="background-notice warning" role="alert"><strong>Analysis interrupted</strong><p>{error.message}</p>
         {error.chain && <button type="button" onClick={() => diagnostics(error.chain!)}>Analysis diagnostics</button>}</div>}
       {candidate && <div className="background-notice"><strong>{session.backgroundCandidateCurrent ? 'New brief ready for review' : 'Earlier candidate · analysis inputs changed'}</strong>
@@ -288,17 +290,19 @@ export function BackgroundDialog({ session, source, panel, close, change, discus
   const parts = source.background ?? [];
   const accepted = source.backgroundBrief;
   const tokens = sourceTokens(parts);
-  const startingCandidate = useRef(candidate?.id).current;
   const capturedBrief = useRef(accepted?.revision).current;
   const capturedParts = useRef(backgroundBasis(source).parts).current;
   const canAnalyze = parts.length > 0 && !!session.hasProvider() && !session.readOnly;
   const analyze = () => {
     selectBrief();
-    change({ view: 'progress' });
-    void session.analyzeBackground(comments);
+    change({ view: 'progress', previousCandidate: candidate?.id, scope: panel.scope });
+    void session.analyzeBackground(comments, source.id);
   };
   const analyzeAddedMaterial = () => accepted ? change({ view: 'regenerate' }) : analyze();
-  const reachedCandidate = panel.view === 'progress' && !run && !failure && candidate && candidate.id !== startingCandidate;
+  const reachedCandidate = panel.view === 'progress' && !run && !failure && candidate && candidate.id !== panel.previousCandidate;
+  if (panel.scope && panel.scope !== source.id) return <Dialog title="Analyze background" close={close}>
+    <p role="alert">The original story is no longer open. Reopen it to analyze its saved Background.</p>
+  </Dialog>;
   if (reference || panel.view === 'passage') return <Dialog title="Source passage" className="background-dialog" close={reference ? () => setReference(undefined) : close}>
     <Passage source={source} reference={reference ?? (panel as { reference: BackgroundReference }).reference} />
     {reference && <button type="button" onClick={() => setReference(undefined)}>Back to review</button>}
@@ -376,7 +380,7 @@ export function BackgroundDialog({ session, source, panel, close, change, discus
     </Dialog>;
   }
   return <Dialog title="Studying background" className="background-dialog" close={close}>
-    <div role="status">{failure ? <p className="warning">{failure.message}</p> : <p>{run ? (run.stages.length ? 'Coauthor is reading your background.' : 'Preparing saved material…') : 'Analysis ended before a candidate was ready.'}</p>}</div>
+    <div role="status">{failure ? <><p className="warning">{failure.message}</p><p>Your Background is saved. You can analyze it again later.</p></> : <p>{run ? (run.stages.length ? 'Coauthor is reading your background.' : 'Preparing saved material…') : 'Analysis ended before a candidate was ready.'}</p>}</div>
     {run && <ol className="background-progress">{run.stages.map((stage, index) => <li key={index}><strong>{stage}</strong>
       <small>{index === run.stages.length - 1 ? 'In progress' : 'Done'}</small></li>)}</ol>}
     <div className="actions background-dialog-actions">

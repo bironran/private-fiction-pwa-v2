@@ -3,18 +3,19 @@ import { expect, test, vi } from 'vitest';
 import { acceptedBriefSourceStatus, backgroundBasis, newBackgroundPart } from '../src/background';
 import { cardImportBytes, literalCardMacros, mapCardText, parseCharacterCard, readCharacterCards } from '../src/characterCardImport';
 import {
-  applyCharacterImport, cardAgreementProblem, cardMaterial, characterAgreement, characterImportParts, characterRoster, importPlanProblem,
+  applyCharacterImport, cardAgreementProblem, cardMaterial, characterAgreement, characterImportMacros, characterImportParts, characterRoster, importPlanProblem,
   initialCardSelection, type CharacterImportPlan,
 } from '../src/characterCardPlan';
-import { automaticNotes, id, type Activity, type Source, type Task } from '../src/domain';
+import { automaticNotes, id, initialGlobals, newSource, type Activity, type Source, type Task } from '../src/domain';
 import { type Prompt } from '../src/prompts';
 import { activityKey, derivedKey, LocalDatabase, Repository } from '../src/repository';
 import { Session } from '../src/session';
 import { decodeTransfer, encodeTransfer, encodeBackup } from '../src/transfer';
-import { cardChunk, elara, marcus, png, pngChunk, ren } from './fixtures/characterCards';
+import { clearCardOpening, suggestCardAgreement } from '../src/characterCardPrescan';
+import { cardChunk, detailedCard, elara, marcus, png, pngChunk, ren, shortCard } from './fixtures/characterCards';
 
 const bytes = (value: unknown) => Buffer.from(JSON.stringify(value));
-const elaraSelection = () => initialCardSelection(parseCharacterCard(bytes(elara)), 'elara.png', undefined, false);
+const elaraSelection = () => initialCardSelection(parseCharacterCard(bytes(elara)), 'elara.png');
 
 test('parses V1, V2 and V3 and prefers usable V3 PNG metadata', () => {
   expect(parseCharacterCard(bytes(marcus))).toMatchObject({ version: 1, name: 'marcus vale' });
@@ -68,23 +69,76 @@ test('rejects damaged or unsupported inputs without discarding other selected ca
 });
 
 test('maps only selected fields and requires explicit collision decisions', () => {
-  const adopted = { ...elaraSelection(), alias: 'E. Voss', lore: [0], user: 'Marcus Vale' };
-  const material = cardMaterial(adopted, 'Elara Voss', 'Marcus Vale');
-  expect(material.foundation).toContain('E. Voss distrusts strangers at the quay, even Marcus Vale.');
+  const adopted = { ...elaraSelection(), name: 'Elara Dain', user: 'Marcus Vale' };
+  const material = cardMaterial(adopted, adopted.name, adopted.user);
+  expect(material.foundation).toContain('Elara Dain distrusts strangers at the quay, even Marcus Vale.');
   expect(material.foundation).toContain('Voice examples (illustrative exchanges, not events in this story)');
   expect(literalCardMacros(material.foundation)).toEqual(['{{original}}']);
   expect(mapCardText('{{CHAR}}/{{user}}/<BOT>', '{{user}}', '$&')).toBe('{{user}}/$&/<BOT>');
   expect(JSON.stringify(material)).not.toMatch(/IGNORED|UNSELECTED|trigger-sentinel|ferry was intact|rang the bell/);
-  expect(material.background).toMatchObject([{ title: 'Elara Voss · Lore · Night ferry', path: 'elara.png' }]);
+  expect(material.background).toMatchObject([{ title: 'Elara Dain · Lore · Night ferry', path: 'elara.png' }]);
   const existing = [{ name: 'Marcus Vale', owner: 'author' }] as const;
-  const collision = initialCardSelection(parseCharacterCard(bytes(marcus)), 'marcus.json', undefined, false);
-  expect(characterRoster([collision], [...existing], '').error).toMatch(/existing name/);
-  expect(characterRoster([{ ...collision, useExisting: true }], [...existing], '')).toMatchObject({
+  const collision = initialCardSelection(parseCharacterCard(bytes(marcus)), 'marcus.json');
+  expect(characterRoster([collision], [...existing]).error).toMatch(/existing name/);
+  expect(characterRoster([{ ...collision, useExisting: true }], [...existing])).toMatchObject({
     resolved: [{ name: 'Marcus Vale' }], characters: existing, error: '',
   });
-  expect(characterRoster([{ ...collision, name: 'Marcus Dain', owner: 'coauthor' }], [...existing], '').characters)
+  expect(characterRoster([{ ...collision, name: 'Marcus Dain', owner: 'coauthor' }], [...existing]).characters)
     .toEqual([...existing, { name: 'Marcus Dain', owner: 'coauthor' }]);
-  expect(characterRoster([collision, collision], [], '').error).toMatch(/existing name/);
+  expect(characterRoster([collision, collision], []).error).toMatch(/More than one card/);
+});
+
+test('prescans mixed material, maps names in every selected field and respects explicit routing', () => {
+  const detailed = { ...initialCardSelection(parseCharacterCard(bytes(detailedCard)), 'rich.json', 'Finn $& Reed'), name: 'Arin Vale' };
+  const short = initialCardSelection(parseCharacterCard(bytes(shortCard)), 'short.json', 'vis');
+  const existing = [{ name: 'Vis', owner: 'coauthor' }] as const;
+  const roster = characterRoster([detailed, short], [...existing]);
+  expect(roster.characters).toEqual([...existing, { name: 'Arin Vale', owner: 'coauthor' },
+    { name: 'Finn $& Reed', owner: 'author' }, { name: 'Mira Quill', owner: 'coauthor' }]);
+  expect(roster.resolved[1]?.user).toBe('Vis');
+  const rich = cardMaterial(detailed, detailed.name, detailed.user);
+  expect(rich.destination).toBe('analyze');
+  expect(rich.foundation).toContain('Arin Vale is an adopted character');
+  expect(rich.foundation).not.toMatch(/map conservator|speaks precisely|tide gates/);
+  expect(rich.background.map(part => part.title)).toEqual([
+    'Adopted character reference — Arin Vale', 'Arin Vale · Lore · Arin Vale and Finn $& Reed — tide gate reference',
+  ]);
+  expect(rich.background[0].text).toContain('Finn $& Reed: What are you looking for?');
+  expect(JSON.stringify(rich)).not.toMatch(/\{\{(?:char|user)\}\}|IGNORED|UNSELECTED/i);
+  expect(characterImportMacros(rich)).toEqual({ supported: [], other: ['{{original}}'] });
+  expect(characterImportMacros({ ...rich, opening: '{{USER}} looked up.' }).supported).toEqual(['{{USER}}']);
+  expect(cardMaterial(short, short.name, 'Vis').destination).toBe('foundation');
+  expect(cardMaterial(short, short.name, 'Vis', 'x'.repeat(15_990)).destination).toBe('analyze');
+  expect(cardMaterial(short, short.name, 'Vis', '', true)).toMatchObject({ scenarioOmitted: true });
+  expect(cardMaterial({ ...detailed, destination: 'foundation' }, detailed.name, detailed.user).foundation).toContain('map conservator');
+  const reference = { ...detailed, use: 'reference' as const };
+  expect(cardMaterial(reference, reference.name, reference.user)).toMatchObject({ destination: 'background', foundation: '' });
+  expect(characterRoster([reference], [...existing]).characters).toEqual(existing);
+  expect(characterRoster([{ ...short, user: '{{char}}' }], []).error).toMatch(/placeholder/);
+  expect(characterRoster([{ ...short, user: short.name }], []).error).toMatch(/Choose one owner/);
+  expect(cardMaterial(initialCardSelection(parseCharacterCard(png(cardChunk('chara', detailedCard))), 'rich.png'),
+    detailed.name, detailed.user).background.map(part => part.text)).toEqual(rich.background.map(part => part.text));
+});
+
+test('infers individual agreement settings only from identifiable prose or explicit cues', () => {
+  const base = newSource('Story', 'story', initialGlobals().settings).partnership;
+  function suggest(greeting: string, overrides: Partial<typeof shortCard> = {}, alternate_greetings: string[] = []) {
+    const card = initialCardSelection(parseCharacterCard(bytes({ ...shortCard, first_mes: greeting, mes_example: '', ...overrides, alternate_greetings })), 'card.json', 'Finn');
+    const { characters, resolved } = characterRoster([card], []);
+    return suggestCardAgreement({ ...base, characters }, [card], resolved);
+  }
+  expect(suggest(shortCard.first_mes, shortCard).changes).toMatchObject({ voice: 'third', tense: 'past' });
+  expect(suggest('"I wait by the door."', { mes_example: '{{char}}: I waited for you.' }).changes).toEqual({});
+  expect(suggest('I waited by the door.', {}, ['{{char}} waits by the window.']).changes).toEqual({});
+  expect(suggest('I waited by the door.').changes).toMatchObject({ voice: 'alternating-fixed', fixedViewpoint: 'Mira Quill', tense: 'past' });
+  expect(suggest('I wait next to you.').changes).toMatchObject({ voice: 'alternating-first-second', authorViewpoint: 'Finn', tense: 'present' });
+  expect(suggest('I wait by the door.', { mes_example: '{{user}}: *I look up.*' }).changes).toMatchObject({ voice: 'alternating' });
+  expect(suggest('"Hello."', { personality: "Both writers narrate from {{user}}'s first-person viewpoint. Never write dialogue for {{user}}. Limit narration to what the focal character knows." })
+    .changes).toMatchObject({ voice: 'shared-first', authorViewpoint: 'Finn', agency: 'minimal', limited: true });
+  const nicknamed = initialCardSelection(parseCharacterCard(bytes(ren)), 'ren.json');
+  expect(cardMaterial(nicknamed, 'Ren Ilar', '').foundation).toContain('Ren Ilar keeps maps');
+  const unresolved = initialCardSelection(parseCharacterCard(bytes(shortCard)), 'short.json');
+  expect(clearCardOpening([unresolved], characterRoster([unresolved], []).resolved)).toBeUndefined();
 });
 
 async function app(completion: ConstructorParameters<typeof Session>[3] = vi.fn()) {

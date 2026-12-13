@@ -1,22 +1,27 @@
-import { backgroundBasis, newBackgroundPart, sourceBytes, type BackgroundPart } from './background';
-import { cardFields, cardImportBytes, mapCardText, type CardField, type CharacterCard } from './characterCardImport';
+import { backgroundBasis, estimatedTokens, newBackgroundPart, sourceBytes, type BackgroundPart } from './background';
+import { cardFields, cardImportBytes, literalCardMacros, mapCardText, type CardField, type CharacterCard } from './characterCardImport';
 import { authoredOpening, partnershipVoiceProblem, same, type Partnership, type Source } from './domain';
 
 export const cardFoundationLimit = 32_000;
 export const cardFoundationPromptLimit = 16_000;
 const maxBackgroundParts = 300;
 export type CardUse = 'adopt' | 'reference' | 'skip';
+export type CardDestination = 'automatic' | 'foundation' | 'background' | 'analyze';
+export const cardDestinations = {
+  automatic: 'Automatic', foundation: 'Foundation', background: 'Background', analyze: 'Background & analyze',
+} satisfies Record<CardDestination, string>;
 export type CardSelection = {
   card: CharacterCard;
   filename: string;
   use: CardUse;
   name: string;
-  alias: string;
-  user?: string;
+  destination: CardDestination;
+  usesPlayer: boolean;
+  user: string;
   useExisting?: boolean;
   owner?: Partnership['characters'][number]['owner'];
-  userOwner: boolean;
-  fields: Record<CardField, boolean>;
+  userOwner?: boolean;
+  fields: Partial<Record<CardField, boolean>>;
   lore: number[];
 };
 type BackgroundText = Pick<BackgroundPart, 'title' | 'text' | 'path'>;
@@ -41,33 +46,76 @@ const fieldLabels: Record<CardField, string> = {
   scenario: 'Suggested starting situation (a possibility, not a story event)',
 };
 
-export function initialCardSelection(card: CharacterCard, filename: string, source: Source | undefined, reference: boolean): CardSelection {
-  return { card, filename, use: reference ? 'reference' : 'adopt', name: card.name, alias: card.nickname ?? '',
-    userOwner: false, fields: { description: true, personality: true, mes_example: true, scenario: !source }, lore: [] };
+export const supportedCardMacro = /\{\{(?:char|user)\}\}/iu;
+
+export function initialCardSelection(card: CharacterCard, filename: string, player = ''): CardSelection {
+  const usesPlayer = [...Object.values(card.fields), ...card.greetings, ...card.lore.flatMap(entry => [entry.label, entry.text])]
+    .some(text => /\{\{user\}\}/iu.test(text));
+  return {
+    card, filename, use: 'adopt', destination: 'automatic', name: card.name, usesPlayer, user: usesPlayer ? player : '',
+    fields: { description: true, personality: true, mes_example: true },
+    lore: card.lore.flatMap((item, index) => item.enabled ? [index] : []),
+  };
 }
 
-export function cardMaterial(card: CardSelection, name: string, user: string) {
-  const map = (text: string) => mapCardText(text, card.alias.trim() || name, user);
-  const sections = (Object.keys(cardFields) as CardField[]).flatMap(field =>
-    card.fields[field] && card.card.fields[field].trim() ? [`${fieldLabels[field]}\n${map(card.card.fields[field])}`] : []);
-  const head = card.use === 'adopt' ? `## Characters — ${name}` : `Reference character — ${name}`;
-  const text = [head, ...sections].join('\n\n');
+export function cardMaterial(card: CardSelection, name: string, user: string, previousFoundation = '', existingStory = false) {
+  const map = (text: string) => mapCardText(text, name, user);
+  const parts: BackgroundText[] = [];
   const path = card.filename.slice(0, 1024);
-  const background: BackgroundText[] = [];
-  if (card.use === 'reference' && sections.length) background.push({ title: head, text, path });
-  // Keep one ordinary background part per selected entry in the original order.
-  for (const index of card.lore.slice().sort((a, b) => a - b)) {
+  const lore = card.lore.slice().sort((a, b) => a - b).map(index => {
     const item = card.card.lore[index];
-    const title = `${name} · Lore · ${item.label}`;
-    background.push({ title: title.slice(0, 1024), text: `Lore reference — ${name} · ${item.label}\n\n${map(item.text)}`, path });
+    const title = `${name} · Lore · ${map(item.label)}`;
+    return { title: title.slice(0, 1024), text: `Lore reference — ${title}\n\n${map(item.text)}`, path };
+  });
+  const mapped = (Object.keys(cardFields) as CardField[]).flatMap(field => {
+    const selected = card.fields[field] ?? field === 'scenario';
+    return selected && card.card.fields[field].trim() ? [{ field, text: map(card.card.fields[field]) }] : [];
+  });
+  const heading = `## Characters — ${name}`;
+  const describe = (fields: typeof mapped) => fields.map(({ field, text }) => `${fieldLabels[field]}\n${text}`);
+  const keepScenario = !existingStory || card.fields.scenario === true;
+  const fullFoundation = [heading, ...describe(mapped.filter(({ field }) => field !== 'scenario' || keepScenario))].join('\n\n');
+  const tokens = [...mapped, ...lore].reduce((sum, part) => sum + estimatedTokens(part.text), 0);
+  const examples = mapped.find(({ field }) => field === 'mes_example')?.text ?? '';
+  const crowded = appendFoundation(previousFoundation, fullFoundation).length > cardFoundationPromptLimit;
+  const analysisReason = crowded ? 'The profile would extend beyond the Foundation used in requests.'
+    : tokens >= 1250 ? 'Extensive selected material.'
+    : lore.length >= 2 || lore.some(part => estimatedTokens(part.text) >= 120) ? 'Substantial lore to use as reference.'
+    : estimatedTokens(examples) >= 250 || (examples.match(/<START>/giu)?.length ?? 0) >= 4 ? 'Several or substantial voice examples.'
+    : undefined;
+  const reference = card.use === 'reference';
+  const destination = card.destination === 'automatic'
+    ? reference ? 'background' : analysisReason ? 'analyze' : 'foundation'
+    : reference && card.destination === 'foundation' ? 'background' : card.destination;
+  const detail = card.destination === 'automatic' ? reference ? 'Kept as reference.' : analysisReason ?? 'Compact character profile.' : 'Selected in Advanced options.';
+  const foundation = reference ? '' : destination === 'foundation' ? fullFoundation :
+    `${heading}\n\n${name} is an adopted character. See Background for the starting characterization and voice reference.`;
+  if (destination !== 'foundation' && (mapped.length || !reference)) {
+    const title = `${reference ? 'Reference character' : 'Adopted character reference'} — ${name}`;
+    parts.push({ title, text: [title, ...describe(mapped)].join('\n\n'), path });
   }
-  return { foundation: card.use === 'adopt' ? text : '', background, map };
+  parts.push(...lore);
+  return {
+    foundation, background: parts, destination, detail, tokens,
+    scenarioOmitted: destination === 'foundation' && !keepScenario && mapped.some(({ field }) => field === 'scenario'),
+  };
+}
+
+export function characterImportMacros(plan: CharacterImportPlan) {
+  const macros = [...new Set([
+    plan.foundation, ...plan.background.flatMap(part => [part.title, part.text]), plan.opening ?? '',
+  ].flatMap(literalCardMacros))];
+  return { supported: macros.filter(text => supportedCardMacro.test(text)), other: macros.filter(text => !supportedCardMacro.test(text)) };
 }
 
 export const appendFoundation = (previous: string, addition: string) =>
   addition.trim() ? previous ? previous + '\n\n' + addition : addition : previous;
 
 export function importPlanProblem(source: Source | undefined, plan: CharacterImportPlan) {
+  if ([plan.foundation, ...plan.background.map(part => part.text), plan.opening ?? '']
+    .reduce((size, text) => size + text.length, 0) > cardImportBytes) {
+    return 'The review is too large. Select fewer fields or shorter placeholder mappings.';
+  }
   if (plan.agreement) {
     const problem = cardAgreementProblem(plan.agreement);
     if (problem) return problem;
@@ -113,45 +161,50 @@ export function characterImportStale(original: Source, current: Source, plan: Ch
     (plan.agreement !== undefined && !same(characterAgreement(current.partnership), characterAgreement(original.partnership)));
 }
 
-export function characterRoster(cards: CardSelection[], base: Partnership['characters'], yourName: string) {
+export function characterRoster(cards: CardSelection[], base: Partnership['characters']) {
+  const original = new Map(base.map(person => [nameKey(person.name), person]));
   const names = new Map(base.map(person => [nameKey(person.name), person.name]));
-  const characters = base.slice();
+  const characters = new Map(original);
   const claims = new Map<string, Partnership['characters'][number]['owner']>();
+  const included = new Set<string>();
   let error = '';
+  const validName = (name: string) => name.length > 0 && name.length <= 120 && !/[\r\n]|\{\{|<(?:char|user|bot)>/iu.test(name);
   function claim(name: string, owner: Partnership['characters'][number]['owner']) {
     const key = nameKey(name);
-    if (claims.has(key) && claims.get(key) !== owner) error = `Choose one owner for ${name}.`;
+    if (claims.has(key) && claims.get(key) !== owner) error ||= `Choose one owner for ${name} in Advanced options.`;
     claims.set(key, owner);
-    const position = characters.findIndex(character => nameKey(character.name) === key);
-    if (position < 0) characters.push({ name, owner });
-    else if (characters[position].owner !== owner) characters[position] = { ...characters[position], owner };
-  }
-  if (yourName) {
-    names.set(nameKey(yourName), yourName);
-    claim(yourName, 'author');
+    characters.set(key, { name, owner });
   }
   const canonical = cards.map(selection => {
     if (selection.use === 'skip') return undefined;
     const entered = selection.name.trim();
     const key = nameKey(entered);
-    const match = names.get(key);
+    const match = original.get(key)?.name;
     const name = selection.useExisting && match ? match : entered;
-    if (!entered || entered.length > 120) error ||= 'Choose a story name of 1–120 characters for each included card.';
-    if (selection.alias.trim().length > 120) error ||= 'Choose a character alias of 120 characters or fewer.';
+    if (!validName(entered)) error ||= 'Choose a story name of 1–120 characters without placeholder syntax.';
     if (match && !selection.useExisting) error ||= 'Choose the existing name, rename the card, or skip it.';
-    if (!match) names.set(key, name);
+    if (included.has(key)) error ||= `More than one card uses “${name}”. Rename or skip a card.`;
+    included.add(key);
+    names.set(key, match ?? name);
     return { match, name };
   });
   const resolved = canonical.map((person, index) => {
     if (!person) return undefined;
     const selection = cards[index];
-    const input = (selection.user ?? yourName).trim();
-    const user = names.get(nameKey(input)) ?? input;
-    if (selection.use === 'adopt' && selection.owner && person.name) claim(person.name, selection.owner);
-    if (selection.use === 'adopt' && selection.userOwner && user && nameKey(input) !== 'your character') claim(user, 'author');
+    const input = selection.usesPlayer ? selection.user.trim() : '';
+    if (input && !validName(input)) error ||= 'Choose a player name of 1–120 characters without placeholder syntax.';
+    const key = nameKey(input);
+    const user = names.get(key) ?? input;
+    if (user && !names.has(key)) names.set(key, user);
+    if (selection.use === 'adopt') {
+      const owner = selection.owner ?? original.get(nameKey(person.name))?.owner ?? 'coauthor';
+      const userOwner = original.get(key)?.owner;
+      claim(person.name, owner);
+      if (user && (selection.userOwner ?? !userOwner)) claim(user, 'author');
+    }
     return { ...person, user };
   });
-  return { characters, resolved, error };
+  return { characters: [...characters.values()], resolved, error };
 }
 
 export function cardAgreementProblem(value: CharacterAgreement) {

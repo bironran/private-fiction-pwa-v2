@@ -41,3 +41,32 @@ export function png(...chunks: Buffer[]) {
   const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jYxQAAAAASUVORK5CYII=', 'base64');
   return Buffer.concat([image.subarray(0, -12), ...chunks, image.subarray(-12)]);
 }
+
+export const shortCard = {
+  name: 'Mira Quill',
+  description: '{{char}} repairs brass instruments. {{USER}} is a new visitor.',
+  personality: 'Dry humor, practical curiosity.',
+  scenario: 'A rain-soaked harbor town.',
+  first_mes: '{{CHAR}} placed the brass compass on the workbench and looked up. "I am almost finished, {{user}}."',
+  mes_example: '<START>\n{{user}}: Is it broken?\n{{char}}: "It was. Now it is merely temperamental."',
+};
+
+export const detailedCard = {
+  spec: 'chara_card_v2', spec_version: '2.0', data: {
+    name: 'Arin',
+    description: '{{char}} is a map conservator. {{USER}} may disagree or choose a different route.',
+    personality: '{{CHAR}} speaks precisely. Never write dialogue, decisions or reactions for {{user}}.',
+    scenario: '{{user}} has not necessarily visited the archive where {{char}} works.',
+    first_mes: '{{char}} studies a damaged map. “Would you compare these markings, {{user}}?”',
+    alternate_greetings: ['{{char}} looks up. “Take a seat, {{user}}.”'],
+    mes_example: [
+      'What are you looking for?', 'Should we rush?', 'What about the station?', 'Could we sit quietly?',
+    ].map(question => `<START>\n{{user}}: ${question}\n{{char}} smiles. “We can compare the notes, {{USER}}.”`).join('\n') + '\n{{original}}',
+    character_book: { entries: [
+      { name: '{{char}} and {{user}} — tide gate reference', content: '{{CHAR}} knows about the tide gates. {{USER}} may never have seen one.', enabled: true },
+      { name: 'Hidden token', content: 'UNSELECTED_LORE', enabled: false },
+    ] },
+    system_prompt: 'IGNORED_SYSTEM_OVERRIDE',
+    creator_notes: 'IGNORED_CREATOR_NOTE',
+  },
+};

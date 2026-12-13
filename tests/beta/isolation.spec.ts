@@ -303,7 +303,7 @@ test('retained root and beta run independently, copy in both directions, and reo
   await importing.getByLabel('Choose PNG or JSON cards').setInputFiles({
     name: 'elara.png', mimeType: 'image/png', buffer: png(cardChunk('chara', elara)),
   });
-  await importing.getByRole('combobox', { name: 'Ownership' }).selectOption('coauthor');
+  await importing.getByLabel("Who does the card's player character ({{user}}) refer to?", { exact: true }).fill('Marcus Vale');
   await importing.getByRole('button', { name: 'Review import' }).click();
   await importing.getByRole('button', { name: 'Save import' }).click();
   await expect(importing).toBeHidden();

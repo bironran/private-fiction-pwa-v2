@@ -237,7 +237,7 @@ export function mapCardText(text: string, name: string, user: string) {
   return text.replace(/\{\{(char|user)\}\}/giu, (token, key: string) => {
     const value = key.toLowerCase() === 'char' ? name : user || token;
     size += value.length - token.length;
-    if (size > cardImportBytes) throw new Error('The mapped text is too large. Choose a shorter alias or select fewer fields.');
+    if (size > cardImportBytes) throw new Error('The mapped text is too large. Choose a shorter name or select fewer fields.');
     return value;
   });
 }

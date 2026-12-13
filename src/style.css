@@ -808,14 +808,22 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
 .beta-management h2 { font-size: 1.15rem; margin: 0; }
 
 .card-import-dialog[open] { display: flex; flex-direction: column; overflow: hidden; overflow-wrap: anywhere; }
-.card-import-dialog .dialog-heading, .card-import-dialog .card-import-actions { flex: none; }
+.card-import-dialog :where(.dialog-heading, .card-import-footer, .card-import-actions) { flex: none; }
+.card-import-footer > p { margin: 0; padding: 8px 3px; border-top: 1px solid var(--border); font-size: .875rem; }
+.card-import-footer > p + .card-import-actions { margin-top: 0; padding-top: 0; border-top: 0; }
 .card-import-content { overflow: auto; min-height: 0; overscroll-behavior: contain; padding-inline: 3px; }
 .card-import-dialog :where(details, fieldset, section) { margin-block: 10px; }
-.card-import-dialog .card-import-item > summary { font-weight: 600; }
+.card-import-item h4 { margin: 0 0 8px; }
+.card-import-item small, .card-import-summary small { display: block; }
+.card-import-summary { padding-left: 1.25em; }
+.card-import-summary li + li { margin-top: 8px; }
 .card-import-dialog .card-import-text { white-space: pre-wrap; }
 .card-import-dialog .background-editor { min-height: 8rem; font-weight: normal; }
 .card-import-dialog .card-import-actions { border-top: 1px solid var(--border); padding-top: 10px; }
 @media (max-width: 420px) {
   .card-import-dialog { padding: 12px; }
   .card-import-dialog .card-import-actions { font-size: .875rem; gap: 6px; }
+  .card-import-footer .card-import-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .card-import-footer .card-import-actions button { min-height: 44px; padding-inline: 6px; }
+  .card-import-footer .card-import-actions button:last-child:nth-child(odd) { grid-column: 2; }
 }

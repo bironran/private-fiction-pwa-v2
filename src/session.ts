@@ -1377,9 +1377,9 @@ export class Session {
     });
   }
 
-  async analyzeBackground(comments = '') {
-    const scope = this.state.source?.id;
-    if (!scope || this.readOnly || this.navigating || this.state.driveConflicts[sourceKey(scope)]) return;
+  async analyzeBackground(comments = '', scope = this.state.source?.id) {
+    if (!scope || this.state.source?.id !== scope || this.closing || this.readOnly || this.navigating ||
+        this.state.driveConflicts[sourceKey(scope)]) return;
     this.cancelBackground();
     const intent = this.backgroundIntent;
     const chain = id();

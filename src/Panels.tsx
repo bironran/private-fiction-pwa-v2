@@ -495,7 +495,16 @@ export function Panels(props: Props) {
   if (panel.kind === 'new') return <NewStoryPanel {...props} />;
   if (panel.kind === 'character-cards') return panel.from === 'new' || source
     ? <CharacterCardDialog key={panel.from} session={session} source={panel.from === 'new' ? undefined : source}
-      reference={panel.from === 'background'} close={close} switchWorkspace={switchWorkspace} /> : null;
+      close={close} switchWorkspace={switchWorkspace} analyze={(scope, providerUnchanged) => {
+        const saved = session.snapshot.source;
+        if (saved?.id !== scope || session.lockSignal.aborted || session.readOnly) { close(); return; }
+        if (saved.backgroundBrief) open({ kind: 'background', panel: { view: 'regenerate', scope } });
+        else if (!providerUnchanged || !session.hasProvider()) open({ kind: 'background', panel: { view: 'analyze', scope } });
+        else {
+          open({ kind: 'background', panel: { view: 'progress', scope, previousCandidate: session.snapshot.backgroundCandidate?.id } });
+          void session.analyzeBackground('', scope);
+        }
+      }} /> : null;
   if (!source) return null;
   if (panel.kind === 'extracted-foundation') {
     const fields = foundationFields(source, session.snapshot.derived);

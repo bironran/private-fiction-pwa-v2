@@ -1,13 +1,14 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 import { decodeTransfer } from '../../src/transfer';
-import { cardChunk, elara, marcus, png, ren } from '../fixtures/characterCards';
+import { cardChunk, detailedCard, elara, marcus, png, ren, shortCard } from '../fixtures/characterCards';
 
 const password = 'synthetic character card browser vault';
 const base = process.env.PF_CARD_BASE ?? '/';
 const pngCard = { name: 'elara.png', mimeType: 'image/png', buffer: png(cardChunk('chara', elara)) };
 const plainPng = { name: 'screenshot.png', mimeType: 'image/png', buffer: png() };
 const jsonCard = (name: string, card: unknown) => ({ name, mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(card)) });
+const playerQuestion = "Who does the card's player character ({{user}}) refer to?";
 const dialog = (page: Page) => page.getByRole('dialog', { name: 'Import character cards' });
 const memory = (page: Page) => page.getByRole('region', { name: 'Memory', exact: true });
 
@@ -56,11 +57,10 @@ test('starts from a PNG with a reviewed opening and retains fixed POV on reopen'
   const panel = dialog(page);
   await panel.getByLabel('Choose PNG or JSON cards').setInputFiles([plainPng, pngCard]);
   await expect(panel.getByText(/no character card data/)).toBeVisible();
-  await panel.getByLabel('Your character (optional)', { exact: true }).fill('Marcus Vale');
-  await panel.getByText('Opening · None', { exact: true }).click();
-  await panel.getByLabel('Greeting for the opening').selectOption({ label: 'Elara Voss · First greeting' });
+  await panel.getByLabel(playerQuestion, { exact: true }).fill('Marcus Vale');
   await panel.getByRole('button', { name: 'Review import', exact: true }).click();
   const opening = 'I waited beside the ferry. The blue key was intact, wrapped in cloth.';
+  await expect(panel.getByLabel('Proposed opening')).toHaveValue(elara.data.first_mes);
   await panel.getByLabel('Proposed opening').fill(opening);
   await expect(panel.getByLabel('Foundation text to append')).toHaveValue(/Elara Voss distrusts strangers at the quay, even Marcus Vale/);
   await expect(panel.getByText(/fixed AI character/i)).toBeVisible();
@@ -77,7 +77,7 @@ test('starts from a PNG with a reviewed opening and retains fixed POV on reopen'
   expect(network).toEqual([]);
   const { story, text } = await exportedStory(page);
   expect(story.partnership).toMatchObject({
-    voice: 'alternating-fixed', agency: 'minimal', limited: true, tense: 'text', fixedViewpoint: 'Elara Voss',
+    voice: 'alternating-fixed', agency: 'minimal', limited: false, tense: 'past', fixedViewpoint: 'Elara Voss',
     selectedViewpoint: 'Marcus Vale', characters: expect.arrayContaining([{ name: 'Elara Voss', owner: 'coauthor' }, { name: 'Marcus Vale', owner: 'author' }]),
   });
   expect(story.turns).toEqual([expect.objectContaining({ mode: 'write', pov: '', input: '', prose: opening })]);
@@ -90,8 +90,9 @@ test('imports multiple cards into Foundation and reference lore into Background 
   await newImport(page);
   const panel = dialog(page);
   await panel.getByLabel('Choose PNG or JSON cards').setInputFiles(pngCard);
-  await panel.getByLabel('Your character (optional)', { exact: true }).fill('Marcus Vale');
+  await panel.getByLabel(playerQuestion, { exact: true }).fill('Marcus Vale');
   await panel.getByRole('button', { name: 'Review import', exact: true }).click();
+  await panel.getByRole('button', { name: 'Leave opening unused' }).click();
   await panel.getByRole('button', { name: 'Create story', exact: true }).click();
   await page.getByRole('button', { name: 'Add passage', exact: true }).click();
   await page.getByRole('dialog', { name: 'Add passage' }).locator('textarea').fill('The blue key remained whole.');
@@ -105,8 +106,9 @@ test('imports multiple cards into Foundation and reference lore into Background 
   await panel.getByRole('button', { name: 'Review import', exact: true }).click();
   await expect(panel.getByRole('alert')).toContainText('existing name');
   await panel.getByLabel('Use existing name', { exact: false }).check();
-  await panel.getByText('Ren Ilar · V3', { exact: true }).click();
-  await panel.locator('details.card-import-item').filter({ hasText: 'Ren Ilar · V3' }).getByLabel('Ownership').selectOption('author');
+  await panel.getByText('Advanced options', { exact: true }).click();
+  await panel.getByText('Ren Ilar · Card settings', { exact: true }).click();
+  await panel.getByLabel('Ownership').filter({ visible: true }).selectOption('author');
   await panel.locator('details > summary').filter({ hasText: /^POV & agency/ }).click();
   await panel.getByLabel('Narrative voice').selectOption('alternating-first-second');
   await panel.getByRole('button', { name: 'Review import', exact: true }).click();
@@ -122,8 +124,9 @@ test('imports multiple cards into Foundation and reference lore into Background 
   await memory(page).getByRole('button', { name: 'Import character card…', exact: true }).click();
   await panel.getByLabel('Choose PNG or JSON cards').setInputFiles([jsonCard('marcus.json', marcus), jsonCard('ren.json', ren)]);
   await panel.getByLabel('Use existing name', { exact: false }).check();
-  await panel.getByText('Ren Ilar · V3', { exact: true }).click();
-  await panel.locator('details.card-import-item').filter({ hasText: 'Ren Ilar · V3' }).getByLabel('Ownership').selectOption('author');
+  await panel.getByText('Advanced options', { exact: true }).click();
+  await panel.getByText('Ren Ilar · Card settings', { exact: true }).click();
+  await panel.getByLabel('Ownership').filter({ visible: true }).selectOption('author');
   await panel.getByRole('button', { name: 'Review import', exact: true }).click();
   await panel.getByLabel('Foundation text to append').fill('## Characters — Marcus Vale and Ren Ilar\n\nMarcus repairs clocks. Réni keeps maps in oilskin.');
   await panel.getByRole('button', { name: 'Save import', exact: true }).click();
@@ -134,10 +137,11 @@ test('imports multiple cards into Foundation and reference lore into Background 
   await memory(page).getByRole('button', { name: 'Import character card…', exact: true }).click();
   await panel.getByLabel('Choose PNG or JSON cards').setInputFiles(pngCard);
   await panel.getByLabel('Use existing name', { exact: false }).check();
-  await expect(panel.getByLabel('Use as')).toHaveValue('reference');
-  await panel.getByText('Lore · 0 of 2 selected', { exact: true }).click();
-  await panel.getByText(/Night ferry · Enabled/).click();
-  await panel.getByRole('checkbox', { name: 'Include as Background', exact: true }).check();
+  await panel.getByText('Advanced options', { exact: true }).click();
+  await panel.getByText('Elara Voss · Card settings', { exact: true }).click();
+  await expect(panel.getByLabel('Use as')).toHaveValue('adopt');
+  await panel.getByLabel('Use as').selectOption('reference');
+  await expect(panel.getByText('Lore · 1 of 2 selected', { exact: true })).toBeVisible();
   await panel.getByRole('button', { name: 'Review import', exact: true }).click();
   await expect(panel.getByText('Uses your saved POV and ownership agreement.')).toBeVisible();
   await panel.getByRole('button', { name: 'Save import', exact: true }).click();
@@ -160,11 +164,13 @@ test('keeps a project greeting as a draft and fits the dark phone review', async
   await newImport(page);
   const panel = dialog(page);
   await panel.getByLabel('Choose PNG or JSON cards').setInputFiles(pngCard);
+  await panel.getByLabel(playerQuestion, { exact: true }).fill('Marcus Vale');
+  await panel.getByText('Advanced options', { exact: true }).click();
+  await panel.getByText('Elara Voss · Card settings', { exact: true }).click();
   await panel.getByRole('combobox', { name: 'Ownership', exact: true }).selectOption('author');
-  await panel.getByText('Opening · None', { exact: true }).click();
   await panel.getByLabel('Greeting for the opening').selectOption({ label: 'Elara Voss · Alternate 1' });
   await panel.getByRole('button', { name: 'Review import', exact: true }).click();
-  await expect(panel.getByText('Shared first person', { exact: false }).first()).toBeVisible();
+  await expect(panel.getByText('Third person', { exact: true })).toBeVisible();
   await panel.getByLabel('Proposed opening').fill('I touched the brass ferry bell.');
   const geometry = await panel.evaluate(node => ({ width: node.getBoundingClientRect().width, client: node.clientWidth, scroll: node.scrollWidth }));
   expect(geometry.width).toBeLessThan(320);
@@ -186,4 +192,200 @@ test('keeps a project greeting as a draft and fits the dark phone review', async
   await confirm.getByRole('button', { name: 'Create independent story', exact: true }).click();
   await expect(confirm).toBeHidden();
   await expect(page.getByRole('region', { name: 'Story', exact: true }).getByText('I touched the brass ferry bell.', { exact: true })).toBeVisible();
+});
+
+test('phone mapping is canonical and an edited literal requires acknowledgement', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 780 });
+  const network = await vault(page);
+  await newImport(page);
+  const panel = dialog(page);
+  await panel.getByLabel('Choose PNG or JSON cards').setInputFiles(jsonCard('short.json', shortCard));
+  await expect(panel.getByLabel(playerQuestion)).toBeVisible();
+  await expect(panel.getByText('Advanced options', { exact: true })).toBeVisible();
+  await expect(panel.getByLabel('Destination and processing')).toBeHidden();
+  await expect(panel.getByLabel(/Alias|Your character \(optional\)/)).toHaveCount(0);
+  await panel.getByLabel(playerQuestion).fill('Finn Reed');
+  await panel.getByRole('button', { name: 'Review import' }).click();
+  await panel.getByRole('button', { name: 'Create story', exact: true }).click();
+  await openMemory(page);
+  await memory(page).getByRole('button', { name: 'Background', exact: true }).click();
+  await memory(page).getByRole('button', { name: 'Import character card…', exact: true }).click();
+  await panel.getByLabel('Choose PNG or JSON cards').setInputFiles(jsonCard('other.json', {
+    ...shortCard, name: 'Iona', description: '{{CHAR}} knows the owner. {{user}} only knows {{char}} by reputation.',
+  }));
+  await expect(panel.getByLabel(playerQuestion)).toHaveValue('Finn Reed');
+  await panel.getByLabel('Character name in story').fill('Iona $& Dell');
+  await panel.screenshot({ path: testInfo.outputPath('card-map-light-390.png') });
+  await panel.getByRole('button', { name: 'Review import' }).click();
+  const preview = panel.getByLabel('Foundation text to append');
+  const mapped = await preview.inputValue();
+  expect(mapped).toContain('Iona $& Dell knows the owner. Finn Reed only knows Iona $& Dell by reputation.');
+  expect(mapped).not.toMatch(/\{\{(?:char|user)\}\}/i);
+  await preview.fill(mapped + '\n{{USER}}');
+  const save = panel.getByRole('button', { name: 'Save import', exact: true });
+  await expect(panel.getByText(/Keep these placeholders/)).toBeVisible();
+  await expect(save).toBeDisabled();
+  await preview.fill(mapped);
+  await expect(panel.getByText(/Keep these placeholders/)).toHaveCount(0);
+  await expect(save).toBeEnabled();
+  await panel.screenshot({ path: testInfo.outputPath('card-review-light-390.png') });
+  await page.setViewportSize({ width: 390, height: 430 });
+  await expect(save).toBeInViewport();
+  await save.click();
+  await expect(panel).toBeHidden();
+  await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Writing' }).click();
+  const { story } = await exportedStory(page);
+  expect(story.foundation).toContain(mapped);
+  expect(story.partnership).toMatchObject({ voice: 'third', tense: 'past', limited: false, selectedViewpoint: 'Finn Reed',
+    characters: expect.arrayContaining([{ name: 'Iona $& Dell', owner: 'coauthor' }, { name: 'Finn Reed', owner: 'author' }]) });
+  expect(story.turns).toHaveLength(1);
+  expect(network).toEqual([]);
+});
+
+test('mixed import saves before one ordinary analysis, and writing works while the Brief is pending', async ({ page }, testInfo) => {
+  const unexpected = await vault(page);
+  const calls: { stage: string; system: string; input: Record<string, any> }[] = [];
+  let release!: () => void;
+  let hold: Promise<void> | undefined = new Promise(resolve => { release = resolve; });
+  let failPlan = false;
+  await page.route('https://api.venice.ai/api/v1/chat/completions', async route => {
+    const { messages, stream } = route.request().postDataJSON();
+    expect(messages.map((message: { role: string }) => message.role)).toEqual(['system', 'user']);
+    const system: string = messages[0].content;
+    const input = JSON.parse(messages[1].content);
+    const stage = stream ? 'write' : system.includes('Identify the source types') ? 'plan' :
+      system.includes('Build a useful companion') ? 'integrate' : system.startsWith('Study the supplied source') ? 'focus' :
+      system.startsWith('Extract only') ? 'foundation' : system.includes('After writing') ? 'post' : 'discuss';
+    calls.push({ stage, system, input });
+    const anchor = input.background?.parts?.[0]?.passages[0].anchor;
+    let response: object = { reply: 'Keep the choice open.', ideas: [], changes: [] };
+    if (stage === 'plan') {
+      if (hold) await hold;
+      if (failPlan) return route.fulfill({ status: 400, json: { error: { message: 'Synthetic provider failure' } } });
+      response = { focus: ['characters'], materials: [{ source: 'Source1', types: ['character-guidance'] }] };
+    } else if (stage === 'focus') {
+      response = { observations: [{ text: 'Arin compares the marks before drawing a conclusion.', references: [anchor] }] };
+    } else if (stage === 'integrate') {
+      response = { sections: [{ title: 'Map conservator', text: 'Arin lets uncertainty show in measured questions.', references: [anchor] }] };
+    } else if (stage === 'foundation') response = { characters: ['Arin Vale', 'Mira Quill', 'Finn Reed', 'Hale'] };
+    if (stream) return route.fulfill({ contentType: 'text/event-stream', body:
+      `data: ${JSON.stringify({ choices: [{ delta: { content: 'Arin moved the map aside.' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n` });
+    return route.fulfill({ json: { choices: [{ message: { content: JSON.stringify(response) }, finish_reason: 'stop' }] } });
+  });
+  await page.getByLabel('App menu').click();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByLabel('API key', { exact: true }).fill('synthetic-card-provider-key');
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  await newImport(page);
+  const panel = dialog(page);
+  await panel.getByLabel('Choose PNG or JSON cards').setInputFiles([jsonCard('detail.json', detailedCard), jsonCard('short.json', shortCard)]);
+  await panel.getByLabel('Character name in story').first().fill('Arin Vale');
+  await panel.getByLabel(playerQuestion).first().fill('Finn Reed');
+  await panel.getByLabel(playerQuestion).nth(1).fill('Hale');
+  await panel.getByRole('button', { name: 'Review import', exact: true }).click();
+  expect(calls).toEqual([]);
+  await expect(panel.getByLabel('Proposed opening')).toHaveCount(0);
+  await expect(panel.getByText(/Arin Vale.*Background & analyze/)).toBeVisible();
+  await expect(panel.getByText(/Mira Quill.*Foundation/)).toBeVisible();
+  await expect(panel.getByText(/Venice.*3–5 requests/)).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Create story without analysis' })).toBeEnabled();
+  await panel.screenshot({ path: testInfo.outputPath('card-batch-review-desktop.png') });
+  const desktop = page.viewportSize()!;
+  await page.setViewportSize({ width: 320, height: 430 });
+  await expect(panel.getByRole('button', { name: 'Create story & analyze', exact: true })).toBeInViewport();
+  await expect.poll(() => panel.locator('.card-import-content').evaluate(node => node.clientHeight)).toBeGreaterThan(100);
+  await panel.screenshot({ path: testInfo.outputPath('card-batch-review-keyboard-height.png') });
+  await page.setViewportSize(desktop);
+  await panel.getByRole('button', { name: 'Create story & analyze', exact: true }).evaluate(button => {
+    (button as HTMLButtonElement).click();
+    (button as HTMLButtonElement).click();
+  });
+  await expect.poll(() => calls.filter(call => call.stage === 'plan').length).toBe(1);
+  await page.getByRole('button', { name: 'Keep working' }).click();
+  await page.getByLabel('Story draft').fill('Finn takes a seat.');
+  await page.locator('.story .submit').click();
+  await expect.poll(() => calls.filter(call => call.stage === 'post').length).toBe(1);
+  const plan = calls.find(call => call.stage === 'plan')!;
+  const first = calls.find(call => call.stage === 'write')!;
+  expect(plan.input.foundation).toContain('Arin Vale is an adopted character');
+  expect(plan.input.foundation).toContain('Mira Quill repairs brass instruments. Hale is a new visitor.');
+  expect(plan.input.foundation).not.toContain('map conservator');
+  expect(JSON.stringify(plan.input.background)).toContain('Arin Vale and Finn Reed — tide gate reference');
+  expect(first.input.backgroundBrief).toBeUndefined();
+  expect(JSON.stringify(first.input.background)).toContain('Arin Vale is a map conservator');
+  expect(JSON.stringify(first.input.narrativeAgreement)).toContain('Finn Reed');
+  const integrated = page.waitForResponse(response => response.url().startsWith('https://api.venice.ai/') &&
+    response.request().postDataJSON()?.messages?.[0].content.includes('Build a useful companion'));
+  release();
+  hold = undefined;
+  await integrated;
+  await openMemory(page);
+  await memory(page).getByRole('button', { name: 'Background', exact: true }).click();
+  await memory(page).getByRole('button', { name: 'Review candidate' }).click();
+  await page.getByRole('button', { name: 'Accept brief', exact: true }).click();
+  const analysis = () => calls.filter(call => ['plan', 'focus', 'integrate'].includes(call.stage));
+  expect(analysis().map(call => call.stage)).toEqual(['plan', 'focus', 'integrate']);
+  await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Writing' }).click();
+  await page.getByLabel('Story draft').fill('The map shifts.');
+  await page.locator('.story .submit').click();
+  await expect.poll(() => calls.filter(call => call.stage === 'post').length).toBe(2);
+  for (const call of calls.filter(item => ['write', 'post'].includes(item.stage)).slice(-2)) {
+    expect(call.input.backgroundBrief?.sections[0].text).toContain('Arin lets uncertainty show');
+    expect(JSON.stringify(call.input.background)).toContain('Arin Vale is a map conservator');
+    expect(JSON.stringify(call.input.recent)).toContain('Arin moved the map aside.');
+    expect(JSON.stringify(call.input.narrativeAgreement)).toContain('Finn Reed');
+  }
+  await openMemory(page);
+  await memory(page).getByRole('button', { name: 'Background', exact: true }).click();
+  await memory(page).getByRole('button', { name: 'Import character card…' }).click();
+  await panel.getByLabel('Choose PNG or JSON cards').setInputFiles(jsonCard('another.json', { ...detailedCard, data: { ...detailedCard.data, name: 'Lina' } }));
+  await panel.getByLabel(playerQuestion).fill('Finn Reed');
+  await panel.getByRole('button', { name: 'Review import' }).click();
+  await panel.getByRole('button', { name: 'Import & analyze', exact: true }).click();
+  const regenerate = page.getByRole('dialog', { name: 'Regenerate background brief' });
+  await expect(regenerate).toContainText('The accepted brief stays in use');
+  expect(analysis()).toHaveLength(3);
+  failPlan = true;
+  await regenerate.getByLabel('Comments (optional)').fill('Revisit voices in two separate registers.');
+  await regenerate.getByRole('button', { name: 'Regenerate & review' }).click();
+  await expect(page.getByText('Your Background is saved. You can analyze it again later.')).toBeVisible();
+  expect(analysis().at(-1)?.input.comments).toBe('Revisit voices in two separate registers.');
+  await page.getByRole('dialog', { name: 'Studying background' }).getByRole('button', { name: 'Close', exact: true }).click();
+  const { story, text } = await exportedStory(page);
+  expect(story.backgroundBrief?.sections[0].title).toBe('Map conservator');
+  expect(story.background?.some(part => part.text.includes('Lina is a map conservator'))).toBe(true);
+  expect(story.facts).toEqual([]);
+  expect(text).not.toMatch(/IGNORED_|UNSELECTED_LORE|\{\{(?:char|user)\}\}/i);
+  for (const call of calls) expect(call.system).not.toMatch(/Arin Vale|Finn Reed|IGNORED_/);
+  expect(unexpected).toEqual([]);
+});
+
+test('a long card can be imported without a provider at phone width', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 320, height: 690 });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  const network = await vault(page);
+  await newImport(page);
+  const panel = dialog(page);
+  const material = { ...detailedCard, data: { ...detailedCard.data, description: '{{char}} labels her maps. '.repeat(550) } };
+  await panel.getByLabel('Choose PNG or JSON cards').setInputFiles(jsonCard('long.json', material));
+  await panel.getByLabel(playerQuestion).fill('Finn Reed');
+  await panel.getByRole('button', { name: 'Review import', exact: true }).click();
+  const background = panel.getByText('Background text · 2 parts', { exact: true }).locator('..');
+  await expect(background).toHaveJSProperty('open', false);
+  await panel.getByText('Background text · 2 parts', { exact: true }).click();
+  await panel.getByText('Adopted character reference — Arin', { exact: true }).click();
+  await expect(panel.getByLabel('Background text to append').filter({ visible: true })).toHaveValue(/Arin labels her maps/);
+  await expect(panel.getByText(/Analysis is unavailable/)).toBeInViewport();
+  const save = panel.getByRole('button', { name: 'Create story without analysis' });
+  await expect(save).toBeInViewport();
+  expect(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  await panel.screenshot({ path: testInfo.outputPath('card-long-review-dark-320.png') });
+  await save.click();
+  await expect(panel).toBeHidden();
+  const { story } = await exportedStory(page);
+  expect(story.background?.[0].text).toContain('Arin labels her maps. '.repeat(550).trim());
+  expect(story.foundation).toContain('Arin is an adopted character.');
+  expect(story.foundation).not.toContain('labels her maps');
+  expect(story.backgroundBrief).toBeUndefined();
+  expect(network).toEqual([]);
 });
