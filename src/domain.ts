@@ -3,7 +3,7 @@ import { remapBackground, remapBackgroundProposal, type BackgroundBrief, type Ba
 import { providers, type CustomConnection, type GenerationParameters, type Provider } from './providerConfig';
 
 export type { Provider } from './providerConfig';
-export type Model = { provider: Provider; id: string; parameters?: GenerationParameters };
+export type Model = { provider: Provider; id: string; parameters?: GenerationParameters; parallelAnalysis?: number };
 export type Task = 'narrative' | 'post' | 'discuss' | 'brainstorm' | 'summary' | 'memory' | 'foundation' | 'background-analysis';
 export type Workspace = 'writing' | 'brainstorm';
 export type Theme = 'system' | 'light' | 'dark';

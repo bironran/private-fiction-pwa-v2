@@ -12,7 +12,7 @@ type PostTrace = {
   ideas?: ReturnType<typeof classifyIdea>[];
   observation?: ObservationStatus;
 };
-export type Trace = { id: string; chain: string; task: Task; attempt?: 'format repair' | 'second chance'; model?: Pick<Model, 'provider' | 'id'>; started: number; writingAnchor?: string; first?: number; ms?: number; outcome: string; omitted: string[]; before?: { turns: number; derivedBatches: number; founded: boolean }; request: unknown; response: string; after?: string; detail?: string; post?: PostTrace; returnedImportance?: string; background?: BackgroundCoverage; usage?: Usage };
+export type Trace = { id: string; chain: string; task: Task; stage?: string; attempt?: 'format repair' | 'second chance'; model?: Pick<Model, 'provider' | 'id'>; started: number; writingAnchor?: string; first?: number; ms?: number; outcome: string; omitted: string[]; before?: { turns: number; derivedBatches: number; founded: boolean }; request: unknown; response: string; after?: string; detail?: string; post?: PostTrace; returnedImportance?: string; background?: BackgroundCoverage; usage?: Usage };
 
 function decodedContainer(text: string): unknown {
   try {
@@ -82,7 +82,7 @@ export class Diagnostics {
 
   copy(chain: string, content: boolean) {
     return JSON.stringify(this.entries.filter(trace => trace.chain === chain).map(trace => ({
-      action: trace.task, attempt: trace.attempt, provider: trace.model?.provider, model: trace.model?.id, elapsedMs: trace.ms,
+      action: trace.task, stage: trace.stage, attempt: trace.attempt, provider: trace.model?.provider, model: trace.model?.id, elapsedMs: trace.ms,
       firstTextMs: trace.first, outcome: trace.outcome, omitted: trace.omitted, before: trace.before, receipt: trace.after,
       post: trace.post, background: trace.background, usage: trace.usage,
       ...(content ? { request: trace.request, response: trace.response, detail: trace.detail, returnedImportance: trace.returnedImportance } : {}),

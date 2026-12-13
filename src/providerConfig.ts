@@ -11,6 +11,12 @@ export type Provider = keyof typeof providers;
 export const providerIds = Object.keys(providers) as Provider[];
 export const isProvider = (value: unknown): value is Provider => typeof value === 'string' && Object.hasOwn(providers, value);
 
+export const defaultParallelAnalysis = 4;
+export const maxParallelAnalysis = 8;
+export const validParallelAnalysis = (count: unknown): count is number =>
+  typeof count === 'number' && Number.isInteger(count) && count >= 1 && count <= maxParallelAnalysis;
+export const parallelAnalysisLimit = (model: Model) => validParallelAnalysis(model.parallelAnalysis) ? model.parallelAnalysis : defaultParallelAnalysis;
+
 const completionPath = '/chat/completions';
 type CustomAddress = { baseUrl: string; endpoint: string };
 export type CustomConnection = { baseUrl: string; binding: string; key?: string };
@@ -148,5 +154,6 @@ export const customAuthorizationStorageKey = (database: string, vault: string) =
 export function validatedModel(model: Model): Model {
   if (!isProvider(model?.provider) || !validModelId(model.id)) throw new Error('Choose a provider and enter a valid model ID in Settings.');
   const parameters = validateParameters(model.parameters, model.provider);
-  return { provider: model.provider, id: model.id, ...(Object.keys(parameters).length && { parameters }) };
+  return { provider: model.provider, id: model.id, ...(Object.keys(parameters).length && { parameters }),
+    ...(validParallelAnalysis(model.parallelAnalysis) && { parallelAnalysis: model.parallelAnalysis }) };
 }

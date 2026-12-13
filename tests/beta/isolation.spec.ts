@@ -32,7 +32,8 @@ async function fixture(name: string, password: string, title: string, drive?: Dr
   const local = await LocalDatabase.open(id());
   const repo = await Repository.create(local, password);
   const globals = await repo.globals();
-  globals.settings = { ...globals.settings, theme: name === main ? 'dark' : 'light', keys: { venice: title + '-key' } };
+  globals.settings = { ...globals.settings, theme: name === main ? 'dark' : 'light', keys: { venice: title + '-key' },
+    ...(name === main && { custom: { baseUrl: 'https://custom-provider.invalid/v1', binding: id(), key: 'synthetic-custom-main-key' } }) };
   const story = newSource(title, 'story', globals.settings);
   story.foundation = 'The ferry rings at sunrise.';
   const part = { id: id(), revision: id(), title: 'Harbor notes', text: 'The ferry runs at dawn.', origin: 'paste' as const };
@@ -192,7 +193,7 @@ test('retained root and beta run independently, respect copy compatibility, and 
   const legacyRoot = !(await identityResponse!.json()).channel;
   const advertised = await (await context.request.get('/beta/release-info.json')).json();
   const betaIdentity = await (await context.request.get('/beta/build-identity.json')).json();
-  const compatible = advertised.storageContract === betaIdentity.storageContract;
+  const compatible = [betaIdentity.storageContract, 'v2-idb2-portable2-r01'].includes(advertised.storageContract);
   await page.evaluate(() => caches.open('private-fiction-v2-beta-shell-retained-fixture').then(() => undefined));
   await seed(page, stableFixture);
   await seed(page, betaFixture);
@@ -282,7 +283,9 @@ test('retained root and beta run independently, respect copy compatibility, and 
   const copied = await readVault(await records(page, beta), betaPassword);
   expect(copied.vault).not.toBe(betaFixture.vault);
   expect(copied.vault).not.toBe(stableFixture.vault);
-  expect(copied.globals.settings).toMatchObject({ theme: 'dark', keys: { venice: 'Original beta-key' } });
+  expect(copied.globals.settings).toMatchObject({ theme: 'dark', keys: { venice: 'Original main-key' } });
+  const stableSettings = (await readVault(stableBefore, mainPassword)).globals.settings;
+  expect(copied.globals.settings.custom).toEqual(stableSettings.custom);
   expect(copied.sync).toBeUndefined();
   expect(copied.token).toBeUndefined();
   expect(copied.story.background?.[0].id).not.toBe(stableFixture.story.background?.[0].id);
@@ -322,6 +325,7 @@ test('retained root and beta run independently, respect copy compatibility, and 
   expect([...drive.files.values()].filter(file => file.metadata.appProperties.pfNamespace === betaNamespace).length).toBeGreaterThan(1);
   const setup = driveSettings.getByLabel('Show setup for new stories');
   await setup.uncheck();
+  await driveSettings.getByLabel('Theme').selectOption('light');
   await driveSettings.getByRole('button', { name: /^Save (other )?settings$/ }).click();
   await expect(driveSettings).toBeHidden();
   await lock(page);
@@ -337,8 +341,7 @@ test('retained root and beta run independently, respect copy compatibility, and 
     expect(back.vault).not.toBe(copied.vault);
     expect(back.sync).toBeUndefined();
     expect(back.token).toBeUndefined();
-    expect(back.globals.settings.keys).toEqual({ venice: 'Original main-key' });
-    expect(back.globals.settings.newStorySetupDismissedRevision).toBe(1);
+    expect(back.globals.settings).toEqual(stableSettings);
     expect(back.story.foundation).toContain('Elara Voss distrusts strangers');
     expect(back.story.partnership.characters).toContainEqual({ name: 'Elara Voss', owner: 'coauthor' });
     expect(back.memory?.batches[0].additions?.[0].text).toBe('The tide is turning.');
@@ -359,7 +362,7 @@ test('retained root and beta run independently, respect copy compatibility, and 
   const allDrive = structuredClone([...drive.files]);
   await page.getByRole('button', { name: 'Clear local beta vault…' }).click();
   dialog = page.getByRole('dialog', { name: 'Clear local beta vault' });
-  await dialog.getByLabel('Beta vault passphrase').fill(betaPassword);
+  await expect(dialog.locator('input[type=password]')).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Clear local beta vault', exact: true }).click();
   await expect(dialog).toBeHidden();
   expect((await records(page, beta)).records).toEqual([]);

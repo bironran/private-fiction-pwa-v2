@@ -158,9 +158,17 @@ function readMaterialSource(value: unknown, sources: Set<string>, anchors: Map<s
   return first === last ? first : `${first}–${last}`;
 }
 
+export async function analysisBatch<T, R>(items: T[], run: (item: T) => Promise<R>): Promise<R[]> {
+  const results = await Promise.allSettled(items.map(run));
+  return results.map(result => {
+    if (result.status === 'rejected') throw result.reason;
+    return result.value;
+  });
+}
+
 export async function studyBackground(source: Source, comments: string, budget: number, run: <T>(
   packet: BackgroundPacket, decode: (response: Record<string, unknown>) => T,
-) => Promise<T>): Promise<BriefCandidate> {
+) => Promise<T>, concurrency = 1): Promise<BriefCandidate> {
   const { parts, references } = readingMaterial(source);
   const accepted = source.backgroundBrief;
   const anchors = referenceLabels(references);
@@ -194,8 +202,7 @@ export async function studyBackground(source: Source, comments: string, budget: 
       background: { ...background.coverage, omitted: background.omitted ?? [], estimatedInput, stage },
     }, decode);
   };
-  const notes = [];
-  for (const group of groups) {
+  const studyGroup = async (group: ReadingPart[]) => {
     const valid = allowed(group);
     const map = await dispatch('Identify supplied material', stages.plan, group, {}, value => {
       if (!stringsOnly(value.focus, 3, 15) || (value.focus as string[]).some(item => !Object.hasOwn(focusInstructions, item))) fail('focus', 'Choose only world, characters or literary, each at most once.');
@@ -215,7 +222,8 @@ export async function studyBackground(source: Source, comments: string, budget: 
       return { focus: [...new Set(value.focus as Focus[])], materials, gaps: value.gaps };
     });
     const focusGroups = groups.length === 1 ? map.focus.map(item => [item]) : map.focus.length ? [map.focus] : [];
-    for (const focus of focusGroups) {
+    if (!focusGroups.length) return [{ focus: [], observations: [], ranges: readingRanges(group), gaps: map.gaps }];
+    const studyFocus = async (focus: Focus[]) => {
       const instructions = focus.map(item => focusInstructions[item]).join(' ');
       const name = focus.length > 1 ? 'Focused reading' : { world: 'Continuity & world', characters: 'Characters & relationships', literary: 'Literary analysis' }[focus[0]];
       const observations = await dispatch(name, `${instructions} ${stages.focused}`, group, { readingPlan: map },
@@ -226,9 +234,17 @@ export async function studyBackground(source: Source, comments: string, budget: 
             return { text: item.text, references: item.references };
           });
         });
-      notes.push({ focus, observations, ranges: readingRanges(group) });
+      return { focus, observations, ranges: readingRanges(group) };
+    };
+    const result = [];
+    for (let offset = 0; offset < focusGroups.length; offset += concurrency) {
+      result.push(...await analysisBatch(focusGroups.slice(offset, offset + concurrency), studyFocus));
     }
-    if (!focusGroups.length) notes.push({ focus: [], observations: [], ranges: readingRanges(group), gaps: map.gaps });
+    return result;
+  };
+  const notes = [];
+  for (let offset = 0; offset < groups.length; offset += concurrency) {
+    notes.push(...(await analysisBatch(groups.slice(offset, offset + concurrency), studyGroup)).flat());
   }
   const integration = { focusedReadings: notes, reviewedCoverage: coverage, suppliedSourceNote: 'Referenced material outside this integration packet can be supported by focused readings. Identify claims that cannot be independently checked here.' };
   const remaining = budget - baseCost - requestTokens(JSON.stringify(integration));

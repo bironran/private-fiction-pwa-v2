@@ -14,7 +14,7 @@ const background = (page: Page) => page.getByRole('navigation', { name: 'Backgro
 type Passage = { anchor: string; text: string };
 type Finding = { id: string; text: string; time: string; subject: string; kind: string; status: string };
 type Packet = { stage?: string; primary?: Passage[]; findings?: Finding[]; guide?: Finding[]; observations?: Finding[];
-  mode?: string; currentAuthor?: string; documents?: { label: string }[] };
+  mode?: string; currentAuthor?: string; documents?: { label: string; source: string; opening?: string }[] };
 async function intercept(page: Page) {
   const requests: { system: string; input: Packet; stream: boolean }[] = [];
   await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/u, async route => {
@@ -24,7 +24,10 @@ async function intercept(page: Page) {
     const input = JSON.parse(messages[1].content) as Packet;
     requests.push({ system, input, stream });
     let body: unknown = { reply: 'Ivo can wait until Mara asks him in private.' };
-    if (input.stage === 'source-reading') {
+    if (input.stage === 'source-survey') {
+      body = { recommendations: input.documents!.map(({ source }, index) => ({ source, through: index === 0 ? 1 : 0,
+        reason: index === 0 ? 'The opening establishes the world.' : 'The opening is from a separate plot.' })) };
+    } else if (input.stage === 'source-reading') {
       const isWinter = input.primary!.some(passage => passage.text.includes('winter'));
       body = { findings: [{ subject: 'Mara and Ivo', kind: 'knowledge', time: isWinter ? 'winter' : 'autumn', status: 'observation',
         text: isWinter ? future : fall, references: [input.primary![0].anchor] }] };
@@ -107,6 +110,8 @@ test('generator reads a comprehensive ZIP, admits an editable replay, and reuses
   const adaptation = dialog(page, 'Adapt source material');
   await expect(adaptation.getByLabel('How do you want to use the source?')).toHaveValue('reference');
   await adaptation.getByLabel('How do you want to use the source?').selectOption('replay');
+  await adaptation.getByText('Advanced options', { exact: true }).click();
+  await adaptation.getByLabel('Reading strategy').selectOption('comprehensive');
   await adaptation.getByLabel('Your intended story (optional)').fill('Mara starts at the first inspection. Keep Ivo’s private knowledge separate.');
   await btn(page, 'Review analysis plan…').click();
   await expect(dialog(page, 'Review analysis plan')).toContainText('Comprehensive');
@@ -116,7 +121,7 @@ test('generator reads a comprehensive ZIP, admits an editable replay, and reuses
   const review = dialog(page, 'Review distilled background');
   await expect(review).toBeVisible({ timeout: 45_000 });
   await expect(review).toContainText('100%');
-  const claimed = requests.flatMap(request => request.input.primary ?? []);
+  const claimed = requests.flatMap(request => request.input.primary ?? []).sort((a, b) => a.anchor.localeCompare(b.anchor, 'en', { numeric: true }));
   expect(new Set(claimed.map(item => item.anchor)).size).toBe(claimed.length);
   expect(claimed.map(item => item.text).join('')).toBe(early + late);
   expect(requests.filter(request => request.input.stage === 'source-reading').length).toBeGreaterThan(4);
@@ -222,4 +227,36 @@ test('phone-width Quick reading needs partial acknowledgement and keeps the pane
   await expect(review).toHaveCount(0);
   expect(await geometry(page)).toEqual(fixed);
   expect(requests.filter(request => request.input.stage === 'source-reading').flatMap(request => request.input.primary!)).toHaveLength(5);
+});
+
+test('automatic reading reviews every opening before the author changes a reading depth', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const requests = await intercept(page);
+  await createGenerator(page, 'Independent lantern plot');
+  await dialog(page, 'Prepare your story').getByRole('button', { name: 'Background & reference', exact: true }).click();
+  await btn(page, 'Adapt source material…').click();
+  const zip = zipSync({ 'city.txt': new TextEncoder().encode([fall, 'Ferry regulations.', 'The harbor closes at midnight.'].join('\n\n')),
+    'trial.txt': new TextEncoder().encode([future, 'The ledger was upstairs.', 'An unselected final passage.'].join('\n\n')) });
+  await page.getByLabel('Source text files or ZIP').setInputFiles({ name: 'City.zip', mimeType: 'application/zip', buffer: Buffer.from(zip) });
+  await btn(page, 'Save collection').click();
+  const adaptation = dialog(page, 'Adapt source material');
+  await adaptation.getByLabel('How do you want to use the source?').selectOption('world-new-story');
+  await btn(page, 'Review analysis plan…').click();
+  await expect(dialog(page, 'Review analysis plan')).toContainText('Opening excerpts');
+  expect(requests).toHaveLength(0);
+  await btn(page, 'Review document openings').click();
+  await expect(adaptation).toContainText('Recommended 0 of 3 passages');
+  const openings = requests.flatMap(request => request.input.documents ?? []);
+  expect(openings.map(item => item.label)).toEqual(['city.txt', 'trial.txt']);
+  await expect(adaptation.getByLabel('trial.txt · passages to read')).toHaveAttribute('placeholder', '0');
+  await adaptation.getByLabel('trial.txt · passages to read').fill('2');
+  expect(await adaptation.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+  await screenshot(page, 'phone-light-reading-depth');
+  await btn(page, 'Review analysis plan…').click();
+  await expect(dialog(page, 'Review analysis plan')).toContainText('3 of 6 passages');
+  expect(requests).toHaveLength(1);
+  await btn(page, 'Start analysis').click();
+  await expect(dialog(page, 'Review distilled background')).toBeVisible();
+  expect(requests.flatMap(request => request.input.primary ?? []).map(item => item.anchor).sort()).toEqual(['Source1:P1', 'Source2:P1', 'Source2:P2']);
+  await expect(dialog(page, 'Review distilled background')).toContainText('3 of 6 passages');
 });

@@ -1,7 +1,7 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { id, type Model, type Provider, type Settings } from './domain';
-import { customAddress, isProvider, normalizeCustomUrl, parseParameters, providerIds, providerKey, providers, reasoningRecommendation,
-  validApiKey, validBinding, validModelId } from './providerConfig';
+import { customAddress, defaultParallelAnalysis, isProvider, maxParallelAnalysis, normalizeCustomUrl, parseParameters, providerIds, providerKey,
+  providers, reasoningRecommendation, validApiKey, validBinding, validModelId, validParallelAnalysis } from './providerConfig';
 import { Icon } from './Icon';
 import { Dialog } from './ui';
 import type { Session } from './session';
@@ -42,7 +42,7 @@ const providerHelp = {
 } satisfies Record<Exclude<Provider, 'custom'>, { link: string; url: string; steps: ReactNode[] }>;
 
 
-type ProviderDraft = { model: string; parameters: string; baseUrl?: string; replacement?: string; remove?: boolean };
+type ProviderDraft = { model: string; parameters: string; parallelAnalysis: string; baseUrl?: string; replacement?: string; remove?: boolean };
 type Consent = { endpoint: string; model: Model; key: string; test: boolean; activity: AbortSignal };
 
 function initialProvider(settings: Settings) {
@@ -87,6 +87,7 @@ export function useAIConnection(session: Session) {
   const draft = drafts[provider] ?? {
     model: active && typeof baseline.model.id === 'string' ? baseline.model.id : providers[provider].model,
     parameters: active && baseline.model.parameters !== undefined ? JSON.stringify(baseline.model.parameters, null, 2) : '',
+    parallelAnalysis: active && validParallelAnalysis(baseline.model.parallelAnalysis) ? String(baseline.model.parallelAnalysis) : '',
     baseUrl: provider === 'custom' && typeof baseline.custom?.baseUrl === 'string' ? baseline.custom.baseUrl : undefined,
   };
   const custom = provider === 'custom';
@@ -111,7 +112,12 @@ export function useAIConnection(session: Session) {
   let parameterError = '';
   try { parameters = parseParameters(draft.parameters, provider); }
   catch (error) { parameterError = session.diagnostics.redact((error as Error).message, [...session.providerSecrets, key]); }
-  const model: Model = { provider, id: modelId, ...(parameters && Object.keys(parameters).length > 0 && { parameters }) };
+  const parallelAnalysis = draft.parallelAnalysis.trim() ? Number(draft.parallelAnalysis) : undefined;
+  if (parallelAnalysis !== undefined && !validParallelAnalysis(parallelAnalysis)) {
+    parameterError ||= `Enter a whole number from 1 to ${maxParallelAnalysis} for parallel analysis requests.`;
+  }
+  const model: Model = { provider, id: modelId, ...(parameters && Object.keys(parameters).length > 0 && { parameters }),
+    ...(parallelAnalysis !== undefined && { parallelAnalysis }) };
   const keyError = key && !validApiKey(key) ? 'Enter a valid API key without internal spaces or control characters.'
     : custom && address && !key && !draft.remove && !matchesSaved ? 'Enter a new API key for this endpoint.' : '';
   const validConfig = !urlError && !modelError && !parameterError && !keyError;
@@ -305,6 +311,10 @@ export function AIConnection({ connection, disabled, showHelp = false, allowRemo
         placeholder="{}" aria-invalid={Boolean(connection.parameterError)} aria-describedby={`${helpId}-parameters`}
         value={draft.parameters} onChange={event => update({ parameters: event.target.value })} /></label>
       <small id={`${helpId}-parameters`} className="muted">Leave empty for defaults. Your provider and model determine which parameters work. {reasoningRecommendation}</small>
+      <label>Maximum parallel analysis requests<input name="parallel-analysis" type="number" min={1} max={maxParallelAnalysis} step={1}
+        placeholder={String(defaultParallelAnalysis)} value={draft.parallelAnalysis} aria-describedby={`${helpId}-parallel`}
+        onChange={event => update({ parallelAnalysis: event.target.value })} /></label>
+      <small id={`${helpId}-parallel`} className="muted">Defaults to {defaultParallelAnalysis}. Use 1 to send Background and Source Preparation requests one at a time.</small>
     </details>
     {connection.parameterError && <small className="warning" role="status">{connection.parameterError}</small>}
     {custom && connection.endpoint && <div className="custom-endpoint">

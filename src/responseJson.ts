@@ -122,8 +122,8 @@ export const formattingRepairSystem = 'You repair structured-output formatting o
 
 // Keep bindings intact by comparing keys, values and collection boundaries in order.
 // Only punctuation, framing and missing final closing delimiters may change.
-export function formattingTokens(text: string): string[] | undefined {
-  if (text.length > 16_000) return;
+export function formattingTokens(text: string, limit = 16_000): string[] | undefined {
+  if (text.length > limit) return;
   const parser = new ResponseParser(unwrap(text));
   if (!parser.text.startsWith('{')) return;
   const tokens: string[] = [];
@@ -149,8 +149,17 @@ export function formattingTokens(text: string): string[] | undefined {
   return tokens;
 }
 
-export function preservesFormatting(original: string[], repaired: string) {
-  const tokens = formattingTokens(repaired);
+export function preservesFormatting(original: string[], repaired: string, limit?: number) {
+  const tokens = formattingTokens(repaired, limit);
   return tokens && original.every((token, index) => token === tokens[index]) &&
     tokens.slice(original.length).every(token => token === '}' || token === ']');
+}
+
+export function completeClosingDelimiters(text: string, tokens: string[]) {
+  const closers: string[] = [];
+  for (const token of tokens) {
+    if (token === '{' || token === '[') closers.push(token === '{' ? '}' : ']');
+    if ((token === '}' || token === ']') && token !== closers.pop()) return;
+  }
+  if (closers.length) return unwrap(text) + closers.reverse().join('');
 }

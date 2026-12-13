@@ -26,7 +26,8 @@ const sourceParts = (paragraphs: number) => [
 
 type Finding = { id: string; text: string; time: string };
 type Input = { stage?: string; primary?: { anchor: string; text: string }[]; findings?: Finding[]; guide?: Finding[]; observations?: Finding[];
-  currentAuthor?: string; adaptationCandidate?: unknown; mode?: string; intent?: string };
+  currentAuthor?: string; adaptationCandidate?: unknown; mode?: string; intent?: string; documents?: { source: string; opening: string; passages: number }[];
+  answer?: string };
 type Request = { task: string; input: Input; system: string };
 const observation = (reference: string, later: boolean) => ({ subject: 'Mara and Ivo', kind: 'character', time: later ? 'winter' : 'autumn',
   status: 'observation', text: later ? future : fall, references: [reference] });
@@ -54,7 +55,7 @@ function reply(input: Input) {
 
 const sampleModel = { label: 'Synthetic model', fingerprint: 'synthetic-v1', budget: 24_000 };
 const project = newSource('Synthetic academy', 'project', initialGlobals().settings);
-const settingsFor = (mode: AdaptationMode): AdaptationOptions => ({ ...defaultAdaptation, mode, intent: 'Mara and Ivo in autumn' });
+const settingsFor = (mode: AdaptationMode): AdaptationOptions => ({ ...defaultAdaptation, mode, strategy: 'comprehensive', intent: 'Mara and Ivo in autumn' });
 
 test('comprehensive reading packs every original passage once, Quick reaches the tail, and different intents reuse structured evidence', () => {
   const parts = sourceParts(105);
@@ -93,7 +94,7 @@ test('comprehensive reading packs every original passage once, Quick reaches the
   const direct = { version: 1, manifest: directManifest };
   for (const mode of Object.keys(adaptationModes) as AdaptationMode[]) {
     const plan = planAdaptation(project.id, direct, directParts, project, sampleModel, settingsFor(mode));
-    expect(plan.strategy).toBe('Direct');
+    expect(plan.strategy).toBe('Comprehensive');
     const step = plan.steps[0];
     if (step.kind !== 'read') throw new Error('Expected one direct reading');
     const record = extractionPacket(step, directManifest).decode({ findings: [observation(step.passages[0].anchor, false)] });
@@ -120,11 +121,12 @@ test('large plans stop at finite batches, and a single huge document keeps exact
   expect(plan.expectedCoverage.count).toBeLessThan(plan.expectedCoverage.total);
 });
 
-async function generator(complete: Completion) {
+async function generator(complete: Completion, parallelAnalysis = 1) {
   const local = await LocalDatabase.open(id());
   const repo = await Repository.create(local, 'synthetic corpus test');
   const session = new Session(repo, await repo.globals(), await repo.read<Activity>(activityKey), complete);
-  await session.settings({ ...session.snapshot.globals.settings, keys: { venice: 'synthetic-fixture-key' } });
+  const settings = session.snapshot.globals.settings;
+  await session.settings({ ...settings, keys: { venice: 'synthetic-fixture-key' }, model: { ...settings.model, parallelAnalysis } });
   await session.create('Lantern readings', 'project', source => ({ ...source, opening, background: [newBackgroundPart('Author notes', 'Keep the signal private.', 'paste')] }));
   return { local, repo, session, scope: session.snapshot.source!.id, entry: session.snapshot.globals.entries[0] };
 }
@@ -171,7 +173,10 @@ test('confirmed preparation checkpoints before dispatch, resumes without rereadi
   release();
   await active;
   expect((await repo.sourceCollection(scope))!.manifest).toEqual(checkpoint);
-  expect(session.diagnostics.copy(checkpoint.job!.id, true)).not.toContain(fall);
+  const traces = JSON.parse(session.diagnostics.copy(checkpoint.job!.id, true)) as { request: unknown; response: string }[];
+  expect(JSON.stringify(traces[0].request).includes(fall)).toBe(true);
+  expect(JSON.parse(traces[0].response)).toHaveProperty('findings');
+  expect(session.diagnostics.copy(checkpoint.job!.id, false)).not.toContain(fall);
   const sent = requests.length;
   await session.lock();
   sync.close();
@@ -333,3 +338,81 @@ test('a structural retry stays inside the plan and stale or partial review canno
   expect(await local.get(`source-preparation/${scope}`)).toBeUndefined();
   local.db.close();
 });
+
+test('automatic reading samples every opening, then uses reviewable per-document depths', async () => {
+  const requests: Input[] = [];
+  const { local, session, scope } = await generator(async ({ messages }) => {
+    const input = JSON.parse(messages[1].content) as Input;
+    requests.push(input);
+    return JSON.stringify(input.stage === 'source-survey' ? { recommendations: input.documents!.map(({ source }, index) =>
+      ({ source, through: index === 0 ? 1 : 0, reason: index === 0 ? 'Establishes the setting.' : 'A separate plot.' })) } : reply(input));
+  });
+  const parts = sourceParts(6);
+  await session.saveCollection(scope, 'Two chapters', parts);
+  const options = { ...defaultAdaptation, mode: 'world-new-story' as const };
+  session.setAdaptationDraft(options);
+  const survey = await session.prepareAdaptation(scope, options);
+  expect(survey.strategy).toBe('Opening excerpts');
+  expect(requests).toHaveLength(0);
+  await session.runAdaptation(survey);
+  expect(requests.map(input => input.stage)).toEqual(['source-survey']);
+  expect(requests[0].documents?.map(item => item.source)).toEqual(['Source1', 'Source2']);
+  expect(requests[0].documents?.[0].opening).toContain(fall);
+  expect(JSON.stringify(requests)).not.toContain(tail);
+  expect(corpusCoverage(session.snapshot.sourceCollection!.manifest).count).toBe(0);
+  const suggested = await session.prepareAdaptation(scope, options);
+  expect(suggested.strategy).toBe('Recommended reading');
+  expect(suggested.expectedCoverage.covered).toEqual([{ document: 0, first: 1, last: 1 }]);
+  const approved = { ...options, readingOverrides: { 1: 2 } };
+  session.setAdaptationDraft(approved);
+  const plan = await session.prepareAdaptation(scope, approved);
+  await session.runAdaptation(plan);
+  expect(requests.filter(input => input.stage === 'source-reading').flatMap(item => item.primary!.map(passage => passage.anchor)))
+    .toEqual(['Source1:P1', 'Source2:P1', 'Source2:P2']);
+  expect(session.snapshot.sourceCollection?.manifest.candidate?.coverage.count).toBe(3);
+  expect((await session.prepareAdaptation(scope, { ...options, mode: 'continue' })).steps.every(step => step.kind !== 'survey')).toBe(true);
+  await session.lock();
+  local.db.close();
+});
+
+test('parallel readings serialize reservations and recover both malformed and oversized results', async () => {
+  const started: string[] = [];
+  let releaseFirst!: () => void;
+  const firstCanFinish = new Promise<void>(resolve => { releaseFirst = resolve; });
+  let active = 0, peak = 0;
+  let recovery: Input | undefined;
+  const { local, session, scope } = await generator(async ({ messages }) => {
+    const input = JSON.parse(messages[1].content) as Input;
+    if (input.answer) {
+      recovery = input;
+      const answer = JSON.parse(input.answer);
+      return JSON.stringify({ ...answer, gaps: answer.gaps.slice(0, 8) });
+    }
+    if (input.stage !== 'source-reading') return JSON.stringify(reply(input));
+    active++;
+    peak = Math.max(peak, active);
+    const index = started.push(input.primary![0].anchor);
+    if (index === 2) releaseFirst();
+    if (index === 1) await firstCanFinish;
+    active--;
+    const answer = reply(input);
+    if (index === 1) return JSON.stringify(answer).slice(0, -1);
+    if (index === 2) return JSON.stringify({ ...answer, gaps: Array.from({ length: 9 }, (_, item) => `Gap ${item + 1}`) });
+    return JSON.stringify(answer);
+  }, 2);
+  await session.saveCollection(scope, 'Several readings', sourceParts(35));
+  const options = settingsFor('continue');
+  const plan = await session.prepareAdaptation(scope, options);
+  await session.runAdaptation(plan);
+  const saved = session.snapshot.sourceCollection!.manifest;
+  expect(peak).toBe(2);
+  expect(started).toHaveLength(plan.readings);
+  expect(recovery).toBeDefined();
+  expect(saved.job).toMatchObject({ attempted: plan.steps.length + 1, pending: 0, completed: plan.steps.length, finished: true });
+  expect(saved.candidate?.coverage).toMatchObject({ count: plan.expectedCoverage.total, missing: [] });
+  const trace = session.diagnostics.copy(saved.job!.id, true);
+  expect(trace).toContain('Recovered missing final JSON delimiters locally');
+  expect(trace).toContain('gaps: Missing, invalid or over the allowed size.');
+  await session.lock();
+  local.db.close();
+}, 15_000);

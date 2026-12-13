@@ -388,7 +388,7 @@ function DiagnosticsPanel({ panel, session, close }: Props & { panel: Extract<Pa
       </nav>
       <div className="diagnostic-timeline" aria-label="Action timeline">
         {records.length ? records.map((record, index) => <section key={record.id} className="diagnostic-step">
-          <h3>{record.background?.stage ?? traceNames[record.task]}{record.attempt === 'format repair' ? ' · Format repair' : record.attempt === 'second chance' ? ' · Second chance' :
+          <h3>{record.stage ?? record.background?.stage ?? traceNames[record.task]}{record.attempt === 'format repair' ? ' · Format repair' : record.attempt === 'second chance' ? ' · Second chance' :
             record.task !== 'background-analysis' && records.slice(0, index).some(item => item.task === record.task) ? ' · Retry' : ''}</h3>
           {record.background && <p><strong>Background coverage</strong> · {record.background.supplied}/{record.background.total} passages
             {record.background.estimatedInput !== undefined && ` · ~${record.background.estimatedInput.toLocaleString()} input tokens`}

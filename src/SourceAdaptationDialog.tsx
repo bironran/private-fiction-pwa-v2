@@ -3,8 +3,8 @@ import { estimatedTokens, newBackgroundPart, sourceBytes, sourceTokens, type Bac
 import type { BackgroundImport } from './backgroundImport';
 import { same, type Source } from './domain';
 import type { Session } from './session';
-import { adaptationBasis, adaptationModes, corpusCoverage, defaultAdaptation, earlierDirections, isDistilledBackground, partialCandidate, rangeLabel,
-  sameAdaptationIntent, sourceLocator, type AdaptationCandidate, type AdaptationMode, type AdaptationOptions, type AdaptationPlan,
+import { adaptationBasis, adaptationModes, corpusCoverage, defaultAdaptation, earlierDirections, isDistilledBackground, matchingSurvey, partialCandidate, rangeLabel,
+  sameAdaptationIntent, sourceLocator, usesOpeningSurvey, type AdaptationCandidate, type AdaptationMode, type AdaptationOptions, type AdaptationPlan,
   type CorpusCoverage, type CorpusManifest, type ReadingStrategy } from './sourceAdaptation';
 import { Dialog } from './ui';
 
@@ -12,7 +12,34 @@ const number = (value: number) => value.toLocaleString();
 const documentsLabel = (count: number) => `${number(count)} ${count === 1 ? 'document' : 'documents'}`;
 const localNotice = 'Source files and analysis are encrypted on this device. They are not synced or included in normal exports/backups. Keep your original files. Only the Background you review and accept becomes part of your story.';
 const coverageLabel = (coverage: CorpusCoverage) => `${number(coverage.count)} of ${number(coverage.total)} passages · ${coverage.total ? Math.floor(100 * coverage.count / coverage.total) : 0}%`;
-const titleOf = (part: BackgroundPart) => part.path ?? part.title;
+const titleOf = (part: Pick<BackgroundPart, 'path' | 'title'>) => part.path ?? part.title;
+
+function ReadingRecommendations({ manifest, options, update }: { manifest: CorpusManifest; options: AdaptationOptions;
+  update: (options: Partial<AdaptationOptions>) => void }) {
+  const recommendations = matchingSurvey(manifest, options)?.recommendations;
+  if (!recommendations || Object.keys(recommendations).length < manifest.documents.length) {
+    return <p>Automatic reading starts with opening excerpts from every document. Choose Comprehensive or Quick sampled reading in Advanced options to set the scope yourself.</p>;
+  }
+  return <details className="card background-section" open={manifest.documents.length <= 4 || undefined}>
+    <summary>Recommended reading by document</summary>
+    <p>Choose how many passages to read from the start of each document. Enter zero to skip it.</p>
+    {manifest.documents.map((part, index) => {
+      const recommendation = recommendations[index];
+      return <div key={part.id}>
+        <label>{titleOf(part)} · passages to read
+          <input type="number" min={0} max={part.passages} step={1} placeholder={String(recommendation.through)}
+            value={options.readingOverrides?.[index] ?? ''} onChange={event => {
+              const readingOverrides = { ...options.readingOverrides };
+              if (!event.target.value) delete readingOverrides[index];
+              else readingOverrides[index] = event.target.valueAsNumber;
+              update({ readingOverrides });
+            }} />
+        </label>
+        <small>Recommended {recommendation.through} of {part.passages} passages. {recommendation.reason}</small>
+      </div>;
+    })}
+  </details>;
+}
 
 export function SourcePreparationCard({ session, open }: { session: Session; open: () => void }) {
   const { sourceCollection, adaptationRun, sourceCollectionIssue } = session.snapshot;
@@ -28,7 +55,7 @@ export function SourcePreparationCard({ session, open }: { session: Session; ope
     {sourceCollectionIssue && <p className="warning">{sourceCollectionIssue}</p>}
     <div className="actions"><button type="button" className="outline" onClick={open}>
       {adaptationRun ? 'Show source progress' : manifest?.candidate ? 'Review distilled background' :
-        manifest?.job && !manifest.job.finished ? 'Resume source preparation…' : 'Adapt source material…'}
+        manifest?.job && !manifest.job.finished ? 'Resume source preparation…' : manifest?.survey && !manifest.evidence ? 'Review recommended reading…' : 'Adapt source material…'}
     </button></div>
   </section>;
 }
@@ -47,7 +74,8 @@ export function sourcePreparationStatus(session: Session) {
   const analysis = adaptationRun ? 'Source analysis in progress' : sourceCollectionIssue ? 'Source preparation needs attention' :
     candidate ? current ? 'Distilled background awaiting review' : 'Earlier distilled candidate' :
       manifest?.job && !manifest.job.finished ? 'Source analysis paused or ready to resume' :
-        manifest?.evidence ? 'Saved source analysis' : manifest ? 'Source saved · analysis not started' : 'No source saved on this device';
+        manifest?.evidence ? 'Saved source analysis' : manifest?.survey ? 'Recommended reading ready to review' :
+          manifest ? 'Source saved · analysis not started' : 'No source saved on this device';
   return [manifest || adaptationDraft ? `Selected mode · ${mode}` : '', analysis,
     manifest?.evidence ? coverageLabel(corpusCoverage(manifest)) : '',
     reviewed.length ? `Reviewed direction · ${[...new Set(reviewed)].join(', ')}` : distilled ? 'Reviewed distilled background' : ''].filter(Boolean).join(' · ');
@@ -322,7 +350,7 @@ export function SourceAdaptationDialog({ session, source, seed, seedLabel, close
         <button type="button" className="outline" disabled={waiting} onClick={() => { setInitialSeed(undefined); setView('import'); }}>
           {session.sourcePreparationIssue ? 'Review saved collection…' : 'Edit or replace collection…'}
         </button>
-        <button type="button" disabled={waiting || !!session.sourcePreparationIssue || !manifest.evidence} onClick={() => {
+        <button type="button" disabled={waiting || !!session.sourcePreparationIssue || !(manifest.evidence || manifest.survey)} onClick={() => {
           if (confirm !== 'discard') { setConfirm('discard'); return; }
           void work(async () => { await session.removeCollection(source.id, manifest.revision, true); setConfirm(undefined); setView('setup'); });
         }}>{confirm === 'discard' ? 'Discard saved analysis' : 'Discard analysis…'}</button>
@@ -347,23 +375,26 @@ export function SourceAdaptationDialog({ session, source, seed, seedLabel, close
       </div>
     </> : plan && manifest ? <>
       <p><strong>Model</strong> {plan.model.label}</p>
-      <p><strong>Strategy</strong> {plan.strategy} · {documentsLabel(plan.options.documents?.length ?? manifest.documents.length)}{plan.options.documents && ' selected'}</p>
+      <p><strong>Strategy</strong> {plan.strategy} · {documentsLabel(plan.strategy === 'Opening excerpts' ? manifest.documents.length :
+        new Set(plan.expectedCoverage.covered.map(range => range.document)).size)}</p>
       <p><strong>Estimated source size</strong> ~{number(Math.ceil(manifest.bytes / 4))} tokens</p>
-      <p><strong>This batch</strong> {plan.readings} readings · {plan.reductions} consolidations · {plan.steps.some(step => step.kind === 'adapt') ? 1 : 0} adaptations</p>
+      {plan.strategy === 'Opening excerpts' ? <p>Coauthor samples the beginning of each document and recommends which passages to study. You can adjust the recommendations before approving the deeper reading.</p> :
+        <p><strong>This batch</strong> {plan.readings} readings · {plan.reductions} consolidations · {plan.steps.some(step => step.kind === 'adapt') ? 1 : 0} adaptations</p>}
       <p><strong>Calls</strong> {plan.steps.length} expected · {plan.maxCalls} maximum including structural retries</p>
       <p><strong>Reserved tokens</strong> up to ~{number(plan.input)} input · {number(plan.output)} output</p>
       {!!plan.remaining && <p>More work remains after this batch. Review another plan to continue.</p>}
       {plan.priorModel && <p>Saved readings came from {plan.priorModel}.</p>}
       {!!previousJob?.pending && <p className="warning">{previousJob.pending} {previousJob.pending === 1 ? 'request may' : 'requests may'} already have been charged. The result of the unfinished step was not saved.</p>}
-      <CoverageDetails coverage={plan.expectedCoverage} manifest={manifest} planned />
-      <p>{plan.readings ? 'Source text in the planned ranges will be sent to the selected provider.' : 'This plan sends saved findings and author guidance to the selected provider.'} Charges depend on your provider and model. Actual token counts can differ.</p>
+      {plan.strategy !== 'Opening excerpts' && <CoverageDetails coverage={plan.expectedCoverage} manifest={manifest} planned />}
+      <p>{plan.strategy === 'Opening excerpts' ? 'Opening excerpts will be sent to the selected provider.' : plan.readings
+        ? 'Source text in the planned ranges will be sent to the selected provider.' : 'This plan sends saved findings and author guidance to the selected provider.'} Charges depend on your provider and model. Actual token counts can differ.</p>
       <div className="actions background-dialog-actions">
         <button type="button" onClick={() => { session.discardAdaptationPlan(); setPlan(undefined); }}>Back</button>
         <button type="button" className="primary" disabled={!!issue || waiting} onClick={() => {
           const confirmed = plan;
           setPlan(undefined); setView('run');
           void work(() => session.runAdaptation(confirmed));
-        }}>{plan.readings ? 'Start analysis' : 'Start adaptation'}</button>
+        }}>{plan.strategy === 'Opening excerpts' ? 'Review document openings' : plan.readings ? 'Start analysis' : 'Start adaptation'}</button>
       </div>
     </> : manifest ? <>
       <p><strong>{manifest.label}</strong> · {documentsLabel(manifest.documents.length)} · ~{number(Math.ceil(manifest.bytes / 4))} tokens · saved on this device</p>
@@ -373,12 +404,13 @@ export function SourceAdaptationDialog({ session, source, seed, seedLabel, close
         <button type="button" className="outline" onClick={() => { setConfirm(undefined); setView('manage'); }}>Manage source…</button>
         {candidate && <button type="button" className="outline" onClick={() => setView('review')}>Review candidate</button>}
       </div>
-      <label>How do you want to use the source?<select value={options.mode} onChange={event => update({ mode: event.target.value as AdaptationMode })}>
+      <label>How do you want to use the source?<select value={options.mode} onChange={event => update({ mode: event.target.value as AdaptationMode, readingOverrides: undefined })}>
         {Object.entries(adaptationModes).map(([key, mode]) => <option value={key} key={key}>{mode.label}</option>)}
       </select></label>
       <p>{adaptationModes[options.mode].description}</p>
       <label>Your intended story (optional)<textarea value={options.intent} maxLength={4000} placeholder="Starting point, player, cast or what you’d like to change"
-        onChange={event => update({ intent: event.target.value })} /></label>
+        onChange={event => update({ intent: event.target.value, readingOverrides: undefined })} /></label>
+      {usesOpeningSurvey(options) && <ReadingRecommendations manifest={manifest} options={options} update={update} />}
       <details className="card background-section"><summary>Advanced options</summary>
         <label>Reading strategy<select value={options.strategy} onChange={event => update({ strategy: event.target.value as ReadingStrategy })}>
           <option value="automatic">Automatic (recommended)</option><option value="comprehensive">Comprehensive</option><option value="quick">Quick sampled reading</option>

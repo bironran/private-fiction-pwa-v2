@@ -2,7 +2,7 @@ import { backgroundBasis, backgroundPassages, backgroundProposalCurrent, newBack
   reviseCorrections, type BackgroundPart, type BackgroundProposal, type BriefBasis,
   type BriefCandidate, type BriefSection } from './background';
 import { applyCharacterImport, characterImportParts, characterImportStale, importPlanProblem, type CharacterImportPlan } from './characterCardPlan';
-import { studyBackground, type BackgroundPacket } from './backgroundPrompts';
+import { analysisBatch, studyBackground, type BackgroundPacket } from './backgroundPrompts';
 import { DriveFiles } from './driveFiles';
 import { authorizeDrive, driveAccessToken, driveClientId, driveConfigured, driveOAuthReady, DrivePopupError, loadDriveOAuth, type DrivePrompt } from './driveOAuth';
 import type { DriveSync, DriveConflict, Refresh } from './driveSync';
@@ -16,10 +16,10 @@ import { Diagnostics, type ObservationStatus, type Trace } from './diagnostics';
 import { classifyIdea, postGate, routeReply, type PostGate } from './participation';
 import { backgroundInputBudget, createCompletion, customAuthorizationRequired, IncompleteStructuredResponse, MissingAIConnection,
   resolveModel, testAIConnection, wire, type Completion, type CustomDispatch } from './provider';
-import { customAddress, customAuthorizationStorageKey, mergeAISelection, providerIds, providerKey, providers,
+import { customAddress, customAuthorizationStorageKey, mergeAISelection, parallelAnalysisLimit, providerIds, providerKey, providers,
   providerSecrets, validApiKey, validBinding, validatedModel } from './providerConfig';
 import { CustomAuthorization } from './customAuthorization';
-import { decodeObject, formattingRepairSystem, formattingTokens, preservesFormatting, ResponseValidationError, type ValidationIssue } from './responseJson';
+import { completeClosingDelimiters, decodeObject, formattingRepairSystem, formattingTokens, preservesFormatting, ResponseValidationError, type ValidationIssue } from './responseJson';
 import { packet, projectSuggestionRequest, type EditorialRequest, type Prompt } from './prompts';
 import { activityKey, activityRebuildLimit, derivedKey, draftKey, globalsKey, sourceKey, type Mutation, Repository } from './repository';
 import { SaveQueue } from './saveQueue';
@@ -27,7 +27,7 @@ import { sameReviewedGeneratorMaterial, type StoryCopySelection } from './prepar
 import type { PortableStory } from './transfer';
 import { preserveTurnDiscussion, previewRemoval, removeLatest, restoreLatest, sameRemoval, turnDiscussion } from './turnRevision';
 import { adaptationBasis, analysisKey, candidatePacket, corpusAnchorPosition, corpusDocumentKeys, corpusRecordKeys, corpusRecipe,
-  evidenceRecordKeys, extractionPacket, planAdaptation, prepareCollection, rangeLabel, reductionPacket, reviewAdaptation, sameAdaptationIntent, stageInputLimit,
+  evidenceRecordKeys, extractionPacket, matchingSurvey, planAdaptation, prepareCollection, rangeLabel, reductionPacket, reviewAdaptation, sameAdaptationIntent, stageInputLimit, surveyPacket,
   type AdaptationOptions, type AdaptationPacket, type AdaptationPlan, type AdaptationReview, type AdaptationStep, type CorpusManifest,
   type CorpusRecord, type CorpusSnapshot, type EvidenceRecord } from './sourceAdaptation';
 
@@ -35,7 +35,7 @@ type Retry = NonNullable<Drafts['retry']>;
 type MaterialField = 'foundation' | 'opening';
 type CapturedConnection = { model: Model; key: string; custom?: CustomDispatch };
 type AdaptationDiscussion = { coverage: string; sections: { title: string; text: string }[] };
-type PreparationDispatch = { stage: string; reserve: (messages: Prompt) => Promise<void> };
+type PreparationDispatch = { stage: string; kind: AdaptationStep['kind']; fits: (messages: Prompt) => boolean; reserve: (messages: Prompt) => Promise<void> };
 type Call = { custom?: boolean; controller: AbortController; scope: string; name: Task; valid: () => boolean; anchor?: string; adaptationDiscussion?: AdaptationDiscussion };
 type State = {
   globals: Globals; activity: Activity; source?: Source; derived: Derived; drafts: Drafts;
@@ -1451,7 +1451,7 @@ export class Session {
         this.discardAdaptationPlan();
         const draft = this.state.adaptationDraft;
         this.emit({ sourceCollection: next, sourceCollectionIssue: undefined,
-          ...(draft && saved?.manifest.revision !== next?.manifest.revision && { adaptationDraft: { ...draft, documents: undefined, useSaved: false } }) });
+          ...(draft && saved?.manifest.revision !== next?.manifest.revision && { adaptationDraft: { ...draft, documents: undefined, readingOverrides: undefined, useSaved: false } }) });
       }
     } finally { this.changingCollection = false; }
   }
@@ -1467,7 +1467,7 @@ export class Session {
   async removeCollection(scope: string, expected: string, analysisOnly = false) {
     await this.changeCollection(scope, saved => {
       if (!saved || saved.manifest.revision !== expected) throw new Error('The local collection changed. Reopen it before making changes.');
-      return analysisOnly ? { manifest: { ...saved.manifest, candidate: undefined, evidence: undefined, job: undefined }, removed: evidenceRecordKeys(saved.manifest) } :
+      return analysisOnly ? { manifest: { ...saved.manifest, candidate: undefined, evidence: undefined, survey: undefined, job: undefined }, removed: evidenceRecordKeys(saved.manifest) } :
         { removed: corpusRecordKeys(saved.manifest) };
     });
   }
@@ -1587,24 +1587,45 @@ export class Session {
       };
       const saved = snapshot.manifest.evidence ?? { recipe: corpusRecipe, model, readings: {} };
       const synthesis = saved.synthesis?.basis === plan.tree ? saved.synthesis : { basis: plan.tree, done: [] };
-      const outdated = saved.synthesis?.basis === plan.tree ? [] : saved.synthesis?.done ?? [];
-      await persist({ ...snapshot.manifest, candidate: undefined, evidence: { ...saved, synthesis },
+      const surveying = plan.strategy === 'Opening excerpts';
+      const outdated = surveying || saved.synthesis?.basis === plan.tree ? [] : saved.synthesis?.done ?? [];
+      const survey = matchingSurvey(snapshot.manifest, plan.options, model) ?? { mode: plan.options.mode, intent: plan.options.intent,
+        model: model.fingerprint, recommendations: {} };
+      await persist({ ...snapshot.manifest, candidate: undefined,
+        ...(surveying ? { survey } : { evidence: { ...saved, synthesis } }),
         job: { id: chain, options: plan.options, attempted: 0, input: 0, output: 0, pending: 0, completed: 0,
           planned: plan.steps.length, analysisModel: model.label } }, [], outdated.map(step => analysisKey(plan.collection, step)));
 
+      // Each reservation and result is a transaction against the latest checkpoint version.
+      let updates = Promise.resolve();
+      const updateCheckpoint = (update: (manifest: CorpusManifest) => CorpusManifest, added?: CorpusRecord[]) => {
+        const next = updates.then(() => persist(update(snapshot!.manifest), added));
+        updates = next.catch(() => {});
+        return next;
+      };
       const study = async <T,>(packet: AdaptationPacket<T>, step: AdaptationStep, stage: string) => {
+        let reserved = 0;
+        const inputSize = (messages: Prompt) => requestTokens(JSON.stringify(wire(captured.model, 'background-analysis', messages))) + 256;
         const { value, trace } = await this.invokeStructured(running, chain, original, packet.decode, undefined, undefined, undefined,
-          { messages: packet.messages, omitted: [] }, captured, { stage, reserve: async messages => {
-            const input = requestTokens(JSON.stringify(wire(captured.model, 'background-analysis', messages))) + 256;
-            const manifest = snapshot!.manifest;
-            const job = manifest.job!;
-            if (input > stageInputLimit(step, model) || job.attempted >= plan.maxCalls || job.input + input > plan.input || job.output + 8192 > plan.output) {
-              throw new Error('The next request exceeds this confirmed analysis plan. Completed readings are saved.');
-            }
-            await persist({ ...manifest, job: { ...job, attempted: job.attempted + 1, input: job.input + input,
-              output: job.output + 8192, pending: job.pending + 1 } });
-          } });
-        return { value, trace };
+          { messages: packet.messages, omitted: [] }, captured, { stage, kind: step.kind, fits: messages => inputSize(messages) <= stageInputLimit(step, model),
+            reserve: messages => updateCheckpoint(manifest => {
+              const input = inputSize(messages);
+              const job = manifest.job!;
+              if (input > stageInputLimit(step, model) || job.attempted >= plan.maxCalls || job.input + input > plan.input || job.output + 8192 > plan.output) {
+                throw new Error('The next request exceeds this confirmed analysis plan. Completed readings are saved.');
+              }
+              reserved++;
+              return { ...manifest, job: { ...job, attempted: job.attempted + 1, input: job.input + input,
+                output: job.output + 8192, pending: job.pending + 1 } };
+            }) });
+        const checkpoint = (update: (manifest: CorpusManifest) => CorpusManifest, added?: CorpusRecord[]) => updateCheckpoint(manifest => {
+          const next = update(manifest);
+          const job = next.job!;
+          const completed = job.completed + 1;
+          return { ...next, job: { ...job, completed, pending: job.pending - reserved,
+            finished: step.kind === 'adapt' || surveying && completed === job.planned } };
+        }, added);
+        return { value, trace, checkpoint };
       };
       const load = async (steps: string[]) => {
         const records: EvidenceRecord[] = [];
@@ -1615,33 +1636,54 @@ export class Session {
         }
         return records;
       };
-      for (const step of plan.steps) {
+      const execute = async (step: AdaptationStep) => {
         if (!running.valid()) return;
-        const manifest = snapshot.manifest;
-        const stage = step.kind === 'read' ? 'Reading source passages' : step.kind === 'merge' ? 'Consolidating findings' : 'Adapting to your intended story';
-        this.emit({ adaptationRun: { chain, stage: step.kind === 'read' ? `Reading ${rangeLabel(manifest, step.ranges[0])}` : stage } });
-        if (step.kind === 'adapt') {
+        const manifest = snapshot!.manifest;
+        if (step.kind === 'survey') {
+          const stage = 'Reviewing document openings';
+          this.emit({ adaptationRun: { chain, stage } });
+          const { value, trace, checkpoint } = await study(surveyPacket(step, manifest, plan.options), step, stage);
+          await checkpoint(current => ({ ...current, survey: { ...current.survey!, recommendations: { ...current.survey!.recommendations, ...value } } }));
+          trace.outcome = 'saved locally';
+          trace.after = 'Recommended reading scope';
+        } else if (step.kind === 'adapt') {
+          const stage = 'Adapting to your intended story';
+          this.emit({ adaptationRun: { chain, stage } });
           const [root, originalEvidence] = await Promise.all([load(step.children), load(step.readings)]);
           if (!root.some(record => record.findings.length) && !originalEvidence.some(record => record.findings.length)) {
             throw new Error('The saved reading has no supported findings. Study additional passages or discard the analysis and start again.');
           }
-          const { value, trace } = await study(candidatePacket(plan, manifest, original, root, originalEvidence), step, stage);
-          const current = snapshot.manifest;
-          await persist({ ...current, candidate: value, job: { ...current.job!, pending: 0, completed: current.job!.completed + 1, finished: true } });
+          const { value, trace, checkpoint } = await study(candidatePacket(plan, manifest, original, root, originalEvidence), step, stage);
+          await checkpoint(current => ({ ...current, candidate: value }));
           trace.outcome = 'saved locally';
           trace.after = 'Unaccepted adaptation candidate';
         } else {
+          const stage = step.kind === 'read' ? 'Reading source passages' : 'Consolidating findings';
+          this.emit({ adaptationRun: { chain, stage: step.kind === 'read' ? `Reading ${rangeLabel(manifest, step.ranges[0])}` : stage } });
           const prepared = step.kind === 'read' ? extractionPacket(step, manifest) : reductionPacket(step, await load(step.children));
-          const { value, trace } = await study(prepared, step, stage);
-          const current = snapshot.manifest;
-          const evidence = current.evidence!;
-          const next = step.kind === 'read' ? { ...evidence, readings: { ...evidence.readings, [step.id]: step.ranges } } :
-            { ...evidence, synthesis: { ...evidence.synthesis!, done: [...evidence.synthesis!.done, step.id] } };
-          await persist({ ...current, evidence: next, job: { ...current.job!, pending: 0, completed: current.job!.completed + 1 } },
-            [[analysisKey(plan.collection, step.id), value]]);
+          const { value, trace, checkpoint } = await study(prepared, step, stage);
+          await checkpoint(current => {
+            const evidence = current.evidence!;
+            const next = step.kind === 'read' ? { ...evidence, readings: { ...evidence.readings, [step.id]: step.ranges } } :
+              { ...evidence, synthesis: { ...evidence.synthesis!, done: [...evidence.synthesis!.done, step.id] } };
+            return { ...current, evidence: next };
+          }, [[analysisKey(plan.collection, step.id), value]]);
           trace.outcome = 'saved locally';
           trace.after = 'Encrypted source evidence';
         }
+      };
+      const limit = parallelAnalysisLimit(captured.model);
+      for (let index = 0; index < plan.steps.length && running.valid();) {
+        const batch: AdaptationStep[] = [];
+        const scheduled = new Set<string>();
+        while (index < plan.steps.length && batch.length < limit) {
+          const step = plan.steps[index];
+          if (batch.length && (step.kind === 'adapt' || step.kind === 'merge' && step.children.some(child => scheduled.has(child)))) break;
+          scheduled.add(step.id);
+          batch.push(step);
+          index++;
+        }
+        await analysisBatch(batch, execute);
       }
     } catch (error) {
       if (!controller.signal.aborted && (!call || call.valid())) {
@@ -1741,7 +1783,7 @@ export class Session {
         trace.outcome = 'admitted';
         trace.after = 'temporary analysis result';
         return value;
-      });
+      }, parallelAnalysisLimit(captured.model));
       if (running.valid()) this.emit({ backgroundCandidate: candidate });
     } catch (error) {
       if (!this.closing && this.state.source?.id === scope && this.backgroundIntent === intent && (!call || call.valid())) {
@@ -1987,7 +2029,7 @@ export class Session {
       }
       const trace: Trace = { id: id(), chain, task, attempt, model: { provider: model.provider, id: this.diagnostics.clean(model.id, keys) },
         started: performance.now(), outcome: 'requested', writingAnchor: task === 'post' ? latest(source.writing)?.id : undefined, omitted: attempt === 'format repair' ? [] : prepared.omitted,
-        before, request: preparation ? { stage: preparation.stage, inputEstimate: requestTokens(JSON.stringify(messages)) } : wire(model, task, messages),
+        before, request: wire(model, task, messages), stage: preparation?.stage,
         response: '', background: attempt === 'format repair' ? undefined : prepared.background,
 
         post: participation?.post && { gate: participation.post, exchanges: attempt === 'format repair' || !('postContext' in prepared) ? undefined : prepared.postContext } };
@@ -1996,7 +2038,6 @@ export class Session {
         this.emit({ backgroundNotice: { chain, missing: prepared.background.total - prepared.background.supplied,
           briefSections: prepared.background.omittedBriefSections ?? 0 } });
       }
-      let visiblePartial = '';
       try {
         const complete = () => {
           custom?.check(custom.endpoint, key);
@@ -2007,8 +2048,7 @@ export class Session {
               if (!call.valid()) return;
               if (text && trace.first === undefined) trace.first = Math.round(performance.now() - trace.started);
               const visible = redact(text);
-              if (preparation) visiblePartial = visible.slice(0, 65_536);
-              else trace.response = visible.slice(0, 65_536);
+              trace.response = visible.slice(0, 65_536);
               onText?.(visible);
             },
           });
@@ -2021,7 +2061,7 @@ export class Session {
         }) : await complete();
         if (!call.valid()) throw new Error('Operation superseded');
         const visible = redact(response);
-        if (!preparation) trace.response = visible.slice(0, 65_536);
+        trace.response = visible.slice(0, 65_536);
         trace.outcome = 'received';
         return { response: visible, trace, incomplete: false };
       } catch (error) {
@@ -2029,7 +2069,7 @@ export class Session {
         const incomplete = valid && error instanceof IncompleteStructuredResponse;
         trace.outcome = !valid ? 'cancelled or superseded' : incomplete ? 'reply rejected' : 'transport failure';
         if (valid && error instanceof Error) trace.detail = this.diagnostics.clean(error.message, [...this.providerSecrets, key]);
-        if (incomplete) return { response: preparation ? visiblePartial : trace.response, trace, incomplete: true };
+        if (incomplete) return { response: trace.response, trace, incomplete: true };
         throw error;
       } finally {
         trace.ms = Math.round(performance.now() - trace.started);
@@ -2064,24 +2104,59 @@ export class Session {
     catch (error) {
       if (!(error instanceof ResponseValidationError) || !call.valid()) throw error;
       let errors = error.issues;
+      let malformed = error.malformed;
+      let answer = original.response;
       // Only malformed syntax with recognizable fields qualifies for format repair.
-      const tokens = error.malformed ? formattingTokens(original.response) : undefined;
-      if (call.name !== 'background-analysis' && tokens && /["'](?:reply|text|ideas|changes|notes|sceneStarts|characters)["']\s*:/u.test(original.response)) {
-        const secrets = this.providerSecrets;
-        const repair = await dispatch('format repair', [
-          { role: 'system', content: formattingRepairSystem },
-          { role: 'user', content: JSON.stringify({ malformed: this.diagnostics.clean(original.response, secrets) }) },
-        ]);
-        try { return validate(repair, response => Boolean(preservesFormatting(tokens, response))); }
-        catch (failure) {
-          if (!(failure instanceof ResponseValidationError) || !call.valid() || call.name === 'memory' || call.name === 'foundation') throw failure;
-          const freshIssues = failure.issues.filter(issue => !error.issues.some(original =>
-            original.field === issue.field && original.problem === issue.problem && original.expected === issue.expected));
-          errors = [
-            ...error.issues.map(issue => ({ ...issue, phase: 'initial response' })),
-            ...freshIssues.map(issue => ({ ...issue, phase: 'format repair' })),
-          ];
+      const analysis = call.name === 'background-analysis';
+      const formattingLimit = analysis ? 65_536 : undefined;
+      const tokens = error.malformed ? formattingTokens(original.response, formattingLimit) : undefined;
+      if (analysis && tokens) {
+        const closed = completeClosingDelimiters(original.response, tokens);
+        if (closed) {
+          try {
+            const value = decode(decodeObject(closed), original.trace.id, messages);
+            original.trace.detail = 'Recovered missing final JSON delimiters locally. The response passed validation.';
+            return { value, trace: original.trace };
+          } catch (failure) {
+            if (!(failure instanceof ResponseValidationError)) throw failure;
+            if (!failure.malformed) {
+              errors = failure.issues;
+              malformed = false;
+              answer = closed;
+            }
+          }
         }
+      }
+      if (malformed && tokens && (analysis ? tokens.some(token => ['"findings"', '"sections"', '"observations"', '"focus"', '"recommendations"'].includes(token))
+        : /["'](?:reply|text|ideas|changes|notes|sceneStarts|characters)["']\s*:/u.test(original.response))) {
+        const repairPrompt: Prompt = [
+          { role: 'system', content: formattingRepairSystem },
+          { role: 'user', content: JSON.stringify({ malformed: original.response }) },
+        ];
+        if (preparation?.fits(repairPrompt) ?? true) {
+          const repair = await dispatch('format repair', repairPrompt);
+          try { return validate(repair, response => Boolean(preservesFormatting(tokens, response, formattingLimit))); }
+          catch (failure) {
+            if (!(failure instanceof ResponseValidationError) || !call.valid() || preparation || call.name === 'memory' || call.name === 'foundation') throw failure;
+            const freshIssues = failure.issues.filter(issue => !error.issues.some(original =>
+              original.field === issue.field && original.problem === issue.problem && original.expected === issue.expected));
+            errors = [
+              ...error.issues.map(issue => ({ ...issue, phase: 'initial response' })),
+              ...freshIssues.map(issue => ({ ...issue, phase: 'format repair' })),
+            ];
+          }
+        }
+      }
+      // Revise a completed oversized answer in place to avoid another reading of the source.
+      if (preparation && !original.incomplete && !malformed && errors.every(issue =>
+        ['findings', 'gaps', 'direction.conflicts', 'sections', 'furtherReading'].includes(issue.field) && issue.problem === 'Missing, invalid or over the allowed size.')) {
+        const length = preparation.kind === 'adapt'
+          ? 'Keep the complete sections and direction that meet the stated limits.' : 'Aim for about 1,500 tokens for the whole JSON.';
+        const condense: Prompt = [
+          { role: 'system', content: `Revise the supplied source analysis to meet the listed application limits. Keep the same JSON schema and supported consequential distinctions. Cite only source anchors or finding IDs already present in the answer. Combine redundant entries and keep up to eight short gaps. ${length} Return one JSON object.` },
+          { role: 'user', content: JSON.stringify({ answer, validationFeedback: errors }) },
+        ];
+        if (preparation.fits(condense)) return validate(await dispatch('second chance', condense));
       }
       const [system, user] = messages;
       return validate(await dispatch('second chance', [

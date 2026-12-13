@@ -2,7 +2,7 @@ import { expect, test, vi } from 'vitest';
 import { Diagnostics } from '../src/diagnostics';
 import { createCompletion, MissingAIConnection, resolveModel, testAIConnection, wire } from '../src/provider';
 import { initialGlobals, type Model } from '../src/domain';
-import { normalizeCustomUrl, parseParameters, providerIds, providers } from '../src/providerConfig';
+import { normalizeCustomUrl, parallelAnalysisLimit, parseParameters, providerIds, providers } from '../src/providerConfig';
 
 test.each([
   ['venice', 'https://api.venice.ai/api/v1/chat/completions'],
@@ -38,6 +38,15 @@ test('model resolver takes internal identity, diagnostic export omits content an
   expect(chain.copy('a', true)).not.toContain('test-key');
   chain.clear();
   expect(chain.copy('a', true)).toBe('[]');
+});
+
+test('the parallel analysis limit survives settings resolution and stays out of the provider body', () => {
+  const settings = initialGlobals().settings;
+  const messages = [{ role: 'user' as const, content: 'Synthetic prompt' }];
+  const configured = resolveModel({ ...settings, model: { ...settings.model, parallelAnalysis: 2 } }, 'background-analysis');
+  expect(parallelAnalysisLimit(configured)).toBe(2);
+  expect(parallelAnalysisLimit(settings.model)).toBe(4);
+  expect(wire(configured, 'background-analysis', messages)).toEqual(wire(settings.model, 'background-analysis', messages));
 });
 
 const testEnvelope = (content: unknown, finish_reason = 'stop') => ({

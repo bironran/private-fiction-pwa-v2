@@ -1,7 +1,7 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { Dialog, download } from './ui';
 import { copyDestinationIdentity, copyVault } from './betaCopy';
-import { LocalDatabase, Repository } from './repository';
+import type { LocalDatabase } from './repository';
 
 const labels = { 'to-beta': 'Copy main vault to beta', 'to-main': 'Copy beta vault to main', clear: 'Clear local beta vault' };
 type Action = keyof typeof labels;
@@ -27,7 +27,7 @@ export default function BetaVault({ local, vault, changed }: {
     setBusy(true);
     setError('');
     try {
-      setDestination(next === 'clear' ? undefined : await copyDestinationIdentity(next));
+      setDestination(next === 'clear' ? vault ?? undefined : await copyDestinationIdentity(next));
       setAction(next);
     } catch (failure) { setError((failure as Error).message); }
     finally { setBusy(false); }
@@ -50,10 +50,8 @@ export default function BetaVault({ local, vault, changed }: {
         await navigator.locks.request(local.db.name + '/writer', { ifAvailable: true }, async lock => {
           if (!lock) throw new Error('Lock or close the beta vault in the other tab and try again.');
           const header = await local.header();
-          if (!header || header.vault !== vault) throw new Error('The beta vault changed. Reopen the dialog.');
-          const repo = await Repository.fromHeader(local, sourcePassword, header);
-          repo.clear();
-          if (!await local.deleteVault(vault)) throw new Error('The beta vault changed.');
+          if (!destination || header?.vault !== destination) throw new Error('The beta vault changed. Reopen the dialog.');
+          if (!await local.deleteVault(destination)) throw new Error('The beta vault changed.');
         });
         changed();
       } else {
@@ -90,6 +88,8 @@ export default function BetaVault({ local, vault, changed }: {
       {preview ? <>
         <p>Copy {preview.sourceCount} saved stories and generators. Replace {preview.destinationCount} in {to}.</p>
         <p>The copy includes accepted distilled Background. Generator source collections, analysis and candidates stay in the originating vault.{destination && ' Replacing the destination vault clears any local source preparation saved there.'}</p>
+        <p>{action === 'to-beta' ? 'Saved main API keys are included in the encrypted beta vault. Custom endpoints require approval in beta.'
+          : destination ? 'The main vault keeps its current settings and API keys.' : 'The new main vault starts with default settings and no API keys.'}</p>
         {preview.backup && <>
           <p>The recovery backup contains saved writing and compatible Memory. It uses the destination passphrase and excludes AI keys and sync history.</p>
           <button type="button" onClick={() => {
@@ -105,10 +105,10 @@ export default function BetaVault({ local, vault, changed }: {
           </button>
         </div>
       </> : <form onSubmit={submit}>
-        <label>{action === 'clear' ? 'Beta' : from === 'main' ? 'Main' : 'Beta'} vault passphrase
-          <input name="source" type="password" autoComplete="current-password" required disabled={busy} />
-        </label>
         {action !== 'clear' && <>
+          <label>{from === 'main' ? 'Main' : 'Beta'} vault passphrase
+            <input name="source" type="password" autoComplete="current-password" required disabled={busy} />
+          </label>
           <label>{destination ? 'Destination passphrase' : 'New destination passphrase'}
             <input name="target" type="password" autoComplete={destination ? 'current-password' : 'new-password'} required disabled={busy} />
           </label>

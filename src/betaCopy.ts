@@ -1,9 +1,19 @@
 import { environment, stableDatabase, storageContract } from './environment';
-import { id, initialGlobals, type Globals } from './domain';
+import { id, initialGlobals, type Globals, type Settings } from './domain';
+import { customAddress } from './providerConfig';
 import { derivedKey, LocalDatabase, Repository, sourceKey } from './repository';
 import { copyPortableStory, encodeBackup, type PortableStory } from './transfer';
 
 export type CopyDirection = 'to-beta' | 'to-main';
+// The earlier reader supports the same library records. Only the settings contract changed.
+const stableLibraryContracts = new Set([storageContract, 'v2-idb2-portable2-r01']);
+
+function betaSettings(main: Settings, beta?: Settings): Settings {
+  const custom = main.custom?.key ? main.custom : beta?.custom ?? main.custom;
+  const changedEndpoint = beta?.model.provider === 'custom' && customAddress(beta.custom)?.endpoint !== customAddress(custom)?.endpoint;
+  const model = changedEndpoint ? main.model : beta?.model ?? main.model;
+  return { ...main, model, keys: { ...beta?.keys, ...main.keys }, custom };
+}
 
 async function withCopyLocks<T>(run: () => Promise<T>) {
   if (!navigator.locks) throw new Error('Direct copy requires browser writer locks. Use encrypted export and import.');
@@ -24,10 +34,10 @@ async function stableProfile() {
   };
   try {
     const [info, stable] = await Promise.all([read(environment.base + 'release-info.json'), read('/build-identity.json')]);
-    if (info.storageContract === storageContract && (stable.storageContract ?? storageContract) === storageContract && stable.dirty === false &&
+    if (stableLibraryContracts.has(info.storageContract) && (stable.storageContract ?? info.storageContract) === info.storageContract && stable.dirty === false &&
         /^[a-f0-9]{40}$/.test(stable.revision) && info.revision === stable.revision &&
         typeof stable.builtAt === 'string' && info.builtAt === stable.builtAt) {
-      return JSON.stringify([stable.revision, stable.builtAt]);
+      return JSON.stringify([stable.revision, stable.builtAt, info.storageContract]);
     }
   } catch { /* A fresh, matching release identity is required. */ }
   throw new Error('The main storage contract could not be verified. Use a compatible export and import.');
@@ -85,15 +95,8 @@ export async function copyVault(direction: CopyDirection, sourcePassword: string
         const { derived, ...transfer } = copyPortableStory(story);
         return { source: { ...transfer, id: id() }, derived };
       });
-      const { keys: _sourceKeys, custom: _sourceCustom, model, theme, idleMinutes, personality, participation,
-        newStorySetupDismissedRevision, ...unknown } = sourceGlobals.settings;
-      if (Object.keys(unknown).length) {
-        throw new Error('Saved preferences contain fields outside the portable contract.');
-      }
       const globals: Globals = {
-        settings: { theme, idleMinutes, personality, participation, newStorySetupDismissedRevision,
-          model: original?.settings.model ?? (model.provider === 'custom' ? initialGlobals().settings.model : model),
-          keys: original?.settings.keys ?? {}, custom: original?.settings.custom },
+        settings: toBeta ? betaSettings(sourceGlobals.settings, original?.settings) : original?.settings ?? initialGlobals().settings,
         entries: stories.map(({ source }, index) => ({ id: source.id, title: source.title, kind: source.kind,
           updated: entries[index].updated })),
       };
