@@ -760,7 +760,6 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
 }
 
 /* Author material scrolls inside the existing Brainstorm reading pane. */
-.foundation-tabs button, .background-actions button { font-size: .87rem; }
 .app-header[data-generator] .app-title { max-width: min(68vw, 340px); }
 
 .project-create { min-height: 44px; white-space: nowrap; }
@@ -840,15 +839,8 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
   .preparation-body, .preparation-footer { padding-inline: max(13px, env(safe-area-inset-left)) max(13px, env(safe-area-inset-right)); }
   .preparation-action-label { display: none; }
 }
-.background-meta { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 5px 10px; }
-.background-meta { justify-content: flex-start; color: var(--muted); font-size: .86rem; margin-block: 8px; }
 .story-foundations { border-bottom: 1px solid var(--border); padding-bottom: 18px; }
-.foundation-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-block: 10px 12px; border-bottom: 1px solid var(--border); }
-.foundation-tabs button { min-width: 0; min-height: 40px; border-radius: 7px 7px 0 0; color: var(--muted); padding: 4px; border-bottom: 2px solid transparent; }
-.foundation-tabs button[aria-pressed="true"] { background: var(--accent-soft); border-bottom-color: var(--accent); color: var(--accent); font-weight: 700; }
 .background-intro { color: var(--muted); margin-block: 10px; }
-.background-actions { margin-block: 12px; }
-.background-actions button { min-height: 36px; }
 .background-empty, .background-notice { margin-block: 10px; padding: 12px; border: 1px solid var(--border); border-radius: 9px; overflow-wrap: anywhere; }
 .background-empty { border-style: dashed; color: var(--muted); }
 .background-empty p, .background-notice p { margin-block: 4px 0; }
@@ -891,8 +883,7 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
 @media (max-width: 480px) {
   .develop .material-reading { padding-inline: 14px; scrollbar-width: thin; }
   .brief-comparison { grid-template-columns: minmax(0, 1fr); }
-  .foundation-tabs button, .background-actions button { font-size: .81rem; }
-  .background-actions button, .background-dialog-actions button { padding-inline: 8px; }
+  .background-dialog-actions button { padding-inline: 8px; }
 }
 
 .beta-management { margin-top: .75rem; padding-block: 1rem; }
@@ -917,4 +908,49 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
   .card-import-footer .card-import-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .card-import-footer .card-import-actions button { min-height: 44px; padding-inline: 6px; }
   .card-import-footer .card-import-actions button:last-child:nth-child(odd) { grid-column: 2; }
+}
+
+.background-hub h3, .background-sheet h3 { font: 700 1rem/1.35 system-ui, sans-serif; margin: 1rem 0 .45rem; }
+.background-hub p { margin-block: .45rem; }
+.background-hub button, .background-hub summary, .background-sheet button, .background-sheet summary { min-height: 44px; }
+.background-hub summary, .background-sheet summary { align-content: center; }
+.background-hub progress { width: 100%; accent-color: var(--accent); }
+.background-hub .background-add { width: 100%; margin-block: .4rem; }
+.background-sheet { width: min(710px, calc(100% - 24px)); }
+.background-sheet [hidden] { display: none; }
+.background-sheet .dialog-heading h2 { margin-inline-end: auto; overflow-wrap: anywhere; }
+.background-sheet .dialog-heading > .preparation-link { font-size: .9rem; }
+.background-sheet .dialog-heading h2 span:focus { outline: none; }
+.background-sheet-body { flex: 1 1 auto; overflow-wrap: anywhere; }
+.background-sheet-body > .card, .background-sheet-body > details { margin-block: .6rem; }
+.background-sheet-footer .actions { justify-content: flex-end; }
+.background-sheet textarea { min-height: 6rem; font-weight: normal; }
+.background-sheet .background-editor { min-height: min(15rem, 42dvh); }
+.background-sheet label.check { min-height: 44px; padding-block: 4px; }
+.background-sheet input[type='checkbox'], .background-sheet input[type='radio'] { flex: none; accent-color: var(--accent); }
+.background-sheet .background-review-fields, .background-sheet .background-intent { border: 0; padding: 0; margin: 0; }
+.background-intent, .background-add-choices, .background-guide-topics { display: grid; gap: .5rem; }
+.background-intent legend { margin-block: .7rem .5rem; }
+.background-intent label.card { margin: 0; padding: .65rem; }
+.background-intent label.card:has(input:checked), .background-guide-topics button[aria-pressed='true'] { border-color: var(--accent); background: var(--accent-soft); }
+.background-intent label small, .background-add-choices button small { display: block; margin-top: .2rem; }
+.background-add-choices button { padding: .6rem; text-align: start; }
+.background-guide-topics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.background-guide-topics button { white-space: normal; min-height: 44px; }
+.background-plan-limits div { margin-block: .7rem; }
+.background-plan-limits dt { font-weight: 650; }
+.background-plan-limits dd { margin: 0; }
+
+@media (min-width: 620px) {
+  .background-intent { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .background-intent > div:not(.background-custom) label { height: 100%; }
+  .background-custom { grid-column: 1 / -1; }
+}
+
+@media (max-width: 760px) {
+  .background-sheet { width: 100%; }
+  .background-sheet textarea, .background-sheet input:not([type='checkbox'], [type='radio']), .background-sheet select { font-size: 16px; }
+  .background-sheet .part-order { display: none; }
+  .background-sheet-footer .actions { gap: 4px; }
+  .background-sheet-footer button { flex: 1 1 auto; }
 }

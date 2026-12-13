@@ -34,9 +34,9 @@ async function newImport(page: Page, action = 'New story') {
 }
 
 async function openBackground(page: Page) {
-  const tab = memory(page).getByRole('button', { name: 'Background', exact: true });
-  if (!(await tab.isVisible())) await memory(page).locator('.memory-disclosure > summary').filter({ hasText: 'Background & reference' }).click();
-  await tab.click();
+  if (!(await memory(page).locator('.background-hub').isVisible())) {
+    await memory(page).locator('.memory-disclosure > summary').filter({ hasText: 'Background & reference' }).click();
+  }
 }
 async function openMemory(page: Page) {
   await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm' }).click();
@@ -198,7 +198,8 @@ test('imports multiple cards into Foundation and reference lore into Background 
   await expect(foundation).toHaveValue(/porch light[\s\S]*Réni keeps maps/);
 
   await openBackground(page);
-  await memory(page).getByRole('navigation', { name: 'Background & reference' }).locator('..').getByRole('button', { name: 'Import character card…', exact: true }).click();
+  await memory(page).getByRole('button', { name: '+ Add background', exact: true }).click();
+  await page.getByRole('button', { name: 'Import character cards', exact: true }).click();
   await panel.getByLabel('Choose PNG or JSON cards').setInputFiles(pngCard);
   await panel.getByLabel('Use existing name', { exact: false }).check();
   await panel.getByText('Advanced options', { exact: true }).click();
@@ -278,7 +279,8 @@ test('phone mapping is canonical and an edited literal requires acknowledgement'
   await page.getByRole('dialog', { name: 'Make it your story' }).getByRole('button', { name: 'Start writing' }).click();
   await openMemory(page);
   await openBackground(page);
-  await memory(page).getByRole('navigation', { name: 'Background & reference' }).locator('..').getByRole('button', { name: 'Import character card…', exact: true }).click();
+  await memory(page).getByRole('button', { name: '+ Add background', exact: true }).click();
+  await page.getByRole('button', { name: 'Import character cards', exact: true }).click();
   await panel.getByLabel('Choose PNG or JSON cards').setInputFiles(jsonCard('other.json', {
     ...shortCard, name: 'Iona', description: '{{CHAR}} knows the owner. {{user}} only knows {{char}} by reputation.',
   }));
@@ -406,7 +408,7 @@ test('mixed import saves before one ordinary analysis, and writing works while t
   await integrated;
   await openMemory(page);
   await openBackground(page);
-  await memory(page).getByRole('navigation', { name: 'Background & reference' }).locator('..').getByRole('button', { name: 'Review candidate' }).click();
+  await memory(page).getByRole('button', { name: 'Review Brief' }).click();
   await page.getByRole('button', { name: 'Accept brief', exact: true }).click();
   const analysis = () => calls.filter(call => ['plan', 'focus', 'integrate'].includes(call.stage));
   expect(analysis().map(call => call.stage)).toEqual(['plan', 'focus', 'focus', 'integrate']);
@@ -449,7 +451,8 @@ test('mixed import saves before one ordinary analysis, and writing works while t
   }
   await openMemory(page);
   await openBackground(page);
-  await memory(page).getByRole('navigation', { name: 'Background & reference' }).locator('..').getByRole('button', { name: 'Import character card…' }).click();
+  await memory(page).getByRole('button', { name: '+ Add background', exact: true }).click();
+  await page.getByRole('button', { name: 'Import character cards', exact: true }).click();
   await panel.getByLabel('Choose PNG or JSON cards').setInputFiles(jsonCard('another.json', { ...detailedCard, data: { ...detailedCard.data, name: 'Lina' } }));
   await panel.getByLabel(playerQuestion).fill('Finn Reed');
   await panel.getByRole('button', { name: 'Review import' }).click();

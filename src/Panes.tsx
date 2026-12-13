@@ -419,9 +419,9 @@ export function MaterialEditor({ session, field, extracted, saved }: {
   </form>;
 }
 
-export function DevelopmentPane({ session, source, active, open, view, choose, foundationView, selectFoundation, discussBackground }: PaneProps & {
+export function DevelopmentPane({ session, source, active, open, view, choose, foundationView, selectFoundation }: PaneProps & {
   view: 'ideas' | 'memory'; choose: (view: 'ideas' | 'memory') => void; foundationView: FoundationView;
-  selectFoundation: (view: FoundationView) => void; discussBackground: (candidate?: string) => void;
+  selectFoundation: (view: FoundationView) => void;
 }) {
   const { derived, damaged } = session.snapshot;
   const fulfilled = new Map(view === 'ideas' ? compatibleBatches(source, derived).flatMap(batch => batch.fulfilled ?? []).map(entry => [entry.id, entry.text]) : []);
@@ -466,9 +466,7 @@ export function DevelopmentPane({ session, source, active, open, view, choose, f
           if (event.currentTarget.open !== (foundationView !== 'foundation')) selectFoundation(event.currentTarget.open ? 'background' : 'foundation');
         }}>
           <summary><strong>Background &amp; reference</strong><small>{backgroundStatus(source, session)}</small></summary>
-          {foundationView !== 'foundation' && <BackgroundReference source={source} session={session} view={foundationView} choose={selectFoundation}
-            open={panel => open({ kind: 'background', panel })} importCard={() => open({ kind: 'character-cards', from: 'background' })}
-            discuss={discussBackground} diagnostics={chain => open({ kind: 'diagnostics', chain })} />}
+          {foundationView !== 'foundation' && <BackgroundReference source={source} session={session} open={panel => open({ kind: 'background', panel })} help={() => open({ kind: 'guide', entry: 'existing-material' })} diagnostics={chain => open({ kind: 'diagnostics', chain })} />}
         </details>
         <details className="memory-group memory-disclosure">
         <summary><strong>Remembered details</strong><small>{source.facts.length} saved by you</small></summary>

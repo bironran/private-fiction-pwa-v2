@@ -1,3 +1,4 @@
+import { PartList, movePart } from './BackgroundParts';
 import { useEffect, useRef, useState } from 'react';
 import {
   acceptedBriefSourceStatus, backgroundBasis, briefTokens, estimatedTokens, newBackgroundPart, resolveBackgroundReference, sourceBytes, sourceTokens,
@@ -6,22 +7,25 @@ import {
 import type { BackgroundImport } from './backgroundImport';
 import { id, same, type Source } from './domain';
 import type { Session } from './session';
-import { isDistilledBackground } from './sourceAdaptation';
-import { SourceAdaptationDialog, SourcePreparationCard, sourcePreparationStatus } from './SourceAdaptationDialog';
-import { Dialog } from './ui';
+import { adaptationModes, corpusLimit, defaultAdaptation, isDistilledBackground, type AdaptationMode, type AdaptationOptions } from './sourceAdaptation';
+import { BackgroundSheet } from './BackgroundGuide';
+import { SourceAdaptationDialog, SourcePreparationCard, sourcePreparationStatus, type SourceReviewDraft } from './SourceAdaptationDialog';
+import { Dialog, useOnline } from './ui';
 
-export type FoundationView = 'foundation' | 'background' | 'brief';
+export type FoundationView = 'foundation' | 'background';
+export type BackgroundSeed = { preview: BackgroundImport; label?: string };
+type ImportDraft = BackgroundSeed & { name: string; text: string; mode: AdaptationMode; custom: string; intent: string; options: AdaptationOptions };
 export type BackgroundPanel = (
-  | { view: 'paste' | 'import' | 'analyze' | 'regenerate' | 'review' | 'edit-brief' }
-  | { view: 'progress'; previousCandidate?: string }
+  | { view: 'add'; seed?: BackgroundSeed; returning?: ImportDraft }
+  | { view: 'analyze' | 'regenerate' | 'review' | 'edit-brief' | 'brief'; afterAdd?: boolean }
+  | { view: 'progress'; previousCandidate?: string; afterAdd?: boolean }
   | { view: 'part'; part: BackgroundPart }
   | { view: 'passage'; reference: BackgroundReference }
-  | { view: 'adapt-source'; seed?: BackgroundImport; label?: string }
+  | { view: 'adapt-source'; manage?: boolean }
 ) & { scope?: string };
 
 const format = (value: number) => value.toLocaleString();
 const partsLabel = (length: number) => `${length} ${length === 1 ? 'part' : 'parts'}`;
-const titles = { background: 'Background', brief: 'Brief' };
 
 function LargeWarning({ tokens }: { tokens: number }) {
   return tokens > 4000 && <p className="background-notice warning">Large background (~{format(tokens)} tokens). This may increase model cost and latency; some models may not fit all of it together with your story.</p>;
@@ -39,28 +43,6 @@ function BriefRanges({ ranges, parts }: { ranges: BackgroundBrief['coverage']['r
     const part = parts.find(item => item.id === range.source.id && item.revision === range.source.revision);
     return <li key={`${range.source.id}/${range.source.revision}/${range.first}`}>{part?.path ?? part?.title ?? 'Earlier source'} · ¶{range.first}–{range.last}</li>;
   })}</ul>;
-}
-
-function PartList({ parts, open, move }: {
-  parts: BackgroundPart[]; open: (part: BackgroundPart) => void; move?: (index: number, offset: number) => void;
-}) {
-  return <ol className="background-parts">{parts.map((part, index) => <li key={part.id} className="card">
-    <span className="part-order" aria-hidden="true">{index + 1}.</span>
-    <button className="part-title" type="button" onClick={() => open(part)}>
-      <strong>{part.path ?? part.title}</strong>
-      {part.path && part.title !== part.path.split('/').at(-1) && <small>{part.title}</small>}
-      <small>{isDistilledBackground(part) ? 'Distilled source' : part.origin === 'file' ? 'Imported text' : part.origin === 'supplement' ? 'Author supplement' : 'Pasted text'} · ~{format(estimatedTokens(part.text))} tokens</small>
-    </button>
-    {move && <div className="background-order">
-      <button className="outline" type="button" disabled={!index} aria-label={`Move ${part.path ?? part.title} up`} onClick={() => move(index, -1)}>↑</button>
-      <button className="outline" type="button" disabled={index === parts.length - 1} aria-label={`Move ${part.path ?? part.title} down`} onClick={() => move(index, 1)}>↓</button>
-    </div>}
-  </li>)}</ol>;
-}
-function movePart(parts: BackgroundPart[], index: number, offset: number) {
-  const next = parts.slice();
-  [next[index], next[index + offset]] = [next[index + offset], next[index]];
-  return next;
 }
 
 function SectionCard({ section, previous, removed, source, open, comparison }: {
@@ -101,68 +83,46 @@ export function backgroundStatus(source: Source, session: Session) {
   ].filter(Boolean).join(' · ');
 }
 
-export function BackgroundReference({ source, session, view, choose, open, importCard, discuss, diagnostics }: {
-  source: Source; session: Session; view: Exclude<FoundationView, 'foundation'>; choose: (view: FoundationView) => void;
-  open: (panel: BackgroundPanel) => void; importCard: () => void; discuss: (candidate?: string) => void; diagnostics: (chain: string) => void;
+export function BackgroundReference({ source, session, open, help, diagnostics }: {
+  source: Source; session: Session; open: (panel: BackgroundPanel) => void; help?: () => void; diagnostics: (chain: string) => void;
 }) {
   const parts = source.background ?? [];
   const accepted = source.backgroundBrief;
   const status = acceptedBriefSourceStatus(source);
-  const notice = status && sourceNotice[status];
-  const tokens = sourceTokens(parts);
-  const estimate = accepted && briefTokens(accepted.sections, accepted.corrections);
   const { backgroundCandidate: candidate, backgroundRun: running, backgroundError: error } = session.snapshot;
-  const canAnalyze = !!parts.length && !session.busy('background-analysis') && !session.readOnly && !session.snapshot.driveConflicts[`2.1/${source.id}`];
-  return <section className="story-foundations">
-    <nav className="foundation-tabs" aria-label="Background & reference">
-      {(['background', 'brief'] as const).map(tab => <button type="button" key={tab}
-        aria-pressed={view === tab} onClick={() => choose(tab)}>{titles[tab]}</button>)}
-    </nav>
-      {view === 'background' ? <>
-        {source.kind === 'project' && <SourcePreparationCard session={session} open={() => open({ view: 'adapt-source' })} />}
-        <p className="background-intro">Reading material for Coauthor. Add earlier stories, summaries, world rules, character notes or voice references.</p>
-        <div className="background-meta"><strong>{partsLabel(parts.length)} · ~{format(tokens)} tokens</strong>{!!parts.length && <span>{parts.some(isDistilledBackground) ? 'Includes reviewed distilled material' : 'Original text retained'}</span>}</div>
-        <LargeWarning tokens={tokens} />
-        <div className="actions background-actions">
-          <button type="button" className="outline" disabled={session.readOnly} onClick={() => open({ view: 'paste' })}>Paste text</button>
-          <button type="button" className="outline" disabled={session.readOnly} onClick={() => open({ view: 'import' })}>Import text or ZIP</button>
-          <button type="button" className="outline" disabled={session.readOnly} onClick={importCard}>Import character card…</button>
-          <button type="button" className="primary" disabled={!canAnalyze} onClick={() => open({ view: accepted ? 'regenerate' : 'analyze' })}>{accepted ? 'Analyze again…' : 'Analyze & review'}</button>
-        </div>
-        {parts.length ? <><PartList parts={parts} open={part => open({ view: 'part', part })}
-          move={session.readOnly ? undefined : (index, offset) => void session.changeBackground(source.id, backgroundBasis(source).parts, items => movePart(items, index, offset))} />
-          <small>Parts are supplied in this order. Open a part to read or edit it.</small></> :
-          <div className="background-empty"><strong>No background yet</strong><p>Start without background or add reading material whenever you need it.</p></div>}
-      </> : <>
-        <p className="background-intro">A reviewed reading guide for the background. It preserves interpretations, unknowns and creative possibilities alongside the original material.</p>
-        <div className="background-meta"><strong>{accepted ? `Accepted brief · v${accepted.version}` : 'No accepted brief'}</strong>
-          {estimate !== undefined && <span>~{format(estimate)} brief tokens</span>}</div>
-        {estimate !== undefined && <small>Background ~{format(tokens)} tokens · combined ~{format(tokens + estimate)}</small>}
-        {accepted && !accepted.coverage.complete && <details className="background-notice warning">
-          <summary>This brief was accepted from a partial reading of the source.</summary>
-          <BriefRanges ranges={accepted.coverage.ranges} parts={parts} />
-        </details>}
-      </>}
-      {notice && <p className="background-notice warning">{notice}</p>}
-      {running && <div className="background-notice" role="status">Analysis in progress. <button type="button" onClick={() => open({ view: 'progress', previousCandidate: candidate?.id })}>Show progress</button></div>}
-      {error && <div className="background-notice warning" role="alert"><strong>Analysis interrupted</strong><p>{error.message}</p>
-        {error.chain && <button type="button" onClick={() => diagnostics(error.chain!)}>Analysis diagnostics</button>}</div>}
-      {candidate && <div className="background-notice"><strong>{session.backgroundCandidateCurrent ? 'New brief ready for review' : 'Earlier candidate · analysis inputs changed'}</strong>
-        <div className="actions"><button type="button" className="primary" onClick={() => open({ view: 'review' })}>Review candidate</button>
-          <button type="button" onClick={() => session.rejectBackground(candidate.id)}>Reject</button></div></div>}
-      {view === 'brief' && <>
-        <div className="actions background-actions">
-          <button type="button" className="outline" disabled={!parts.length || session.readOnly} onClick={() => discuss()}>Discuss with Coauthor</button>
-          <button type="button" className="primary" disabled={!canAnalyze} onClick={() => open({ view: accepted ? 'regenerate' : 'analyze' })}>{accepted ? 'Regenerate…' : 'Analyze & review'}</button>
-          {accepted && <button type="button" className="outline" disabled={session.readOnly} onClick={() => open({ view: 'edit-brief' })}>Edit</button>}
-        </div>
-        {accepted ? <>
-          {accepted.sections.map(section => <SectionCard key={section.id} section={section} source={source} open={reference => open({ view: 'passage', reference })} />)}
-          {accepted.corrections.length > 0 && <details className="card background-section"><summary>From you · retained corrections</summary>
-            {accepted.corrections.map(item => <p key={item.target}><strong>{item.title}</strong><br />{item.text || 'Earlier section removed'}</p>)}</details>}
-        </> : <div className="background-empty"><strong>Let Coauthor study your background</strong>
-          <p>Focused readings can bring out continuity, characters, world rules or voice where the material supports them.</p></div>}
-      </>}
+  return <section className="story-foundations background-hub">
+    <div className="background-heading">
+      <p>Bring in notes, a book or a world you want to explore. Coauthor can read it for you.</p>
+      {help && <button type="button" className="preparation-link" onClick={help}>Help</button>}
+    </div>
+    <button type="button" className="primary background-add" disabled={session.readOnly || !!session.snapshot.driveConflicts[`2.1/${source.id}`]}
+      onClick={() => open({ view: 'add' })}>+ Add background</button>
+    <h3>Material for your story</h3>
+    {parts.length ? <>
+      <small>{partsLabel(parts.length)} · ~{format(sourceTokens(parts))} tokens · supplied in this order</small>
+      <LargeWarning tokens={sourceTokens(parts)} />
+      <PartList parts={parts} open={part => open({ view: 'part', part })}
+        move={session.readOnly ? undefined : (index, offset) => void session.changeBackground(source.id, backgroundBasis(source).parts, items => movePart(items, index, offset))} />
+    </> : <p className="background-empty">No background yet. You can start without it.</p>}
+    {source.kind === 'project' && <SourcePreparationCard session={session}
+      open={() => open({ view: 'adapt-source' })} manage={() => open({ view: 'adapt-source', manage: true })} />}
+    <h3>Background insights (Brief)</h3>
+    <section className="card">
+      <p>{accepted ? `Accepted Brief · v${accepted.version}${accepted.coverage.complete ? '' : ' · partial reading'}` :
+        'Optional study of the material saved in Background.'}</p>
+      {status && sourceNotice[status] && <p className="warning">{sourceNotice[status]}</p>}
+      {running && <p role="status">Coauthor is studying your background.</p>}
+      {error && <p className="warning" role="alert">{error.message}</p>}
+      {candidate && <p>{session.backgroundCandidateCurrent ? 'New Brief ready for review' : 'Earlier Brief draft · material changed'}</p>}
+      <div className="actions">
+        {running ? <button type="button" className="outline" onClick={() => open({ view: 'progress', previousCandidate: candidate?.id })}>Show progress</button> :
+          candidate ? <button type="button" className="outline" onClick={() => open({ view: 'review' })}>Review Brief</button> : null}
+        {accepted ? <button type="button" className="outline" onClick={() => open({ view: 'brief' })}>View insights</button> :
+          <button type="button" className="outline" disabled={!parts.length || session.readOnly || !!running ||
+            !!session.snapshot.driveConflicts[`2.1/${source.id}`]} onClick={() => open({ view: 'analyze' })}>Study background</button>}
+        {error?.chain && <button type="button" onClick={() => diagnostics(error.chain!)}>Analysis diagnostics</button>}
+      </div>
+    </section>
   </section>;
 }
 
@@ -172,127 +132,238 @@ function Passage({ source, reference }: { source: Source; reference: BackgroundR
     <blockquote className="card passage-text">{passage.text}</blockquote></> : <p>This passage belongs to an earlier source revision.</p>;
 }
 
-function PartEditor({ part, otherBytes, scope, session, close, remove, analyze, prepare }: {
-  part?: BackgroundPart; otherBytes: number; scope: string; session: Session; close: () => void; remove?: () => void; analyze?: () => void;
-  prepare?: (parts: BackgroundPart[], label: string) => void;
+function PartEditor({ part, otherBytes, scope, session, close, remove }: {
+  part: BackgroundPart; otherBytes: number; scope: string; session: Session; close: () => void; remove: () => void;
 }) {
-  const [name, setName] = useState(part?.title ?? '');
-  const [text, setText] = useState(part?.text ?? '');
+  const [name, setName] = useState(part.title);
+  const [text, setText] = useState(part.text);
   const [waiting, setWaiting] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
-  const [confirmRaw, setConfirmRaw] = useState(false);
-  const source = session.snapshot.source!;
-  const atOpen = useRef(backgroundBasis(source).parts).current;
+  const atOpen = useRef(backgroundBasis(session.snapshot.source!).parts).current;
   const count = Math.ceil((otherBytes + new TextEncoder().encode(text).byteLength) / 4);
-  const recommendPreparation = !!prepare && estimatedTokens(text) > 4000;
-  async function save(study = false) {
+  async function save() {
     setWaiting(true);
-    const title = name.trim() || part?.title || 'Pasted background';
-    const saved = part ? await session.changeBackground(scope, atOpen, parts => parts.map(item => item.id === part.id &&
-      (item.text !== text || item.title !== title) ? { ...item, title, text, revision: id() } : item))
-      : await session.addBackground(scope, [newBackgroundPart(title, text, 'paste')]);
+    const title = name.trim() || part.title;
+    const saved = await session.changeBackground(scope, atOpen, parts => parts.map(item => item.id === part.id &&
+      (item.text !== text || item.title !== title) ? { ...item, title, text, revision: id() } : item));
     setWaiting(false);
-    if (saved) study && analyze ? analyze() : close();
+    if (saved) close();
   }
   return <form onSubmit={event => { event.preventDefault(); void save(); }}>
-    <label>Title<input name="background-title" value={name} onChange={event => setName(event.target.value)} maxLength={1024} readOnly={session.readOnly} placeholder="Pasted background" /></label>
-    {part?.path && <small>{part.path}</small>}
-    <label>{part ? isDistilledBackground(part) ? 'Distilled text' : 'Original text' : 'Background text'}<textarea name="background-text" autoFocus className="background-editor" spellCheck={false}
-      value={text} readOnly={session.readOnly} onChange={event => { setText(event.target.value); setConfirmRaw(false); }} required /></label>
+    <label>Title<input name="background-title" value={name} onChange={event => setName(event.target.value)} maxLength={1024} readOnly={session.readOnly} /></label>
+    {part.path && <small>{part.path}</small>}
+    <label>{isDistilledBackground(part) ? 'Prepared text' : 'Original text'}<textarea name="background-text" className="background-editor" spellCheck={false}
+      value={text} readOnly={session.readOnly} onChange={event => setText(event.target.value)} required /></label>
     <small>~{format(estimatedTokens(text))} tokens in this part · ~{format(count)} total</small>
     <LargeWarning tokens={count} />
     {session.snapshot.error && <p role="alert" className="warning">{session.snapshot.error}</p>}
-    {confirmRemove && <p className="warning">Remove this part from the background? Earlier brief references to it will need review.</p>}
-    {recommendPreparation && <RawImportChoice checked={confirmRaw} change={setConfirmRaw} />}
-    {analyze && <small>Analysis uses your selected AI provider and may incur charges.</small>}
+    {confirmRemove && <p className="warning">Remove this part from the background? Earlier Brief references to it will need review.</p>}
     <div className="actions background-dialog-actions">
-      {remove && <button type="button" disabled={waiting || session.readOnly} onClick={() => confirmRemove ? remove() : setConfirmRemove(true)}>{confirmRemove ? 'Remove part' : 'Remove…'}</button>}
+      <button type="button" disabled={waiting || session.readOnly} onClick={() => confirmRemove ? remove() : setConfirmRemove(true)}>{confirmRemove ? 'Remove part' : 'Remove…'}</button>
       <button type="button" onClick={close}>Cancel</button>
-      <button className={analyze || recommendPreparation ? 'outline' : 'primary'} disabled={waiting || session.readOnly || !text.trim() || (recommendPreparation && !confirmRaw)}>{part ? 'Save part' : 'Save background'}</button>
-      {analyze && (!recommendPreparation || confirmRaw) && <button type="button" className={recommendPreparation ? 'outline' : 'primary'} disabled={waiting || session.readOnly || !text.trim()} onClick={() => void save(true)}>Save &amp; analyze</button>}
-      {recommendPreparation && <button type="button" className="primary" disabled={waiting || session.readOnly || !text.trim()} onClick={() => {
-        const title = name.trim() || 'Pasted source';
-        prepare([newBackgroundPart(title, text, 'paste')], title);
-      }}>Prepare as source</button>}
+      <button className="primary" disabled={waiting || session.readOnly || !text.trim()}>Save part</button>
     </div>
   </form>;
 }
 
-function RawImportChoice({ checked, change }: { checked: boolean; change: (value: boolean) => void }) {
-  return <>
-    <p className="background-notice">Prepare this large import as source and review a smaller Background for your story.</p>
-    <label className="check"><input type="checkbox" checked={checked} onChange={event => change(event.target.checked)} /> Add original to Background for story requests and sync</label>
-  </>;
-}
+const useLabels = { reference: 'Use as reference', custom: 'Or something else…' };
+const modeOrder = ['reference', 'continue', 'world-new-story', 'characters-new-plot', 'replay', 'custom'] as const;
+const emptyImport: BackgroundImport = { parts: [], ignored: [], unreadable: [] };
+const localSourceNotice = 'Original files and reading results are encrypted on this device. Keep your original files. Reviewed Background can sync and travel with your story.';
 
-function ImportEditor({ session, source, close, analyze, prepare }: {
-  session: Session; source: Source; close: () => void; analyze: () => void; prepare?: (preview: BackgroundImport, label?: string) => void;
+function GuidedImport({ session, source, seed, returning, close, saved, study, prepare, cards, createGenerator }: {
+  session: Session; source: Source; seed?: BackgroundSeed; returning?: ImportDraft; close: () => void; saved: () => void; study: () => void; prepare: () => void;
+  cards: (draft?: ImportDraft) => void; createGenerator: (scope: string, seed: BackgroundSeed) => void;
 }) {
-  const [preview, setPreview] = useState<BackgroundImport>();
-  const [part, setPart] = useState<BackgroundPart>();
-  const [error, setError] = useState('');
+  const [view, setView] = useState<'add' | 'paste' | 'files' | 'intent' | 'route' | 'generator'>(seed ? 'intent' : 'add');
+  const [formatOfInput, setFormatOfInput] = useState<'paste' | 'files'>(seed ? 'files' : 'paste');
+  const [preview, setPreview] = useState(returning?.preview ?? seed?.preview ?? emptyImport);
+  const [label, setLabel] = useState(returning?.label ?? seed?.label ?? '');
+  const [name, setName] = useState(returning?.name ?? '');
+  const [text, setText] = useState(returning?.text ?? '');
+  const [show, setShow] = useState<BackgroundPart>();
+  const [mode, setMode] = useState<AdaptationMode>(returning?.mode ?? 'reference');
+  const [custom, setCustom] = useState(returning?.custom ?? '');
+  const [intent, setIntent] = useState(returning?.intent ?? '');
+  const [options, setOptions] = useState<AdaptationOptions>(returning?.options ?? defaultAdaptation);
+  const [ackRaw, setAckRaw] = useState(false);
+  const [replace, setReplace] = useState(false);
+  const [generatorTitle, setGeneratorTitle] = useState('');
+  const [localError, setLocalError] = useState('');
   const [waiting, setWaiting] = useState(false);
-  const [confirmRaw, setConfirmRaw] = useState(false);
-  const [collectionLabel, setCollectionLabel] = useState<string>();
   const importRun = useRef<AbortController | undefined>(undefined);
+  const capturedRevision = useRef(session.snapshot.sourceCollection?.manifest.revision).current;
   useEffect(() => () => importRun.current?.abort(), []);
+  const generator = source.kind === 'project';
+  const online = useOnline();
+  const blocked = session.readOnly || !!session.snapshot.driveConflicts[`2.1/${source.id}`];
+  const tokens = sourceTokens(preview.parts);
+  const total = sourceTokens([...(source.background ?? []), ...preview.parts]);
+  const large = total > Math.min(4000, session.backgroundContextBudget ?? 4000);
+  const limit = sourceBytes(preview.parts) > corpusLimit || preview.parts.length > 300;
+  const prepareLocally = generator && (large || mode !== 'reference');
+  const title = { add: 'Add background', paste: 'Paste text', files: 'Import files', intent: 'Use your material',
+    route: prepareLocally ? 'Prepare background' : 'Add to background', generator: 'Prepare in a separate generator' }[view];
+  function go(next: typeof view) {
+    setLocalError('');
+    setView(next);
+  }
+  function useMaterial() {
+    if (view === 'paste') {
+      const title = name.trim() || 'Pasted background';
+      setLabel(title);
+      setPreview({ ...emptyImport, parts: [newBackgroundPart(title, text, 'paste')] });
+      setShow(undefined);
+    }
+    setAckRaw(false);
+    setReplace(false);
+    go(generator ? 'intent' : 'route');
+  }
   async function read(files: File[]) {
     importRun.current?.abort();
-    const run = new AbortController();
-    importRun.current = run;
-    setConfirmRaw(false);
-    setCollectionLabel(files.length === 1 ? files[0].name : undefined);
-    setError('');
-    setPreview(undefined);
+    const run = importRun.current = new AbortController();
     setWaiting(true);
+    setLocalError('');
     try {
       const { previewBackgroundImport } = await import('./backgroundImport');
       const result = await previewBackgroundImport(files, AbortSignal.any([run.signal, session.lockSignal]));
-      if (!run.signal.aborted) setPreview(result);
+      if (!run.signal.aborted) {
+        setPreview(result);
+        setLabel(files.length === 1 ? files[0].name : '');
+        setShow(undefined);
+      }
     } catch (error) {
-      if (!run.signal.aborted && !session.lockSignal.aborted) setError(error instanceof Error ? error.message : 'Unable to read these files.');
+      if (!run.signal.aborted && !session.lockSignal.aborted) setLocalError(error instanceof Error ? error.message : 'Unable to read these files.');
     } finally { if (!run.signal.aborted) setWaiting(false); }
   }
-  async function save(study: boolean) {
-    if (!preview?.parts.length || waiting) return;
+  async function save(action: 'direct' | 'study' | 'prepare' | 'local' | 'generator') {
+    if (blocked || waiting || !preview.parts.length || limit) return;
     setWaiting(true);
-    const saved = await session.addBackground(source.id, preview.parts);
-    setWaiting(false);
-    if (saved) study ? analyze() : close();
+    setLocalError('');
+    try {
+      if (action === 'generator') {
+        const created = await session.create(generatorTitle, 'project');
+        const target = session.snapshot.source;
+        if (created && target?.kind === 'project' && target.id !== source.id) createGenerator(target.id, { preview, label });
+        else setLocalError(session.snapshot.error || 'The generator could not be created.');
+      } else if (action === 'prepare' || action === 'local') {
+        await session.saveCollection(source.id, label, preview.parts, capturedRevision, {
+          ...options, mode, intent: mode === 'custom' ? custom.trim() : intent.trim(),
+        });
+        if (action === 'prepare') prepare();
+        else saved();
+      } else if (await session.addBackground(source.id, preview.parts)) {
+        if (action === 'study') study();
+        else saved();
+      } else setLocalError(session.snapshot.error || 'Your background could not be saved. Try again.');
+    } catch (error) {
+      setLocalError(error instanceof Error && error.name === 'QuotaExceededError' ? 'Storage is full. Your import is still here. Free space and try again.' :
+        error instanceof Error ? error.message : 'Your material could not be saved.');
+    } finally { setWaiting(false); }
   }
-  const tokens = sourceTokens(preview?.parts ?? []);
-  const total = sourceTokens([...(source.background ?? []), ...(preview?.parts ?? [])]);
-  const recommendPreparation = !!prepare && tokens > 4000;
-  return <>
-    {!preview && <label>Text files or ZIP<input name="background-files" type="file" accept=".txt,.text,.md,.zip" multiple disabled={waiting || session.readOnly}
-      onChange={event => void read(Array.from(event.target.files ?? []))} /></label>}
-    {waiting && <p role="status">Working…</p>}
-    {(error || session.snapshot.error) && <p role="alert" className="warning">{error || session.snapshot.error}</p>}
-    {preview && <>
-      <p>Adjust the reading order before saving.</p>
-      <div className="background-meta"><strong>{partsLabel(preview.parts.length)} · ~{format(tokens)} tokens</strong><span>~{format(total)} total after import</span></div>
-      <LargeWarning tokens={total} />
-      {preview.ignored.length > 0 && <p className="background-notice">Ignored files · {preview.ignored.join(', ')}</p>}
-      {preview.unreadable.length > 0 && <p className="background-notice warning">Unreadable or empty text · {preview.unreadable.join(', ')}. Only the readable parts below will be imported.</p>}
-      {!preview.parts.length && <p role="alert">There are no readable background parts in this selection.</p>}
-      <p className="muted">Import only saves locally. Import &amp; analyze also uses the selected AI provider and can incur charges.</p>
-      <PartList parts={preview.parts} open={setPart} move={(index, offset) => setPreview({ ...preview, parts: movePart(preview.parts, index, offset) })} />
-      {part && <div className="card"><div className="background-heading"><strong>{part.path}</strong><button type="button" onClick={() => setPart(undefined)}>Close preview</button></div>
-        <pre className="passage-text">{part.text}</pre></div>}
-      {recommendPreparation && <RawImportChoice checked={confirmRaw} change={setConfirmRaw} />}
-    </>}
-    <div className="actions background-dialog-actions">
-      {preview && <button type="button" disabled={waiting} onClick={() => { setPreview(undefined); setPart(undefined); }}>Choose different files</button>}
-      <button type="button" onClick={close}>Cancel</button>
-      {preview && <>
-        <button type="button" className="outline" disabled={waiting || !preview.parts.length || (recommendPreparation && !confirmRaw)} onClick={() => void save(false)}>Import only</button>
-        <button type="button" className={recommendPreparation ? 'outline' : 'primary'} disabled={waiting || !preview.parts.length || !session.hasProvider() || (recommendPreparation && !confirmRaw)}
-          onClick={() => void save(true)}>Import &amp; analyze</button>
-        {recommendPreparation && <button type="button" className="primary" disabled={waiting}
-          onClick={() => prepare(preview, collectionLabel)}>Prepare as source</button>}
-      </>}
-    </div>
+  const summary = <div className="card">
+    <strong>{label || 'Selected material'}</strong>
+    <p>{partsLabel(preview.parts.length)} · ~{format(tokens)} tokens</p>
+    {preview.ignored.length > 0 && <p className="muted">Ignored files · {preview.ignored.join(', ')}</p>}
+    {preview.unreadable.length > 0 && <p className="warning">Unreadable or empty text · {preview.unreadable.join(', ')}</p>}
+  </div>;
+  const order = <>
+    <PartList parts={preview.parts} open={part => setShow(show?.id === part.id ? undefined : part)}
+      move={(index, offset) => setPreview({ ...preview, parts: movePart(preview.parts, index, offset) })}
+      remove={part => {
+        setPreview({ ...preview, parts: preview.parts.filter(item => item.id !== part.id) });
+        if (part.id === show?.id) setShow(undefined);
+      }} />
+    {show && <div className="card"><strong>{show.path ?? show.title}</strong><pre className="passage-text">{show.text.slice(0, 16_000)}</pre>
+      {show.text.length > 16_000 && <small>First 16,000 characters shown.</small>}</div>}
   </>;
+  const invalid = waiting || blocked || !preview.parts.length || limit;
+  const canSaveSource = !invalid && (!capturedRevision || replace) && !session.sourcePreparationIssue;
+  const back = () => go(view === 'generator' ? 'route' : view === 'route' && generator ? 'intent' :
+    view === 'route' || view === 'intent' ? formatOfInput : 'add');
+  return <BackgroundSheet title={title} topic={view === 'intent' ? 1 : view === 'route' && prepareLocally ? 2 : 0}
+    close={() => { if (!waiting) close(); }} actions={<div className="actions">
+      {view === 'add' ? <button type="button" onClick={close}>Back</button> :
+        <button type="button" disabled={waiting} onClick={back}>Back</button>}
+      {(view === 'paste' || view === 'files') && <button type="button" className="primary" disabled={view === 'paste'
+        ? waiting || blocked || !text.trim() || estimatedTokens(text) * 4 > corpusLimit : invalid} onClick={useMaterial}>Review material</button>}
+      {view === 'intent' && <button type="button" className="primary" disabled={invalid || (mode === 'custom' && !custom.trim())}
+        onClick={() => go('route')}>Continue</button>}
+      {view === 'route' && (prepareLocally ? <>
+        <button type="button" className="outline" disabled={!canSaveSource} onClick={() => void save('local')}>Save locally for later</button>
+        <button type="button" className="primary" disabled={!canSaveSource || !!session.aiConnectionIssue || !online}
+          onClick={() => void save('prepare')}>Prepare background</button>
+      </> : large ? <button type="button" className="primary" disabled={invalid} onClick={() => {
+        setGeneratorTitle(label || source.title); go('generator');
+      }}>Use a separate generator</button> : <button type="button" className="primary" disabled={invalid} onClick={() => void save('direct')}>Add to background</button>)}
+      {view === 'generator' && <button type="button" className="primary" disabled={invalid || !generatorTitle.trim()}
+        onClick={() => void save('generator')}>Create generator</button>}
+    </div>}>
+    {view === 'add' && <div className="background-add-choices">
+      <button type="button" className="outline" disabled={blocked} onClick={() => { setFormatOfInput('paste'); go('paste'); }}>Paste text</button>
+      <button type="button" className="outline" aria-label="Import files" aria-describedby="background-file-formats" disabled={blocked} onClick={() => { setFormatOfInput('files'); go('files'); }}>Import files <small id="background-file-formats">TXT, TEXT, Markdown or ZIP</small></button>
+      <button type="button" className="outline" aria-label="Import character cards" aria-describedby="background-card-formats" disabled={blocked} onClick={() => cards(name || text || preview !== emptyImport || custom || intent || mode !== 'reference'
+        ? { preview, label, name, text, mode, custom, intent, options } : undefined)}>Import character cards <small id="background-card-formats">PNG or JSON</small></button>
+    </div>}
+    {view === 'paste' && <>
+      <label>Title (optional)<input name="background-title" value={name} maxLength={1024} readOnly={blocked} onChange={e => setName(e.target.value)} /></label>
+      <label>Background text<textarea name="background-text" className="background-editor" value={text} readOnly={blocked} onChange={e => setText(e.target.value)} /></label>
+      <small>~{format(estimatedTokens(text))} tokens</small>
+      {estimatedTokens(text) * 4 > corpusLimit && <p className="warning">Use up to 20 MiB of text.</p>}
+    </>}
+    {view === 'files' && <>
+      <label>Text files or ZIP<input name="background-files" type="file" accept=".txt,.text,.md,.zip" multiple disabled={waiting || blocked}
+        onChange={event => { const files = Array.from(event.target.files ?? []); event.target.value = ''; if (files.length) void read(files); }} /></label>
+      {!!(preview.parts.length || preview.ignored.length || preview.unreadable.length) && <>{summary}{order}</>}
+    </>}
+    {view === 'intent' && <>
+      {summary}
+      <details className="card background-section"><summary>Review files &amp; reading order</summary>{order}</details>
+      <fieldset className="background-intent"><legend>How would you like to use it?</legend>
+        {modeOrder.map(value => <div key={value} className={value === 'custom' ? 'background-custom' : ''}>
+          <label className="check card"><input type="radio" name="background-use" checked={mode === value} onChange={() => setMode(value)} />
+            <span><strong>{value === 'custom' || value === 'reference' ? useLabels[value] : adaptationModes[value].label}</strong>
+              <small>{adaptationModes[value].description}</small></span></label>
+          {value === 'custom' && mode === 'custom' && <label>How would you like to use this material?
+            <textarea value={custom} maxLength={4000} onChange={event => setCustom(event.target.value)} required /></label>}
+        </div>)}
+      </fieldset>
+    </>}
+    {view === 'route' && <>
+      {summary}
+      {prepareLocally ? <>
+        <p>{localSourceNotice}</p>
+        <p>Coauthor can read the material and propose Background for you to review.</p>
+        {mode === 'custom' ? <blockquote className="card passage-text">{custom.trim()}</blockquote> :
+          mode !== 'reference' && <label>Your intended story (optional)<textarea value={intent} maxLength={4000}
+            placeholder="Starting point, player, cast or what you’d like to change" onChange={event => setIntent(event.target.value)} /></label>}
+        <details className="card background-section"><summary>Advanced reading options</summary>
+          <label>Reading strategy<select value={options.strategy} onChange={event => setOptions({ ...options, strategy: event.target.value as AdaptationOptions['strategy'] })}>
+            <option value="automatic">Automatic</option><option value="comprehensive">Comprehensive</option><option value="quick">Quick sampled reading</option>
+          </select></label>
+          <p>Automatic reviews document openings first for most modes. Continue reads the selected passages directly. Comprehensive reads every selected passage. Quick can miss details.</p>
+        </details>
+        {capturedRevision && <label className="check warning"><input type="checkbox" checked={replace} onChange={event => setReplace(event.target.checked)} />
+          Replace the saved originals and clear their local reading and draft. Accepted Background and Foundation stay in use.</label>}
+        {(session.sourcePreparationIssue || session.aiConnectionIssue || !online) && <p className="warning">{session.sourcePreparationIssue || session.aiConnectionIssue || 'Connect to the internet to read with Coauthor.'}</p>}
+      </> : <p>{large ? 'A separate generator can prepare a shorter, reviewed Background from this collection. Your current story stays as it is.' :
+        'Coauthor can use these notes directly after you add them to Background.'}</p>}
+      {mode === 'reference' && <details className="card background-section"><summary>{large ? 'Advanced · add original text' : 'Study first'}</summary>
+        {large && <><LargeWarning tokens={total} /><label className="check"><input type="checkbox" checked={ackRaw}
+          onChange={event => setAckRaw(event.target.checked)} /> Add originals to story requests, sync and copies</label>
+          <button type="button" className="outline" disabled={invalid || !ackRaw} onClick={() => void save('direct')}>Add originals to Background</button></>}
+        <p>Study first saves the original text to Background, then opens the Background Brief plan for your approval.</p>
+        <button type="button" className="outline" disabled={invalid || (large && !ackRaw)} onClick={() => void save('study')}>Study first</button>
+      </details>}
+    </>}
+    {view === 'generator' && <>
+      <p>This creates a separate generator and opens a preview of your selected material there. You choose how to use it before saving it. Your current story stays as it is.</p>
+      <label>Generator title<input value={generatorTitle} maxLength={180} onChange={event => setGeneratorTitle(event.target.value)} /></label>
+    </>}
+    {waiting && <p role="status">Working…</p>}
+    {limit && <p className="warning" role="alert">Use up to 20 MiB of decoded text and 300 parts.</p>}
+    {localError && <p className="warning" role="alert">{localError}</p>}
+  </BackgroundSheet>;
 }
 
 function BriefEditor({ initial, submit, cancel }: { initial: BriefSection[]; submit: (sections: BriefSection[]) => Promise<void> | void; cancel: () => void }) {
@@ -316,9 +387,11 @@ function BriefEditor({ initial, submit, cancel }: { initial: BriefSection[]; sub
   </form>;
 }
 
-export function BackgroundDialog({ session, source, panel, close, change, discuss, discussAdaptation, selectBrief, diagnostics }: {
+export function BackgroundDialog({ session, source, panel, close, saved, change, discuss, discussAdaptation, cards, createGenerator, diagnostics, reviewDraft }: {
   session: Session; source: Source; panel: BackgroundPanel; close: () => void; change: (panel: BackgroundPanel) => void;
-  discuss: (id?: string) => void; discussAdaptation: () => void; selectBrief: () => void; diagnostics: (chain: string) => void;
+  saved: () => void; cards: (draft?: ImportDraft) => void; createGenerator: (scope: string, seed: BackgroundSeed) => void;
+  discuss: (id?: string) => void; discussAdaptation: () => void; diagnostics: (chain: string) => void;
+  reviewDraft: React.RefObject<SourceReviewDraft | undefined>;
 }) {
   const { backgroundCandidate: candidate, backgroundRun: run, backgroundError: failure } = session.snapshot;
   const [editing, setEditing] = useState(false);
@@ -331,50 +404,61 @@ export function BackgroundDialog({ session, source, panel, close, change, discus
   const tokens = sourceTokens(parts);
   const capturedBrief = useRef(accepted?.revision).current;
   const capturedParts = useRef(backgroundBasis(source).parts).current;
-  const canAnalyze = parts.length > 0 && !!session.hasProvider() && !session.readOnly && !session.snapshot.adaptationRun;
+  const online = useOnline();
+  const canAnalyze = parts.length > 0 && !!session.hasProvider() && online && !session.readOnly &&
+    !session.snapshot.adaptationRun && !session.snapshot.driveConflicts[`2.1/${source.id}`];
   const analyze = () => {
-    selectBrief();
-    change({ view: 'progress', previousCandidate: candidate?.id, scope: panel.scope });
+    change({ view: 'progress', previousCandidate: candidate?.id, scope: source.id, afterAdd: 'afterAdd' in panel && panel.afterAdd });
     void session.analyzeBackground(comments, source.id);
   };
-  const analyzeAddedMaterial = () => accepted ? change({ view: 'regenerate' }) : analyze();
+  const closeStudy = 'afterAdd' in panel && panel.afterAdd ? saved : close;
   const reachedCandidate = panel.view === 'progress' && !run && !failure && candidate && candidate.id !== panel.previousCandidate;
   if (panel.scope && panel.scope !== source.id) return <Dialog title="Analyze background" close={close}>
     <p role="alert">The original story is no longer open. Reopen it to analyze its saved Background.</p>
   </Dialog>;
-  const prepare = source.kind === 'project' ? (seed: BackgroundImport, label?: string) => change({ view: 'adapt-source', seed, label, scope: source.id }) : undefined;
+  if (panel.view === 'add') return <GuidedImport session={session} source={source} seed={panel.seed} returning={panel.returning} close={close} saved={saved}
+    cards={cards} createGenerator={createGenerator} study={() => change({ view: accepted ? 'regenerate' : 'analyze', afterAdd: true })}
+    prepare={() => change({ view: 'adapt-source', scope: source.id })} />;
   if (panel.view === 'adapt-source' && source.kind === 'project') return <SourceAdaptationDialog
-    session={session} source={source} seed={panel.seed} seedLabel={panel.label} close={close} discuss={discussAdaptation} />;
+    session={session} source={source} manage={panel.manage} close={close} saved={saved} discuss={discussAdaptation} reviewDraft={reviewDraft} />;
   if (reference || panel.view === 'passage') return <Dialog title="Source passage" className="background-dialog" close={reference ? () => setReference(undefined) : close}>
     <Passage source={source} reference={reference ?? (panel as { reference: BackgroundReference }).reference} />
     {reference && <button type="button" onClick={() => setReference(undefined)}>Back to review</button>}
   </Dialog>;
-  if (panel.view === 'paste' || panel.view === 'part') {
-    const part = panel.view === 'part' ? panel.part : undefined;
-    return <Dialog title={part ? 'Background part' : 'Paste background'} className="background-dialog" close={close}>
-      <PartEditor part={part} otherBytes={sourceBytes(parts.filter(item => item.id !== part?.id))} scope={source.id} session={session} close={close}
-        prepare={!part && prepare ? (parts, label) => prepare({ parts, ignored: [], unreadable: [] }, label) : undefined}
-        analyze={!part && session.hasProvider() ? analyzeAddedMaterial : undefined} remove={part && (() =>
-        void session.changeBackground(source.id, capturedParts, items => items.filter(item => item.id !== part.id)).then(saved => { if (saved) close(); }))} />
+  if (panel.view === 'part') {
+    const part = panel.part;
+    return <Dialog title="Background part" className="background-dialog" close={close}>
+      <PartEditor part={part} otherBytes={sourceBytes(parts.filter(item => item.id !== part.id))} scope={source.id} session={session} close={close}
+        remove={() => void session.changeBackground(source.id, capturedParts, items => items.filter(item => item.id !== part.id)).then(saved => { if (saved) close(); })} />
     </Dialog>;
   }
-  if (panel.view === 'import') return <Dialog title="Import text or ZIP" className="background-dialog" close={close}>
-      <ImportEditor source={source} session={session} close={close} analyze={analyzeAddedMaterial} prepare={prepare} />
-  </Dialog>;
-  if (panel.view === 'analyze' || panel.view === 'regenerate') return <Dialog title={panel.view === 'regenerate' ? 'Regenerate background brief' : 'Analyze background'}
-    className="background-dialog" close={close}>
-    <form onSubmit={event => { event.preventDefault(); analyze(); }}>
+  if (panel.view === 'brief' && accepted) return <BackgroundSheet title="Background insights (Brief)" topic={3} close={close} actions={<div className="actions">
+    <button type="button" onClick={close}>Back</button>
+    <button type="button" className="outline" disabled={!parts.length || session.readOnly} onClick={() => discuss()}>Discuss with Coauthor</button>
+    <button type="button" className="outline" disabled={session.readOnly} onClick={() => change({ view: 'edit-brief' })}>Edit Brief</button>
+    <button type="button" className="primary" disabled={!parts.length || session.readOnly || !!run ||
+      !!session.snapshot.driveConflicts[`2.1/${source.id}`]} onClick={() => change({ view: 'regenerate' })}>Regenerate…</button>
+  </div>}>
+    <p>Accepted Brief · v{accepted.version} · ~{format(briefTokens(accepted.sections, accepted.corrections))} tokens</p>
+    {!accepted.coverage.complete && <details className="background-notice warning"><summary>Partial reading</summary>
+      <BriefRanges ranges={accepted.coverage.ranges} parts={parts} /></details>}
+    {accepted.sections.map(section => <SectionCard key={section.id} section={section} source={source} open={setReference} />)}
+    {accepted.corrections.length > 0 && <details className="card background-section"><summary>From you · retained corrections</summary>
+      {accepted.corrections.map(item => <p key={item.target}><strong>{item.title}</strong><br />{item.text || 'Earlier section removed'}</p>)}</details>}
+  </BackgroundSheet>;
+  if (panel.view === 'analyze' || panel.view === 'regenerate') return <BackgroundSheet topic={2} title={panel.view === 'regenerate' ? 'Regenerate background brief' : 'Study background'}
+    close={closeStudy} actions={<div className="actions"><button type="button" onClick={closeStudy}>Cancel</button>
+      <button type="submit" form="background-study" className="primary" disabled={!canAnalyze}>{panel.view === 'regenerate' ? 'Regenerate & review' : 'Analyze & review'}</button></div>}>
+    <form id="background-study" onSubmit={event => { event.preventDefault(); if (canAnalyze) analyze(); }}>
       <p>Coauthor will study the original material and choose focused readings. You can review the brief before accepting it.</p>
       {panel.view === 'regenerate' && <p>The accepted brief stays in use until you review and accept a replacement.</p>}
       <p className="muted">{partsLabel(parts.length)} · ~{format(tokens)} source tokens. Most readings use 3–5 requests. Large material can use up to 7 stages in batches, plus one possible retry per stage. Analysis uses your selected provider and may incur charges.</p>
       <LargeWarning tokens={tokens} />
       {panel.view === 'regenerate' && <label>Comments (optional)<textarea name="background-comments" value={comments} maxLength={8000}
         onChange={event => setComments(event.target.value)} placeholder="What should Coauthor revisit or pay closer attention to?" /></label>}
-      {!canAnalyze && <p className="muted">{session.aiConnectionIssue || 'Add background before analyzing.'}</p>}
-      <div className="actions background-dialog-actions"><button type="button" onClick={close}>Cancel</button>
-        <button className="primary" disabled={!canAnalyze}>{panel.view === 'regenerate' ? 'Regenerate & review' : 'Analyze & review'}</button></div>
+      {!canAnalyze && <p className="muted">{session.aiConnectionIssue || (!online ? 'Connect to the internet to read with Coauthor.' : 'Study is currently unavailable.')}</p>}
     </form>
-  </Dialog>;
+  </BackgroundSheet>;
   if (panel.view === 'edit-brief' && accepted) return <Dialog title="Edit background brief" className="background-dialog" close={close}>
     <p>Edits are retained as author guidance for future regeneration.</p>
     {session.snapshot.error && <p className="warning" role="alert">{session.snapshot.error}</p>}
@@ -391,7 +475,7 @@ export function BackgroundDialog({ session, source, panel, close, change, discus
       return item.text ? next?.text !== item.text : !!next;
     }) ?? [];
     const needsConfirmation = !candidate.coverage.complete || changedCorrections.length > 0;
-    return <Dialog title={editing ? 'Edit candidate' : 'Review background brief'} className="background-dialog" close={close}>
+    return <Dialog title={editing ? 'Edit candidate' : 'Review background brief'} className="background-dialog" close={closeStudy}>
       {editing ? <BriefEditor initial={candidate.sections} cancel={() => setEditing(false)} submit={sections => {
         session.editBackgroundCandidate(candidate, sections); setConfirmed(false); setEditing(false);
       }} /> : <>
@@ -412,24 +496,24 @@ export function BackgroundDialog({ session, source, panel, close, change, discus
           {changedCorrections.length ? 'I reviewed the changes against my retained corrections' : 'Accept the brief with partial source coverage'}</label>}
         {session.snapshot.error && <p className="warning" role="alert">{session.snapshot.error}</p>}
         <div className="actions background-dialog-actions">
-          <button type="button" disabled={waiting} onClick={() => { session.rejectBackground(candidate.id); close(); }}>Reject</button>
+          <button type="button" disabled={waiting} onClick={() => { session.rejectBackground(candidate.id); closeStudy(); }}>Reject</button>
           <button type="button" className="outline" disabled={!current || session.readOnly} onClick={() => { close(); discuss(candidate.id); }}>Discuss</button>
           <button type="button" className="outline" disabled={!current || waiting || session.readOnly} onClick={() => setEditing(true)}>Edit candidate</button>
           <button type="button" className="primary" disabled={!current || waiting || session.readOnly || (needsConfirmation && !confirmed)} onClick={async () => {
-            setWaiting(true); if (await session.acceptBackground(candidate)) close(); setWaiting(false);
+            setWaiting(true); if (await session.acceptBackground(candidate)) closeStudy(); setWaiting(false);
           }}>Accept brief</button>
         </div>
       </>}
     </Dialog>;
   }
-  return <Dialog title="Studying background" className="background-dialog" close={close}>
+  return <Dialog title="Studying background" className="background-dialog" close={closeStudy}>
     <div role="status">{failure ? <><p className="warning">{failure.message}</p><p>Your Background is saved. You can analyze it again later.</p></> : <p>{run ? (run.stages.length ? 'Coauthor is reading your background.' : 'Preparing saved material…') : 'Analysis ended before a candidate was ready.'}</p>}</div>
     {run && <ol className="background-progress">{run.stages.map((stage, index) => <li key={index}><strong>{stage}</strong>
       <small>{index === run.stages.length - 1 ? 'In progress' : 'Done'}</small></li>)}</ol>}
     <div className="actions background-dialog-actions">
       {failure?.chain && <button type="button" className="outline" onClick={() => diagnostics(failure.chain!)}>Analysis diagnostics</button>}
-      {run && !failure && <button type="button" className="outline" onClick={() => { session.cancelBackground(); close(); }}>Cancel analysis</button>}
-      <button type="button" className="primary" onClick={close}>{run && !failure ? 'Keep working' : 'Close'}</button>
+      {run && !failure && <button type="button" className="outline" onClick={() => { session.cancelBackground(); closeStudy(); }}>Cancel analysis</button>}
+      <button type="button" className="primary" onClick={closeStudy}>{run && !failure ? 'Keep working' : 'Close'}</button>
     </div>
   </Dialog>;
 }

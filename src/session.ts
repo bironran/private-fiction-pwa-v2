@@ -27,7 +27,7 @@ import { sameReviewedGeneratorMaterial, type StoryCopySelection } from './prepar
 import type { PortableStory } from './transfer';
 import { preserveTurnDiscussion, previewRemoval, removeLatest, restoreLatest, sameRemoval, turnDiscussion } from './turnRevision';
 import { adaptationBasis, analysisKey, candidatePacket, corpusAnchorPosition, corpusDocumentKeys, corpusRecordKeys, corpusRecipe,
-  evidenceRecordKeys, extractionPacket, matchingSurvey, planAdaptation, prepareCollection, rangeLabel, reductionPacket, reviewAdaptation, sameAdaptationIntent, stageInputLimit, surveyPacket,
+  evidenceRecordKeys, extractionPacket, matchingSurvey, planAdaptation, prepareCollection, rangeLabel, reductionPacket, reviewAdaptation, sameAdaptationIntent, stageInputLimit, surveyPacket, validateAdaptationIntent,
   type AdaptationOptions, type AdaptationPacket, type AdaptationPlan, type AdaptationReview, type AdaptationStep, type CorpusManifest,
   type CorpusRecord, type CorpusSnapshot, type EvidenceRecord } from './sourceAdaptation';
 
@@ -1010,7 +1010,7 @@ export class Session {
       this.pausedRebuild = undefined;
       const scope = entry.id;
       const loading = this.loadingDerived = this.repo.derived(scope);
-      this.emit({ source, sourceCollection, sourceCollectionIssue, adaptationDraft: sourceCollection?.manifest.job?.options,
+      this.emit({ source, sourceCollection, sourceCollectionIssue, adaptationDraft: sourceCollection?.manifest.job?.options ?? sourceCollection?.manifest.initialOptions,
         drafts: recovered, derived: emptyDerived(), damaged: false, stream: undefined, error: '', needsAIConnection: false, quotaSaveFailed: false,
         ...(this.state.syncNotice?.stream === this.syncDiagnostics.streamAlias(stream) && { syncNotice: undefined }) });
       this.openDrafts.set(scope, recovered);
@@ -1456,12 +1456,15 @@ export class Session {
     } finally { this.changingCollection = false; }
   }
 
-  async saveCollection(scope: string, label: string, parts: BackgroundPart[], expected?: string) {
+  async saveCollection(scope: string, label: string, parts: BackgroundPart[], expected?: string, options?: AdaptationOptions) {
+    if (options) validateAdaptationIntent(options);
     await this.changeCollection(scope, saved => {
       if (saved?.manifest.revision !== expected) throw new Error('The local collection changed. Reopen it before making changes.');
       const { manifest, records } = prepareCollection(label, parts);
+      if (options) manifest.initialOptions = { mode: options.mode, intent: options.intent.trim(), strategy: options.strategy, useSaved: false };
       return { manifest, added: records, removed: saved && corpusRecordKeys(saved.manifest) };
     });
+    if (options && this.sourcePreparationCurrent(scope)) this.setAdaptationDraft(this.state.sourceCollection!.manifest.initialOptions!);
   }
 
   async removeCollection(scope: string, expected: string, analysisOnly = false) {
@@ -1519,6 +1522,7 @@ export class Session {
   }
 
   async prepareAdaptation(scope: string, options: AdaptationOptions) {
+    validateAdaptationIntent(options);
     if (!this.sourcePreparationCurrent(scope) || this.busy('background-analysis') || this.changingCollection) {
       throw new Error('Source preparation is unavailable while another analysis or local change is active.');
     }
@@ -1534,7 +1538,7 @@ export class Session {
         !same(adaptationBasis(source), adaptationBasis(this.state.source!))) {
       throw new Error('The source or author material changed. Review a new plan.');
     }
-    const plan = planAdaptation(scope, snapshot, texts, source, model, { ...options, intent: options.intent.trim().slice(0, 4000) });
+    const plan = planAdaptation(scope, snapshot, texts, source, model, options);
     this.pendingAdaptationPlan = plan;
     return plan;
   }
@@ -2562,6 +2566,11 @@ export class Session {
   }
 
   hasProvider() { return !this.aiConnectionIssue; }
+
+  get backgroundContextBudget() {
+    try { return backgroundInputBudget(resolveModel(this.state.globals.settings, 'narrative'), 'narrative'); }
+    catch { return undefined; }
+  }
 
   private schedule(delay = 850) {
     clearTimeout(this.timer);

@@ -1,3 +1,5 @@
+import { BackgroundSheet } from './BackgroundGuide';
+import type { SourceReviewDraft } from './SourceAdaptationDialog';
 import { environment } from './environment';
 import { BackgroundDialog, BackgroundReference, type FoundationView } from './BackgroundPane';
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
@@ -22,6 +24,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
   const [foundationView, selectFoundation] = useState<FoundationView>('foundation');
   const [overlay, setOverlay] = useState<Overlay>(() => ({ panel: newVault ? { kind: 'guide', entry: 'welcome' } : undefined, parents: [] }));
   const panel = !overlay.scope || overlay.scope === source?.id ? overlay.panel : undefined;
+  const sourceReviewDraft = useRef<SourceReviewDraft | undefined>(undefined);
   const [reviewDraft, setReviewDraft] = useState<ReviewDraft>();
   const [split, setSplit] = useState<Partial<Record<Workspace, number>>>({});
   const [seen, setSeen] = useState<string>();
@@ -158,6 +161,17 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
       (panel.target === 'story' ? newStory : newGenerator).current?.focus({ preventScroll: true });
     });
   }
+  function finishBackground() {
+    const parent = overlay.parents.at(-1);
+    if (parent?.kind !== 'references') { closePanel(); return; }
+    const parents = overlay.parents.slice(0, -1);
+    const origin = parents.pop();
+    const saved = session.snapshot.source;
+    if (origin?.kind === 'review-story' && saved) {
+      setReviewDraft(draft => draft?.source.id === saved.id ? { ...draft, source: saved } : draft);
+    }
+    setOverlay(value => value.panel === panel ? { ...value, panel: origin, parents } : value);
+  }
   function reviewStory(fromPreparation = false) {
     if (!source || source.kind !== 'project') return;
     closeMenu();
@@ -190,6 +204,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
   async function openSource(entry?: Entry) {
     if (menus.current) menus.current.open = false;
     if (entry?.id !== source?.id) {
+      sourceReviewDraft.current = undefined;
       selectFoundation('foundation');
       setOverlay({ parents: [] });
       setReviewDraft(undefined);
@@ -331,7 +346,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
           }} />
         {work === 'writing' ? <ConversationPane key="writing" session={session} source={source} active={pane === 'coauthor'} open={openPanel} workspace="writing" jump={jump} /> :
           <DevelopmentPane key={view} session={session} source={source} active={pane === 'ideas' || pane === 'memory'} open={openPanel} view={view} choose={choose}
-            foundationView={foundationView} selectFoundation={selectFoundation} discussBackground={discussBackground} />}
+            foundationView={foundationView} selectFoundation={selectFoundation} />}
       </div>
     </>}
     {source && state.driveConflicts[`2.1/${source.id}`] && !state.error && !state.syncNotice && !session.draftSaveFailed && !session.editSaveFailed && <div className="error-toast" role="status">
@@ -376,18 +391,21 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
       <ReviewStory source={source} session={session} close={closePanel} edit={drillPanel} draft={reviewDraft} change={setReviewDraft}
         created={() => { setReviewDraft(undefined); setOverlay({ parents: [] }); switchWorkspace('writing'); }} />}
     {panel?.kind === 'quick-setup' && source?.kind === 'story' && <QuickStorySetup source={source} session={session} close={closePanel} edit={drillPanel} />}
-    {panel?.kind === 'references' && source && <PreparationDetail title="Background & reference" close={closePanel}>
-      <BackgroundReference source={source} session={session} view={foundationView === 'brief' ? 'brief' : 'background'} choose={selectFoundation}
-        open={panel => drillPanel({ kind: 'background', panel })} importCard={() => drillPanel({ kind: 'character-cards', from: 'background' })}
-        discuss={discussBackground} diagnostics={chain => drillPanel({ kind: 'diagnostics', chain })} />
-    </PreparationDetail>}
+    {panel?.kind === 'references' && source && <BackgroundSheet title="Background & reference" topic={0} close={closePanel}
+      actions={<button type="button" onClick={closePanel}>Back</button>}>
+      <BackgroundReference source={source} session={session} open={panel => drillPanel({ kind: 'background', panel })}
+        diagnostics={chain => drillPanel({ kind: 'diagnostics', chain })} />
+    </BackgroundSheet>}
     {panel?.kind === 'discussion-summary' && source && <DiscussionSummaryReview source={source} session={session} close={closePanel} />}
     {panel?.kind === 'starting-ideas' && source && <PreparationDetail title="Starting ideas" close={closePanel}>
       {source.ideas.length ? <ul>{source.ideas.map(idea => <li key={idea.id}><small>{idea.state}</small><p>{idea.text}</p></li>)}</ul> : <p>No saved ideas yet.</p>}
     </PreparationDetail>}
     {panel?.kind === 'background' && source && <BackgroundDialog key={source.id} panel={panel.panel} session={session} source={source}
       close={closePanel} change={panel => replacePanel({ kind: 'background', panel })} discuss={discussBackground} discussAdaptation={goToDiscussion}
-      selectBrief={() => { selectFoundation('brief'); if (!overlay.parents.length) choose('memory'); }}
+      saved={finishBackground} reviewDraft={sourceReviewDraft}
+      cards={returning => setOverlay(value => ({ ...value, panel: { kind: 'character-cards', from: 'background' },
+        parents: returning ? [...value.parents, { kind: 'background', panel: { view: 'add', returning, scope: source.id } }] : value.parents }))}
+      createGenerator={(scope, seed) => onCreated(scope, { kind: 'background', panel: { view: 'add', seed, scope } })}
       diagnostics={chain => drillPanel({ kind: 'diagnostics', chain })} />}
     {panel && <Panels key={panel.kind} panel={panel} open={overlay.parents.length ? replacePanel : openPanel} drill={drillPanel} close={closePanel}
       session={session} title={title} lock={lock} switchWorkspace={switchWorkspace} onCreated={onCreated} />}

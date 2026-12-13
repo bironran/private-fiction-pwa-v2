@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type ReactNode, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode, type KeyboardEvent } from 'react';
 
 export function Dialog({ title, heading = title, subtitle, className, id, headerAction, close, closeButton = close, children }: {
   title: string; heading?: ReactNode; subtitle?: string; className?: string; id?: string; headerAction?: ReactNode;
@@ -33,6 +33,19 @@ export function shortcuts(event: KeyboardEvent<HTMLTextAreaElement>) {
   }
 }
 
+function subscribeOnline(update: () => void) {
+  window.addEventListener('online', update);
+  window.addEventListener('offline', update);
+  return () => {
+    window.removeEventListener('online', update);
+    window.removeEventListener('offline', update);
+  };
+}
+
+export function useOnline() {
+  return useSyncExternalStore(subscribeOnline, () => navigator.onLine);
+}
+
 export function useViewport() {
   useEffect(() => {
     const viewport = window.visualViewport;
@@ -57,7 +70,7 @@ export function useViewport() {
         // Mobile browsers can pan the visual viewport while keeping the layout viewport fixed.
         root.style.setProperty('--available-height', `${height}px`);
         root.style.setProperty('--available-top', `${viewport?.offsetTop ?? 0}px`);
-        const guide = editing && focus.closest<HTMLElement>('.guide-content');
+        const guide = editing && focus.closest<HTMLElement>('.guide-content, .background-sheet-body');
         if (guide) {
           const field = focus.getBoundingClientRect();
           const visible = guide.getBoundingClientRect();

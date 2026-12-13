@@ -24,12 +24,21 @@ export const adaptationModes = {
     label: 'Replay the original story', description: 'Play through the original storyline. You can change events through your choices.',
     instruction: 'Preserve adopted pre-start history, starting conditions and the meaningful causal trajectory. Keep upcoming source beats and reveal dependencies writer-facing and conditional. If player choices break a dependency, adapt without forcing the beat or undoing the choice. Preserve current individual knowledge and reserved agency. Avoid recreating the source prose.',
   },
+  custom: {
+    label: 'Custom story direction', description: 'Describe your own way to use the material.',
+    instruction: 'Use the author’s free-form intent as the creative brief. Do not map it to a preset. Identify which parts of the source serve that intent and which should remain reference or be left out. Distinguish explicit author choices from interpretations and open questions. Preserve the current agreement, individual knowledge and reserved agency. Keep possible future developments conditional and writer-facing. Propose a focused Foundation addition for author review.',
+  },
 } as const;
 export type AdaptationMode = keyof typeof adaptationModes;
 export type ReadingStrategy = 'automatic' | 'comprehensive' | 'quick';
 export type AdaptationOptions = { mode: AdaptationMode; intent: string; strategy: ReadingStrategy; useSaved: boolean; documents?: number[];
   readingOverrides?: Record<number, number> };
 export const defaultAdaptation: AdaptationOptions = { mode: 'reference', intent: '', strategy: 'automatic', useSaved: false };
+export function validateAdaptationIntent({ mode, intent }: Pick<AdaptationOptions, 'mode' | 'intent'>) {
+  if (!Object.hasOwn(adaptationModes, mode)) throw new Error('Choose a supported way to use the material.');
+  if (typeof intent !== 'string' || intent.length > 4000) throw new Error('Use up to 4,000 characters for your intent.');
+  if (mode === 'custom' && !intent.trim()) throw new Error('Describe how you would like to use the material.');
+}
 export const sameAdaptationIntent = (original: Pick<AdaptationOptions, 'mode' | 'intent'>, current?: AdaptationOptions) =>
   !current || original.mode === current.mode && original.intent === current.intent.trim();
 
@@ -55,6 +64,7 @@ type Recommendation = { through: number; reason: string };
 type Survey = { mode: AdaptationMode; intent: string; model: string; recommendations: Record<number, Recommendation> };
 export type CorpusManifest = {
   revision: string; label: string; bytes: number; documents: Document[];
+  initialOptions?: AdaptationOptions;
   survey?: Survey;
   evidence?: { recipe: number; model: AnalysisModel; readings: Record<string, CorpusRange[]>; synthesis?: { basis: string; done: string[] } };
   job?: { id: string; options: AdaptationOptions; attempted: number; input: number; output: number; pending: number; completed: number; planned: number; finished?: boolean; analysisModel: string };
@@ -94,6 +104,18 @@ export const evidenceRecordKeys = (manifest: CorpusManifest) =>
     .map(key => analysisKey(manifest.revision, key));
 export const corpusRecordKeys = (manifest: CorpusManifest) =>
   [...manifest.documents.flatMap((_, index) => corpusDocumentKeys(manifest, index)), ...evidenceRecordKeys(manifest)];
+
+export function restoreAdaptationOptions(manifest: CorpusManifest) {
+  // The originals and source-neutral findings remain available if this reader does not support a saved intent.
+  function supported<T>(entry: T | undefined, options: (entry: T) => Pick<AdaptationOptions, 'mode' | 'intent'>) {
+    if (!entry) return undefined;
+    try { validateAdaptationIntent(options(entry)); return entry; }
+    catch { return undefined; }
+  }
+  return { ...manifest, initialOptions: supported(manifest.initialOptions, value => value),
+    survey: supported(manifest.survey, value => value), job: supported(manifest.job, value => value.options),
+    candidate: supported(manifest.candidate, value => value.options) };
+}
 
 export function corpusCoverage(manifest: CorpusManifest, input = Object.values(manifest.evidence?.readings ?? {}).flat()) {
   const covered: CorpusRange[] = [];
@@ -156,7 +178,7 @@ export type AdaptationCandidate = {
 export type AdaptationPlan = {
   scope: string; manifestVersion: number; collection: string; model: AnalysisModel; options: AdaptationOptions;
   basis: AdaptationBasis; strategy: 'Direct' | 'Comprehensive' | 'Quick sampled' | 'Saved analysis' | 'Opening excerpts' | 'Recommended reading';
-  steps: AdaptationStep[]; tree: string; expectedCoverage: CorpusCoverage; remaining: number;
+  steps: AdaptationStep[]; tree: string; expectedCoverage: CorpusCoverage; selectedCoverage?: CorpusCoverage; remaining: number;
   maxCalls: number; input: number; output: number; readings: number; reductions: number; priorModel?: string; recipe: number;
 };
 
@@ -316,6 +338,8 @@ function orderedReadIds(readings: Record<string, CorpusRange[]>) {
 }
 
 export function planAdaptation(scope: string, snapshot: CorpusSnapshot, texts: BackgroundPart[], source: Source, model: AnalysisModel, options: AdaptationOptions): AdaptationPlan {
+  validateAdaptationIntent(options);
+  options = { ...options, intent: options.intent.trim() };
   const { manifest } = snapshot;
   const evidence = manifest.evidence;
   const compatible = evidence?.recipe === corpusRecipe;
@@ -357,6 +381,7 @@ export function planAdaptation(scope: string, snapshot: CorpusSnapshot, texts: B
   const chunks = saved ? [] : readChunks(manifest, texts, model.budget);
   const selected = saved ? [] : selectedReads(chunks, options, limits);
   if (!saved && !selected.length) throw new Error('Choose at least one document and set how many passages to read.');
+  const selectedCoverage = corpusCoverage(manifest, [...Object.values(existing).flat(), ...selected.flatMap(read => read.ranges)]);
   const missing = selected.filter(read => !existing[read.id]);
   const reads = missing.slice(0, stepsPerBatch);
   const expected = { ...existing, ...Object.fromEntries(reads.map(read => [read.id, read.ranges])) };
@@ -379,7 +404,7 @@ export function planAdaptation(scope: string, snapshot: CorpusSnapshot, texts: B
     }
   }
   return {
-    ...base, strategy, steps, tree, expectedCoverage, remaining, maxCalls: steps.length * 2,
+    ...base, strategy, steps, tree, expectedCoverage, selectedCoverage, remaining, maxCalls: steps.length * 2,
     input: steps.reduce((sum, step) => sum + 2 * stageInputLimit(step, model), 0),
     output: steps.length * 2 * outputAllowance, readings: reads.length, reductions: steps.filter(step => step.kind === 'merge').length,
     priorModel: evidence && evidence.model.fingerprint !== model.fingerprint ? evidence.model.label : undefined,
@@ -528,6 +553,7 @@ function distilledPart(manifest: CorpusManifest, candidate: AdaptationCandidate,
     `Source evidence · ${provenance.join('; ')}\n\n${section.text.trim()}`, 'supplement');
 }
 export function reviewAdaptation(source: Source, manifest: CorpusManifest, candidate: AdaptationCandidate, review: AdaptationReview) {
+  validateAdaptationIntent(candidate.options);
   if (!same(candidate.basis, adaptationBasis(source))) throw new Error('The saved Background, Brief, Foundation or author agreement changed. Prepare a new candidate from saved analysis.');
   if (partialCandidate(candidate) && !review.acknowledgeCoverage) throw new Error('Acknowledge the limits of this reading before accepting.');
   if (!review.referenceOnly && candidate.options.mode !== 'reference' && (!review.direction.trim() || candidate.conflicts.length && !review.resolvedConflicts)) {

@@ -5,7 +5,7 @@ import { makeVault, unlockVault, VaultCipher, type Envelope, type Header } from 
 import { emptyDerived, emptyDrafts, initialGlobals, same, type Activity, type Derived, type Drafts, type Globals, type Source } from './domain';
 import { SyncDiagnostics, syncFailure, type PendingStream, type SyncContext } from './syncDiagnostics';
 import { decodeRecord, encodeRecord } from './recordWire';
-import { corpusRecordKeys, type CorpusManifest, type CorpusRecord, type CorpusSnapshot } from './sourceAdaptation';
+import { corpusRecordKeys, restoreAdaptationOptions, type CorpusManifest, type CorpusRecord, type CorpusSnapshot } from './sourceAdaptation';
 
 export const databaseName = environment.database;
 const databaseVersion = 2;
@@ -646,7 +646,7 @@ export class Repository {
   async sourceCollection(id: string): Promise<CorpusSnapshot | undefined> {
     const key = corpusKey(id);
     const record = await this.local.get<Envelope>(key);
-    if (record) return { version: record.revision, manifest: await this.cipher.open<CorpusManifest>(record, key) };
+    if (record) return { version: record.revision, manifest: restoreAdaptationOptions(await this.cipher.open<CorpusManifest>(record, key)) };
   }
 
   async sourcePreparationRecords<T>(id: string, suffixes: string[]): Promise<T[]> {

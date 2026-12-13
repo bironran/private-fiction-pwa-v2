@@ -12,7 +12,7 @@ export const chapters = [
   { id: 'generators', title: 'Create and reuse story generators with your Coauthor', icon: 'copy' },
 ] as const satisfies readonly { id: string; title: string; icon: IconName }[];
 
-export function GuideChapter({ chapter }: { chapter: number }) {
+export function GuideChapter({ chapter, existingMaterial }: { chapter: number; existingMaterial: () => void }) {
   switch (chapter) {
     case 0: return <>
       <p>Each story has its own narrative, characters, ideas, memory and creative partnership.</p>
@@ -70,7 +70,8 @@ export function GuideChapter({ chapter }: { chapter: number }) {
       <p className="card guide-example">Mara is a retired detective in a small coastal town. She hides her anxiety behind dry humor. Keep dialogue understated and tension gradual.</p>
       <p>Edit the foundation yourself, or ask Coauthor in Writing or Brainstorm to suggest changes. Review changes before accepting them. Brainstorm gives you room to develop the larger foundation.</p>
       <h4>Background material</h4>
-      <p>Open <strong>Background</strong> to bring in existing material about your world. Review the Brief before using it. Coauthor can use the reviewed context to explore new directions with you.</p>
+      <p>Open <strong>Background &amp; reference</strong> to add existing material. <strong>Background insights (Brief)</strong> is optional study of saved Background.</p>
+      <button type="button" className="guide-link" onClick={existingMaterial}>Writing with existing material</button>
       <h4>Remembered details</h4>
       <p>Private Fiction automatically remembers useful details as your story develops. Memory catches up independently of writing.</p>
       <p className="guide-note"><small>Remembered detail</small><br />Mara keeps a spare key beneath the garden bench.</p>
@@ -107,17 +108,8 @@ export function GuideChapter({ chapter }: { chapter: number }) {
       <p><strong>Review &amp; create story</strong> shows the saved essentials and lets you choose whether to include the opening, Background and Brief, starting ideas, and accepted discussion summaries. On narrow screens the header says <strong>Create story</strong>. Edit the title or revisit any row before you create the independent story.</p>
       <p>Use <strong>Summarize</strong> beside <strong>Discuss</strong>, or open <strong>Discussion summary</strong> in preparation and review. Edit and accept the summary to carry decisions and questions forward. Accepted summaries are included by default. If you discuss more afterward, the review shows that newer details may stay in the generator.</p>
       <h4>Adapt an existing story or world</h4>
-      <p>Open <strong>Background &amp; reference</strong> from preparation, Memory or creation review. Choose <strong>Adapt source material…</strong> and add pasted text, text files or a ZIP. Select a mode and describe where you want to start, who you’ll play or what you’d like to change. The same entry shows the selected mode, saved coverage and whether there is distilled material to review.</p>
-      <ul>
-        <li><strong>Continue the story</strong> begins after the ending or point you choose.</li>
-        <li><strong>Analyze as reference</strong> uses the material for lore, portrayal or inspiration.</li>
-        <li><strong>Same world, new story</strong> keeps the setting while you develop a new cast and plot.</li>
-        <li><strong>Same characters, new plot</strong> keeps the chosen cast as they are at your starting point.</li>
-        <li><strong>Replay the original story</strong> follows the original trajectory while your choices can change what happens. Future beats are planning for the writer.</li>
-      </ul>
-      <p>Automatic reading reviews the beginning of every document for modes such as Same world, new story. You can change which documents to read and how far to read into each before confirming the analysis. Continue the story reads the chosen scope. Comprehensive covers every selected passage. Quick samples the collection and can miss important developments.</p>
-      <p>Review the call and token estimates before sending material to your chosen provider. Its charges may vary. You can pause and confirm a new plan for the remaining work, or reuse saved findings for another starting point or mode.</p>
-      <p>Source files, findings and unaccepted candidates stay encrypted on this device. Review the proposed distilled Background and Foundation direction before accepting. Accepted material can travel with the stories you create. You can then ask for a <strong>Background Brief</strong> to study the saved Background. A <strong>discussion summary</strong> records the conversation you had with Coauthor.</p>
+      <p>Open <strong>Background &amp; reference</strong> from preparation, Memory or creation review to bring in existing material and choose how to use it.</p>
+      <button type="button" className="guide-link" onClick={existingMaterial}>Writing with existing material</button>
       <h4>Set up a new story</h4>
       <p><strong>New story</strong> opens Writing with optional setup for POV, Coauthor, Foundation and existing material. Choose <strong>Start writing</strong> when ready. <strong>Story setup…</strong> in the story menu opens it again. In Settings, <strong>Show setup for new stories</strong> controls whether it opens automatically.</p>
       <p><strong>You’re ready to write.</strong> Start with a sentence, a fully developed world, or an idea you’d like to explore.</p>

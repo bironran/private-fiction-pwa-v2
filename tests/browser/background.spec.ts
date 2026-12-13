@@ -119,11 +119,12 @@ async function setup(page: Page, title: string) {
   await page.getByRole('dialog', { name: 'Prepare your story' }).getByRole('button', { name: 'Continue brainstorming' }).click();
 }
 const memory = (page: Page) => page.getByRole('region', { name: 'Memory', exact: true });
-const material = (page: Page, view: string) => page.getByRole('navigation', { name: 'Background & reference' }).getByRole('button', { name: view, exact: true });
+const material = (page: Page) => memory(page).locator('.background-hub');
+const insights = (page: Page) => dialog(page, 'Background insights (Brief)');
 async function chooseMaterial(page: Page, view: 'Background' | 'Brief') {
-  const tab = material(page, view);
-  if (!(await tab.isVisible())) await memory(page).locator('.memory-disclosure > summary').filter({ hasText: 'Background & reference' }).click();
-  await tab.click();
+  if (await insights(page).isVisible()) await insights(page).getByRole('button', { name: 'Back', exact: true }).click();
+  if (!(await material(page).isVisible())) await memory(page).locator('.memory-disclosure > summary').filter({ hasText: 'Background & reference' }).click();
+  if (view === 'Brief' && await button(page, 'View insights').isVisible()) await button(page, 'View insights').click();
 }
 const dialog = (page: Page, name: string) => page.getByRole('dialog', { name, exact: true });
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
@@ -135,17 +136,27 @@ async function capture(page: Page, name: string) {
     await page.screenshot({ path: `${dir}/${name}.png` });
   }
 }
-async function paste(page: Page, title: string, text: string) {
+async function openPaste(page: Page) {
+  await button(page, '+ Add background').click();
   await button(page, 'Paste text').click();
-  await dialog(page, 'Paste background').getByLabel('Title').fill(title);
+}
+async function referenceRoute(page: Page) {
+  await button(page, 'Review material').click();
+  await dialog(page, 'Use your material').getByRole('button', { name: 'Continue', exact: true }).click();
+}
+async function paste(page: Page, title: string, text: string) {
+  await openPaste(page);
+  await dialog(page, 'Paste text').getByLabel('Title').fill(title);
   await page.getByLabel('Background text').fill(text);
-  const original = page.getByRole('checkbox', { name: 'Add original to Background for story requests and sync' });
-  if (await original.isVisible()) {
-    await expect(button(page, 'Save background')).toBeDisabled();
-    await original.check();
+  await referenceRoute(page);
+  if (await button(page, 'Add to background').isVisible()) await button(page, 'Add to background').click();
+  else {
+    await page.getByText('Advanced · add original text').click();
+    await expect(button(page, 'Add originals to Background')).toBeDisabled();
+    await page.getByRole('checkbox', { name: 'Add originals to story requests, sync and copies' }).check();
+    await button(page, 'Add originals to Background').click();
   }
-  await button(page, 'Save background').click();
-  await expect(dialog(page, 'Paste background')).toHaveCount(0);
+  await expect(button(page, '+ Add background')).toBeVisible();
 }
 async function brainstorm(page: Page, text: string) {
   const pane = page.getByTestId('coauthor-pane');
@@ -175,21 +186,23 @@ test('mixed Background and Brief survive generator setup and reach first writing
   await setup(page, 'The Shoreward Archipelago');
   await button(page, 'Memory').click();
   await chooseMaterial(page, 'Background');
-  await button(page, 'Paste text').click();
-  await expect(dialog(page, 'Paste background')).toBeVisible();
+  await openPaste(page);
+  await expect(dialog(page, 'Paste text')).toBeVisible();
   await page.keyboard.press('Escape');
   const geometry = await fixed(page);
   await capture(page, 'desktop-light-empty');
   const parts = await Promise.all(archiveNames.map(async name => [name, new Uint8Array(await readFile(new URL(`mirror-gates/${name}`, fixtures)))] as const));
   const zipped = zipSync(Object.fromEntries([...parts, ['.DS_Store', new Uint8Array([1])], ['__MACOSX/._part.txt', new Uint8Array([1])], ['notes.bin', new Uint8Array([1])]]));
-  await button(page, 'Import text or ZIP').click();
+  await button(page, '+ Add background').click();
+  await button(page, 'Import files').click();
   await page.getByLabel('Text files or ZIP').setInputFiles({ name: 'mixed-originals.zip', mimeType: 'application/zip', buffer: Buffer.from(zipped) });
-  const preview = dialog(page, 'Import text or ZIP');
+  const preview = dialog(page, 'Import files');
   await expect(preview.getByRole('listitem')).toHaveCount(5);
   expect((await preview.getByRole('listitem').allTextContents()).slice(0, 2).join(' ')).toMatch(/part-2\.txt.*part-11\.txt/);
   await preview.getByRole('button', { name: 'Move world/01-rules.txt up', exact: true }).click();
   await capture(page, 'desktop-light-import');
-  await button(page, 'Import only').click();
+  await referenceRoute(page);
+  await button(page, 'Add to background').click();
   const voice = await readFile(new URL('character-voices.txt', fixtures), 'utf8') + '\n\n' +
     Array.from({ length: 109 }, (_, index) => `Registry ${index + 1}. Ferrymen mark their shore in the first column. The names of the petitioners are recorded only if a witness agrees to sign.\n\n`).join('');
   await paste(page, 'Voice reference', voice);
@@ -197,8 +210,8 @@ test('mixed Background and Brief survive generator setup and reach first writing
   expect(mock.captured).toEqual([]);
   expect(await fixed(page)).toEqual(geometry);
   mock.rejectAnchor();
-  await button(page, 'Analyze & review').click();
-  await dialog(page, 'Analyze background').getByRole('button', { name: 'Analyze & review' }).click();
+  await button(page, 'Study background').click();
+  await dialog(page, 'Study background').getByRole('button', { name: 'Analyze & review' }).click();
   const review = dialog(page, 'Review background brief');
   await expect(review).toBeVisible();
   const initial = mock.captured.filter(item => ['plan', 'focus', 'integrate'].includes(item.stage));
@@ -241,9 +254,9 @@ test('mixed Background and Brief survive generator setup and reach first writing
   await page.getByTestId('coauthor-pane').getByRole('button', { name: 'Discuss', exact: true }).click();
   await expect.poll(() => mock.captured.find(item => item.stage === 'brainstorm')?.input.backgroundBriefCandidate?.status).toContain('Unaccepted');
   await expect.poll(() => mock.captured.find(item => item.stage === 'brainstorm')?.input.backgroundBrief).toBeUndefined();
-  await button(page, 'Review candidate').click();
+  await button(page, 'Review Brief').click();
   await button(page, 'Accept brief').click();
-  await expect(memory(page).getByText('Accepted brief · v1')).toBeVisible();
+  await expect(memory(page).getByText('Accepted Brief · v1')).toBeVisible();
   await page.getByLabel('App menu').click();
   await button(page, 'Diagnostics').click();
   const diagnostics = dialog(page, 'Action diagnostics');
@@ -253,6 +266,7 @@ test('mixed Background and Brief survive generator setup and reach first writing
   await capture(page, 'desktop-light-accepted');
   await theme(page, 'Dark');
   await capture(page, 'desktop-dark-accepted');
+  await chooseMaterial(page, 'Brief');
   await button(page, 'Discuss with Coauthor').click();
   await page.getByLabel('Brainstorm draft').fill('Let Iria become warmer when she speaks in private.');
   await page.getByTestId('coauthor-pane').getByRole('button', { name: 'Discuss', exact: true }).click();
@@ -260,7 +274,8 @@ test('mixed Background and Brief survive generator setup and reach first writing
   await expect(proposal).toContainText(correction);
   await expect(proposal).toContainText(initialVoice);
   await proposal.getByRole('button', { name: 'Accept', exact: true }).click();
-  await expect(memory(page).getByText('Accepted brief · v2')).toBeVisible();
+  await expect(memory(page).getByText('Accepted Brief · v2')).toBeVisible();
+  if (!(await insights(page).isVisible())) await chooseMaterial(page, 'Brief');
   await button(page, 'Regenerate…').click();
   await page.getByLabel('Comments (optional)').fill('Keep the audience distinction.');
   await button(page, 'Regenerate & review').click();
@@ -277,7 +292,7 @@ test('mixed Background and Brief survive generator setup and reach first writing
   await expect(button(page, 'Accept brief')).toBeDisabled();
   await review.getByRole('checkbox').check();
   await button(page, 'Accept brief').click();
-  await expect(memory(page).getByText('Accepted brief · v3')).toBeVisible();
+  await expect(memory(page).getByText('Accepted Brief · v3')).toBeVisible();
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await page.getByLabel('App menu').click();
   await button(page, 'Diagnostics').click();
@@ -319,9 +334,9 @@ test('mixed Background and Brief survive generator setup and reach first writing
   await button(page, 'Accept memory change').click();
   await expect(page.getByLabel('Foundation', { exact: true })).toHaveValue(charter);
   await expect(page.getByLabel('Opening', { exact: true })).toHaveValue('');
-  await chooseMaterial(page, 'Brief');
-  await expect(memory(page).getByText('Accepted brief · v3')).toBeVisible();
-  await expect(memory(page).locator('.background-notice.warning')).toHaveCount(0);
+  await chooseMaterial(page, 'Background');
+  await expect(memory(page).getByText('Accepted Brief · v3')).toBeVisible();
+  await expect(memory(page).locator('.background-hub .card .warning')).toHaveCount(0);
   await button(page, 'Use as project opening').click();
   await expect(page.getByLabel('Opening', { exact: true })).toHaveValue(opening);
   await brainstorm(page, 'Change only Iria’s private voice line.');
@@ -333,9 +348,9 @@ test('mixed Background and Brief survive generator setup and reach first writing
   const latestFoundation = charter.replace('Keep Iria direct in private.', 'Keep Iria terse in private.') + '\n\n' + departure;
   await page.getByLabel('Foundation', { exact: true }).fill(latestFoundation);
   await memory(page).getByRole('button', { name: 'Save foundation' }).click();
-  await chooseMaterial(page, 'Brief');
-  await expect(memory(page).getByText('Accepted brief · v3')).toBeVisible();
-  await expect(memory(page).locator('.background-notice.warning')).toHaveCount(0);
+  await chooseMaterial(page, 'Background');
+  await expect(memory(page).getByText('Accepted Brief · v3')).toBeVisible();
+  await expect(memory(page).locator('.background-hub .card .warning')).toHaveCount(0);
   await capture(page, 'desktop-dark-foundation-accepted');
   await brainstorm(page, 'With the waiver agreed, what might the background brief suggest?');
   const downstream = mock.captured.find(item => item.input.currentAuthor?.includes('waiver agreed'))!;
@@ -352,7 +367,7 @@ test('mixed Background and Brief survive generator setup and reach first writing
   await memory(page).getByRole('button', { name: 'Ideas', exact: true }).click();
   await expect(page.getByRole('region', { name: 'Ideas', exact: true }).getByText(idea, { exact: true })).toBeVisible();
   await page.getByRole('region', { name: 'Ideas', exact: true }).getByRole('button', { name: 'Memory', exact: true }).click();
-  await expect(memory(page).getByText('Accepted brief · v3')).toBeVisible();
+  await expect(memory(page).getByText('Accepted Brief · v3')).toBeVisible();
   await button(page, 'Review & create story').click();
   await expect(page.getByRole('checkbox', { name: 'Include background and its accepted brief' })).toBeChecked();
   await expect(page.getByRole('checkbox', { name: 'Include accepted Brainstorm summaries' })).toBeChecked();
@@ -388,22 +403,24 @@ test('mixed Background and Brief survive generator setup and reach first writing
   await button(page, 'The independent sequel').click();
   await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm' }).click();
   await button(page, 'Memory').click();
+  await chooseMaterial(page, 'Background');
+  await expect(memory(page).getByText('Accepted Brief · v3')).toBeVisible();
   await chooseMaterial(page, 'Brief');
-  await expect(memory(page).getByText('Accepted brief · v3')).toBeVisible();
-  await memory(page).getByText('From you · retained corrections', { exact: true }).click();
-  await expect(memory(page).getByText(correction, { exact: false })).toBeVisible();
+  await insights(page).getByText('From you · retained corrections', { exact: true }).click();
+  await expect(insights(page).getByText(correction, { exact: false })).toBeVisible();
   await chooseMaterial(page, 'Background');
   await memory(page).getByRole('button', { name: /^Voice reference/ }).click();
   await page.getByLabel('Original text').fill('A new stylistic example.');
   await button(page, 'Save part').click();
-  await chooseMaterial(page, 'Brief');
   await expect(memory(page).getByText(/Some source material changed or was removed/)).toBeVisible();
-  await memory(page).locator('summary').getByText(heading, { exact: true }).click();
-  const earlier = memory(page).getByRole('button', { name: 'Earlier source passage', exact: true });
+  await chooseMaterial(page, 'Brief');
+  await insights(page).locator('summary').getByText(heading, { exact: true }).click();
+  const earlier = insights(page).getByRole('button', { name: 'Earlier source passage', exact: true });
   await expect(earlier).toHaveCount(2);
   await expect(earlier.first()).toBeDisabled();
   await capture(page, 'desktop-dark-source-changed');
   await context.setOffline(false);
+  await chooseMaterial(page, 'Background');
   await brainstorm(page, 'What guidance still applies from the earlier brief?');
   const afterEdit = mock.captured.find(item => item.input.currentAuthor?.includes('guidance still applies'))!;
   expect(afterEdit.input.backgroundBrief).toMatchObject({ status: expect.stringContaining('changed or were removed'),
@@ -414,19 +431,19 @@ test('mixed Background and Brief survive generator setup and reach first writing
   await expect(page.getByText('Reduced background coverage in a recent request.')).toHaveCount(0);
   await button(page, 'Library').click();
   await button(page, 'The Shoreward Archipelago').click();
-  if (!(await material(page, 'Brief').isVisible())) await button(page, 'Memory').click();
-  await chooseMaterial(page, 'Brief');
-  await expect(memory(page).getByText('Accepted brief · v3')).toBeVisible();
+  if (!(await material(page).isVisible())) await button(page, 'Memory').click();
+  await chooseMaterial(page, 'Background');
+  await expect(memory(page).getByText('Accepted Brief · v3')).toBeVisible();
   await button(page, 'Review & create story').click();
   await page.getByRole('checkbox', { name: 'Include background and its accepted brief' }).uncheck();
   await page.getByLabel('Title', { exact: true }).fill('The independent blank story');
   await button(page, 'Create independent story').click();
   await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm' }).click();
-  if (!(await material(page, 'Brief').isVisible())) await button(page, 'Memory').click();
+  if (!(await material(page).isVisible())) await button(page, 'Memory').click();
   await chooseMaterial(page, 'Background');
   await expect(memory(page).getByText('No background yet')).toBeVisible();
   await chooseMaterial(page, 'Brief');
-  await expect(memory(page).getByText('No accepted brief', { exact: true })).toBeVisible();
+  await expect(memory(page).getByText('Optional study of the material saved in Background.', { exact: true })).toBeVisible();
 });
 
 test('Background stays inside the phone workspace and append or cancellation preserve the accepted Brief', async ({ browser }) => {
@@ -441,11 +458,15 @@ test('Background stays inside the phone workspace and append or cancellation pre
   await page.getByRole('navigation', { name: 'Panes' }).getByRole('button', { name: 'Memory', exact: true }).click();
   await chooseMaterial(page, 'Background');
   const geometry = await fixed(page);
-  await button(page, 'Paste text').click();
-  await dialog(page, 'Paste background').getByLabel('Title').fill('Rules only');
+  await openPaste(page);
+  await dialog(page, 'Paste text').getByLabel('Title').fill('Rules only');
   await page.getByLabel('Background text').fill('The mirrors cost one sound.');
   expect(mock.captured).toEqual([]);
-  await button(page, 'Save & analyze').click();
+  await referenceRoute(page);
+  await page.locator('summary').getByText('Study first', { exact: true }).click();
+  await button(page, 'Study first').click();
+  expect(mock.captured).toEqual([]);
+  await dialog(page, 'Study background').getByRole('button', { name: 'Analyze & review' }).click();
   await expect(dialog(page, 'Review background brief')).toBeVisible();
   expect(mock.captured.map(item => item.stage)).toEqual(['plan', 'focus', 'integrate']);
   expect(mock.captured[1].system).toContain('For rules without characters or prose, leave voice open and cover the rules, costs and exceptions');
@@ -464,22 +485,22 @@ test('Background stays inside the phone workspace and append or cancellation pre
   await theme(page, 'Light');
   await capture(page, 'phone-320-light-large');
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
-  await button(page, 'Paste text').click();
+  await openPaste(page);
   await page.getByLabel('Background text').focus();
   await page.setViewportSize({ width: 320, height: 430 });
   await expect(page.locator('html')).toHaveAttribute('data-keyboard', 'open');
   await expect(page.getByLabel('App menu')).toBeHidden();
   await page.getByLabel('Background text').fill('Draft while the keyboard is open.');
   await expect(page.getByLabel('Background text')).toBeFocused();
-  await button(page, 'Save background').scrollIntoViewIfNeeded();
-  await expect(button(page, 'Save background')).toBeInViewport();
+  await button(page, 'Review material').scrollIntoViewIfNeeded();
+  await expect(button(page, 'Review material')).toBeInViewport();
   await capture(page, 'phone-320-light-keyboard');
   await page.setViewportSize({ width: 320, height: 720 });
   await expect(page.locator('html')).toHaveAttribute('data-keyboard', 'closed');
-  await button(page, 'Cancel').click();
+  await page.keyboard.press('Escape');
   await page.setViewportSize({ width: 320, height: 430 });
   const short = await fixed(page);
-  await chooseMaterial(page, 'Brief');
+  await chooseMaterial(page, 'Background');
   await expect(memory(page).getByText(/New background material has not been analyzed/)).toHaveCount(1);
   expect(await fixed(page)).toEqual(short);
   await page.setViewportSize({ width: 320, height: 720 });
@@ -496,7 +517,8 @@ test('Background stays inside the phone workspace and append or cancellation pre
   await page.getByRole('navigation', { name: 'Panes' }).getByRole('button', { name: 'Memory', exact: true }).click();
   await page.setViewportSize({ width: 320, height: 430 });
   await chooseMaterial(page, 'Background');
-  await button(page, 'Analyze again…').click();
+  await chooseMaterial(page, 'Brief');
+  await button(page, 'Regenerate…').click();
   await expect(dialog(page, 'Regenerate background brief')).toContainText('The accepted brief stays in use');
   await expect(button(page, 'Regenerate & review')).toBeVisible();
   expect(mock.captured.filter(item => item.stage === 'plan')).toHaveLength(1);
@@ -504,6 +526,7 @@ test('Background stays inside the phone workspace and append or cancellation pre
   await chooseMaterial(page, 'Brief');
   let release!: () => void;
   mock.hold(new Promise(resolve => { release = resolve; }));
+  if (!(await insights(page).isVisible())) await chooseMaterial(page, 'Brief');
   await button(page, 'Regenerate…').click();
   await expect(dialog(page, 'Regenerate background brief')).toBeVisible();
   expect(mock.captured.filter(item => item.stage === 'plan')).toHaveLength(1);
@@ -512,8 +535,10 @@ test('Background stays inside the phone workspace and append or cancellation pre
   await button(page, 'Cancel analysis').click();
   release();
   await expect(dialog(page, 'Studying background')).toHaveCount(0);
-  await expect(button(page, 'Review candidate')).toHaveCount(0);
-  await expect(memory(page).getByText('World and institutions', { exact: true })).toBeVisible();
+  await expect(button(page, 'Review Brief')).toHaveCount(0);
+  await chooseMaterial(page, 'Brief');
+  await expect(insights(page).getByText('World and institutions', { exact: true })).toBeVisible();
+  await chooseMaterial(page, 'Background');
   expect(await fixed(page)).toEqual(short);
   await context.close();
 });

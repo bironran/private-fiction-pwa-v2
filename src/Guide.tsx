@@ -1,3 +1,4 @@
+import { BackgroundGuide, type BackgroundHelp } from './BackgroundGuide';
 import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { AIConnection, useAIConnection } from './AIConnection';
 import { reasoningRecommendation } from './providerConfig';
@@ -9,7 +10,7 @@ import { showcaseVideos, writingVideo } from './showcaseVideos';
 import type { Session } from './session';
 import { Dialog } from './ui';
 
-export type GuideEntry = 'welcome' | 'contents' | 'ai';
+export type GuideEntry = 'welcome' | 'contents' | 'ai' | 'existing-material';
 type Page = GuideEntry | 'drive' | number;
 
 const setupTopics = [
@@ -38,6 +39,7 @@ function Topic({ icon, children, onClick }: { icon: IconName; children: ReactNod
 export function Guide({ entry, session, close }: { entry: GuideEntry; session: Session; close: () => void }) {
   const onboarding = entry === 'welcome';
   const [page, setPage] = useState<Page>(entry);
+  const [backgroundTopic, setBackgroundTopic] = useState<BackgroundHelp>(0);
   const [trail, setTrail] = useState<Page[]>([]);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
@@ -112,7 +114,8 @@ export function Guide({ entry, session, close }: { entry: GuideEntry; session: S
   }
 
   const title = chapter?.title ?? (page === 'welcome' ? 'Welcome to Private Fiction' : page === 'ai' ? 'Connect your AI' :
-    page === 'drive' ? 'Your stories, on all your devices' : 'Private Fiction Guide');
+    page === 'drive' ? 'Your stories, on all your devices' :
+      page === 'existing-material' ? 'Writing with existing material' : 'Private Fiction Guide');
   return <Dialog title={onboarding ? 'Getting started' : 'Guide'} className="guide-dialog" close={closeGuide}
     heading={<><span className="wordmark" aria-hidden="true">pf.</span> {onboarding ? 'Getting started' : 'Guide'}</>}
     headerAction={<button className="guide-theme" type="button" aria-label={themeLabel} title={canEdit ? themeLabel : 'Theme can be changed in the editable tab'}
@@ -143,7 +146,9 @@ export function Guide({ entry, session, close }: { entry: GuideEntry; session: S
           <Topic key={page} icon={icon} onClick={() => go(page)}>{label}</Topic>)}</div>
         <h4>Your creative workspace</h4>
         <div className="guide-topics">{chapters.map(({ title, icon }, index) =>
-          <Topic key={title} icon={icon} onClick={() => go(index)}>{title}</Topic>)}</div>
+          <Topic key={title} icon={icon} onClick={() => go(index)}>{title}</Topic>)}
+          <Topic icon="book" onClick={() => go('existing-material')}>Writing with existing material</Topic>
+        </div>
       </>}
       {page === 'ai' && <>
         <p>Connect one AI provider to enable assisted writing and brainstorming. Use your own provider account.</p>
@@ -165,7 +170,11 @@ export function Guide({ entry, session, close }: { entry: GuideEntry; session: S
         <DriveConnection session={session} guide />
         <p className="guide-note">Keep your vault passphrase and a separate encrypted backup. Manage sync and backups in <strong>Settings → Drive &amp; data</strong>.</p>
       </>}
-      {typeof page === 'number' && <GuideChapter chapter={page} />}
+      {page === 'existing-material' && <BackgroundGuide topic={backgroundTopic} choose={next => {
+        setBackgroundTopic(next);
+        content.current?.scrollTo(0, 0);
+      }} />}
+      {typeof page === 'number' && <GuideChapter chapter={page} existingMaterial={() => go('existing-material')} />}
       {chapterVideo && <ShowcaseVideoCard key={chapterVideo.concept} video={chapterVideo} />}
     </div>
     <footer className="guide-footer">
@@ -186,6 +195,10 @@ export function Guide({ entry, session, close }: { entry: GuideEntry; session: S
         <button type="button" onClick={back}>Back</button>
         {!session.driveConnected && <button type="button" onClick={() => afterSetup(0)}>Skip</button>}
         <button type="button" className="primary" onClick={() => afterSetup(0)}>Next</button>
+      </>}
+      {page === 'existing-material' && <>
+        <button type="button" onClick={() => trail.length ? go(trail[trail.length - 1], trail.slice(0, -1)) : go('contents', [])}>Back</button>
+        <button type="button" className="primary" onClick={closeGuide}>Close</button>
       </>}
       {typeof page === 'number' && <>
         <button type="button" onClick={back}>Back</button>

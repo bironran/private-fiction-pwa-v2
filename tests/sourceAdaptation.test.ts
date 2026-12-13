@@ -416,3 +416,56 @@ test('parallel readings serialize reservations and recover both malformed and ov
   await session.lock();
   local.db.close();
 }, 15_000);
+
+test('Custom requires explicit intent, persists before reading and exports only reviewed author material', async () => {
+  const calls: Input[] = [];
+  const complete: Completion = async ({ task, messages }) => {
+    if (task !== 'background-analysis') return '{"characters":[]}';
+    const input = JSON.parse(messages[1].content) as Input;
+    calls.push(input);
+    return JSON.stringify(reply(input));
+  };
+  const { local, repo, session, scope, entry } = await generator(complete);
+  const blank = { ...settingsFor('custom'), intent: ' \n ' };
+  const parts = sourceParts(2);
+  await expect(session.saveCollection(scope, 'Invalid', parts, undefined, blank)).rejects.toThrow(/describe/i);
+  const intent = 'Keep the apprentice’s vocabulary.\n\nUse the ferry rules for an unrelated comedy.';
+  const options = { ...settingsFor('custom'), intent };
+  await session.saveCollection(scope, 'Lantern archive', parts, undefined, { ...options, intent: `  ${intent}\n` });
+  expect(await repo.sourceCollection(scope)).toMatchObject({ manifest: { initialOptions: options } });
+  await session.lock();
+  const reopened = await Repository.unlock(local, 'synthetic corpus test');
+  const resumed = new Session(reopened, await reopened.globals(), await reopened.read<Activity>(activityKey), complete);
+  await resumed.open(entry);
+  expect(resumed.snapshot.adaptationDraft).toEqual(options);
+  await expect(resumed.prepareAdaptation(scope, blank)).rejects.toThrow(/describe/i);
+  await expect(resumed.prepareAdaptation(scope, { ...options, mode: 'unknown' as AdaptationMode })).rejects.toThrow(/supported/);
+  const plan = await resumed.prepareAdaptation(scope, options);
+  expect(calls).toHaveLength(0);
+  await resumed.runAdaptation(plan);
+  expect(calls.at(-1)).toMatchObject({ mode: 'custom', intent });
+  const candidate = resumed.snapshot.sourceCollection!.manifest.candidate!;
+  await expect(resumed.acceptAdaptation(scope, candidate.id, { ...reviewFor(candidate), direction: '' })).rejects.toThrow(/review/i);
+  await resumed.acceptAdaptation(scope, candidate.id, { ...reviewFor(candidate), referenceOnly: true });
+  const reference = resumed.snapshot.source!;
+  expect(reference.foundation).toBe('');
+  expect(reference.background?.at(-1)?.text).toContain('Analyze as reference');
+  const reuse = { ...options, useSaved: true };
+  resumed.setAdaptationDraft(reuse);
+  await resumed.runAdaptation(await resumed.prepareAdaptation(scope, reuse));
+  const next = resumed.snapshot.sourceCollection!.manifest.candidate!;
+  await resumed.acceptAdaptation(scope, next.id, reviewFor(next));
+  const accepted = resumed.snapshot.source!;
+  const portable = { source: accepted, derived: emptyDerived() };
+  const copy = copyPortableStory(portable);
+  const [json] = await decodeTransfer(new Blob([encodeTransfer(portable)]));
+  const [backup] = await decodeTransfer(new Blob([await encodeBackup([portable], 'synthetic backup')]), 'synthetic backup');
+  for (const data of [copy, json, backup]) {
+    expect(data.foundation).toBe(`Story adaptation · Custom story direction\n${direction}`);
+    expect(data.background?.at(-1)?.text).toContain('Custom story direction');
+    expect(JSON.stringify(data)).not.toContain(tail);
+  }
+  expect(calls.filter(item => item.stage === 'source-adaptation')).toHaveLength(2);
+  await resumed.lock();
+  local.db.close();
+});

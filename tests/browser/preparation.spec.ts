@@ -207,3 +207,49 @@ test('ordinary setup opens on creation and the versioned preference can be reset
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   expect(external).toEqual([]);
 });
+
+test('ordinary setup saves direct notes and sends large material to a separate generator only when asked', async ({ page }, info) => {
+  const external: string[] = [];
+  await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/u, route => {
+    if (route.request().url() !== 'https://accounts.google.com/gsi/client') external.push(route.request().url());
+    return route.abort();
+  });
+  await page.setViewportSize({ width: 430, height: 850 });
+  await vault(page);
+  await create(page, 'Borrowed harbor');
+  const setup = dialog(page, 'Make it your story');
+  const openMaterial = () => setup.getByRole('button', { name: 'Existing material' }).click();
+  const paste = async (title: string, text: string) => {
+    await button(page, '+ Add background').click();
+    await button(page, 'Paste text').click();
+    await page.getByLabel('Title (optional)').fill(title);
+    await page.getByLabel('Background text').fill(text);
+    await button(page, 'Review material').click();
+  };
+  await openMaterial();
+  await paste('Harbor rules', 'The tide gates open twice a day.');
+  await button(page, 'Add to background').click();
+  await expect(setup).toBeVisible();
+  await openMaterial();
+  await expect(dialog(page, 'Background & reference').getByRole('button', { name: /Harbor rules.*Pasted text/ })).toBeVisible();
+  await paste('Gate archive', 'The harbor’s porters bring the lock operators their evening meals.\n\n'.repeat(550));
+  await page.screenshot({ path: info.outputPath('ordinary-430-large-reference.png') });
+  await button(page, 'Use a separate generator').click();
+  await expect(dialog(page, 'Prepare in a separate generator')).toContainText('Your current story stays as it is.');
+  await page.getByLabel('Generator title').fill('Gate archive generator');
+  await button(page, 'Create generator').click();
+  await expect(titles(page)).toHaveText('Gate archive generator');
+  await expect(dialog(page, 'Use your material')).toContainText('Gate archive');
+  await page.keyboard.press('Escape');
+  await expect(dialog(page, 'Prepare your story')).toBeVisible();
+  await button(page, 'Continue brainstorming').click();
+  await button(page, 'Open library').click();
+  await button(page, 'Borrowed harbor').click();
+  await page.getByLabel('App menu').click();
+  await button(page, 'Story setup…').click();
+  await openMaterial();
+  const hub = dialog(page, 'Background & reference');
+  await expect(hub).toContainText('Harbor rules');
+  await expect(hub).not.toContainText('Gate archive');
+  expect(external).toEqual([]);
+});
