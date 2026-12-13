@@ -231,7 +231,7 @@ test('analysis can plan by section of a mixed paste and keep synopsis-based voic
       return plan;
     }
     if (stage === 'Characters & relationships') {
-      expect(system).toContain('tentative suggestions from actual speech');
+      expect(system).toContain('Distinguish observed speech and private thoughts from explicit author guidance and tentative suggestions');
       expect(JSON.parse(prompt.messages[1].content).readingPlan.materials).toEqual([
         { source: 'Source1:P1–Source1:P2', types: ['synopsis-history'] },
         { source: 'Source1:P3', types: ['world-rules'] },

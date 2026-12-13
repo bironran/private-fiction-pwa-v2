@@ -205,10 +205,12 @@ test('mixed Background and Brief survive generator setup and reach first writing
     ]);
   }
   expect(initial[1].system).toMatch(/obligations.*conditions, exceptions/);
-  expect(initial[2].system).toContain('tentative suggestions');
-  expect(initial[2].system).toMatch(/who knows.*private viewpoint thoughts/);
+  expect(initial[2].system).toContain('Distinguish observed speech and private thoughts from explicit author guidance and tentative suggestions');
+  expect(initial[2].system).toContain('what each person knows, suspects or misunderstands');
+  expect(initial[2].system).toContain('what changed, what prompted the change when known, and what endured');
+  expect(initial[2].system).toContain('current emotional or relational state, and learned behavior or knowledge');
   expect(initial[3].system).toMatch(/unresolved mysteries.*fixed premises/);
-  expect(initial[4].system).toContain('named contrasts');
+  expect(initial[4].system).toContain('Keep grounded contrasts between individuals');
   expect(initial[4].input.focusedReadings.map((item: { observations: unknown[] }) => item.observations)).toEqual([
     [{ text: expect.stringContaining('witnessed petition'), references: ['Source1:P1'] }],
     [{ text: expect.stringContaining('private obligation'), references: ['Source1:P1'] }],
@@ -255,6 +257,7 @@ test('mixed Background and Brief survive generator setup and reach first writing
   expect(regeneration.input.previousBrief[0].text).toBe(correction);
   expect(regeneration.input.activeAuthorCorrections[0].text).toBe(correction);
   expect(regeneration.input.comments).toBe('Keep the audience distinction.');
+  expect(regeneration.system).toContain('Preserve useful previous analysis and active author corrections, address regeneration comments');
   expect(fullText(regeneration.input.background!)).toEqual(exact);
   await expect(review.locator('.brief-comparison')).toContainText(correction);
   await expect(review.locator('.brief-comparison')).toContainText(initialVoice);
@@ -435,6 +438,7 @@ test('Background stays inside the phone workspace and append or cancellation pre
   await button(page, 'Save & analyze').click();
   await expect(dialog(page, 'Review background brief')).toBeVisible();
   expect(mock.captured.map(item => item.stage)).toEqual(['plan', 'focus', 'integrate']);
+  expect(mock.captured[1].system).toContain('For rules without characters or prose, leave voice open and cover the rules, costs and exceptions');
   await capture(page, 'phone-390-light-review');
   await button(page, 'Accept brief').click();
   await capture(page, 'phone-390-light');
