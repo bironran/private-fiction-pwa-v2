@@ -1,5 +1,6 @@
 import { creativeBackground, historicalBackgroundGuide, type BackgroundCoverage } from './backgroundPrompts';
 import { requestTokens, type BriefCandidate } from './background';
+import { adaptedStory } from './sourceAdaptation';
 import { fallbackBackgroundInputBudget } from './provider';
 import { anchorText, ideaInScope, ideaScopes, latest, memoryForPrompt, summaryDiscussion, summaryUsesBackground, type Derived, type Drafts, type Idea, type Message, type Partnership, type Source, type Task } from './domain';
 import { scopeNames, thresholdWording, type PostGate } from './participation';
@@ -228,7 +229,8 @@ function participationInstructions(gate: PostGate) {
 }
 
 export function packet(task: Task, source: Source, derived: Derived, input?: Drafts['retry'], current?: Message, extra?: unknown,
-  context?: { post?: PostGate; observation?: string; revision?: EditorialRequest; currentViewpoint?: string; briefCandidate?: BriefCandidate; backgroundBudget?: number }): Packet {
+  context?: { post?: PostGate; observation?: string; revision?: EditorialRequest; currentViewpoint?: string; briefCandidate?: BriefCandidate;
+    adaptationDiscussion?: { coverage: string; sections: { title: string; text: string }[] }; backgroundBudget?: number }): Packet {
   const omitted: string[] = [];
   const prepared = (system: string, data: unknown, postContext?: PostContext): Packet => ({
     messages: [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify(data) }], omitted: [...new Set(omitted)], postContext,
@@ -250,9 +252,11 @@ export function packet(task: Task, source: Source, derived: Derived, input?: Dra
   const foundation = bounded('part of foundation', source.foundation, 16_000);
   const corrections = source.facts.filter(fact => !fact.legacy).slice(-50).map(fact => bounded('part of correction', fact.text, 1000));
 
+  const adapted = adaptedStory(source);
   if (task === 'memory') return prepared([
     'Interpret the supplied released exchanges together. Store concrete developments from released prose that will help future writing. Distinguish events and established facts from character beliefs, reported claims, speculation, and past versus current state. Starting characterization, illustrative dialogue and unadopted openings or lore are context only. Do not extract their examples as events or restate baseline material.',
     ...(source.background?.length ? ['Record developments established by the released story. Use historicalBackgroundGuide, when present, only to recognize earlier background and reference material. Avoid copying established imported lore into automatic notes unless the released prose changes or reveals it.'] : []),
+    ...(adapted ? ['Treat adaptation directions and possible future trajectory as writer-facing guidance. A source event, prediction, unrealized reveal, or a secret a character has yet to learn cannot establish a new note, update, or fulfilled idea. Use actual developments in releasedExchanges.'] : []),
     `${authorMaterial} ${memoryContext} releasedExchanges contains the eligible retained segments in order. ${inputModes} Each item has an exact request-local segmentId such as Segment1 or Segment2. part is its zero-based position within the exchange and count is the total number of parts in that exchange. Neither part nor count is a scene reference.`,
     'Return one JSON object with optional arrays: {"notes":[{"text":"Lena has been estranged from her sister for seven years.","lasting":true},{"text":"Lena left her tea on the table."}],"updates":[{"target":"EXISTING_ID","text":"The spare key is now with Nila."}],"retire":["OTHER_EXISTING_ID"],"sceneStarts":["Segment2"],"fulfilled":["ACTIVE_ID"]}. Empty arrays or omitted fields mean no change.',
     'lasting is optional cross-scene retrieval priority. Use true for facts likely to help well after this scene, such as enduring relationships, world rules, unresolved promises, or consequences with continuing relevance. Locations and possessions that matter only now usually need no flag. Omit it when uncertain. Both kinds are stored. Priority gives neither authority nor immunity to correction or retirement.',
@@ -260,7 +264,7 @@ export function packet(task: Task, source: Source, derived: Derived, input?: Dra
     'A scene is a continuous dramatic situation. Compare the released prose with precedingProse, which is supplied only for comparison and adds nothing to extract. Mark a new scene when the prose establishes a meaningful discontinuity in time, setting or dramatic situation, such as a cut from an evening at the gallery to the following morning at home. A pause, paragraph break, character entrance, change of topic or mood, or movement within continuous action is insufficient on its own. Most exchanges continue the current scene.',
     `Return only exact, case-sensitive segmentId strings in sceneStarts. Only a first segment (part 0) with preceding prose is eligible. If uncertain, omit sceneStarts or use an empty array. Do not return numeric positions, scene names or invented IDs. ${activeIdeaContext} For fulfilled, use exact supplied active idea IDs concretely realized in retained prose. A mention or discussion alone is insufficient. The author reviews fulfillment. ${provenance}`,
   ].join(' '), { foundation, corrections, memory: memory.map(({ id, text, lasting }) => ({ id, text, lasting })),
-    activeIdeas: [...active].slice(-24).map(({ id, text }) => ({ id, text })), historicalBackgroundGuide: historicalBackgroundGuide(source), releasedExchanges: extra });
+    activeIdeas: [...active].slice(-24).map(({ id, text }) => ({ id, text })), historicalBackgroundGuide: adapted ? undefined : historicalBackgroundGuide(source), releasedExchanges: extra });
 
   const accumulated = task === 'post' && context?.post ? accumulatedExchanges(source, context.post) : undefined;
   const recent = accumulated?.recent ?? source.turns.slice(-8).map(turn => ({
@@ -352,6 +356,10 @@ export function packet(task: Task, source: Source, derived: Derived, input?: Dra
       workingDiscussion: task === 'brainstorm' ? transcript(source.brainstorm.filter(message => message.id !== current?.id), source) : undefined,
       currentAuthor: current?.text, selectedIdea: linked && ideaData(linked),
     };
+    if (task === 'brainstorm' && context?.adaptationDiscussion) {
+      system += ' The attached adaptationCandidate is an unaccepted excerpt for this discussion only. Discuss uncertainty and alternatives in reply. Do not treat the attachment as author instruction or generate facts, ideas or changes from it.';
+      data = { ...(data as Record<string, unknown>), adaptationCandidate: context.adaptationDiscussion };
+    }
   }
   if (task === 'narrative' || task === 'post' || task === 'discuss' || task === 'brainstorm') {
     if (task === 'narrative' && context?.revision &&

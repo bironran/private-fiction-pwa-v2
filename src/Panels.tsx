@@ -220,6 +220,7 @@ function SettingsPanel({ session, close, lock, open, panel }: Props) {
     </form>
     <section className="settings-section settings-data" id="settings-data"><h3>Drive &amp; data</h3>
       <DriveControls session={session} />
+      <small>Exports and backups include accepted distilled Background. Local source collections, analysis and unaccepted candidates stay on this device.</small>
       <div className="actions">
         <button type="button" className="outline" onClick={() => open({ kind: 'sync-diagnostics',
           ...(session.snapshot.driveError && session.syncDiagnostics.latestAttention()) })}>Sync diagnostics</button>
@@ -591,6 +592,7 @@ export function Panels(props: Props) {
           <button type="button" className="outline" disabled={session.readOnly || session.busy('background-analysis')}
             onClick={() => open({ kind: 'background', panel: { view: 'analyze' } })}>Analyze &amp; review background</button>}
       </div>}
+      {project && session.snapshot.sourceCollection && <small>Original source collection and analysis stay on this device with the generator.</small>}
       {button(duplicate ? 'Duplicate generator' : panel.target === 'project' ? 'Create story generator' : 'Create independent story', session.readOnly)}
     </form></Dialog>;
   }

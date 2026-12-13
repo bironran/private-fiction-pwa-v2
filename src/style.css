@@ -803,6 +803,15 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
 .background-dialog-actions { justify-content: flex-end; margin-top: 14px; border-top: 1px solid var(--border); padding-top: 12px; }
 .background-editor { min-height: min(270px, 39dvh); max-height: 55dvh; resize: vertical; }
 .background-dialog .passage-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 52dvh; overflow: auto; font: inherit; }
+.source-preparation { margin-block: 12px; overflow-wrap: anywhere; }
+.source-preparation p { margin-block: 6px; }
+.source-preparation .actions { margin-top: 8px; }
+.source-dialog { overflow-wrap: anywhere; }
+.source-dialog > .card, .source-dialog > details { margin-block: 8px; }
+.source-dialog textarea { min-height: 5rem; }
+.source-dialog textarea, .source-dialog input:not([type='checkbox']), .source-dialog select { font-weight: normal; }
+.source-dialog progress { width: min(16rem, 100%); accent-color: var(--accent); }
+.source-dialog .source-excerpt { max-height: 10rem; overflow: auto; }
 .background-progress { padding-inline-start: 1.7rem; }
 .background-progress li { padding-block: 6px; }
 .background-progress small { margin-inline-start: 8px; }

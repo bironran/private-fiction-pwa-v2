@@ -256,6 +256,26 @@ Review the exact material and any proposed opening before saving. A clear primar
 
 The importer saves material and approved settings together in ordinary author source. It uses existing story, export, backup, Memory and sync formats. Import works offline. An explicit analysis action saves first, then uses the existing Background Brief workflow and the selected provider. An existing Brief requires regeneration confirmation and stays active until the author accepts a replacement. Writing can use the saved material while the Brief is pending. Current agreement, retained story and author corrections govern subsequent writing. Examples, unadopted openings and reference do not establish story events.
 
+### Adapt an existing story or large source collection
+
+In a generator’s Background tab, **Adapt source material…** opens a local preview for pasted text, TXT, MD and ZIP files. Review documents, reading order, size and ignored files before saving. A collection can hold up to 20 MiB of decoded text and 300 parts. For new generator imports over approximately 4,000 tokens, recommend preparation and require an explicit choice to add the original as ordinary Background. Existing Background, ordinary Brief and character card import retain their workflows.
+
+| Mode | Continuity |
+| --- | --- |
+| Continue the story | Start after the selected endpoint with the adopted events, relationships, physical state and each person’s knowledge at that point. |
+| Analyze as reference | Default to lore, character evidence, technique and inspiration. Adopt source events only through author choice. |
+| Same world, new story | Use world rules, culture and daily life at the chosen era. Center a new cast and its own stakes. |
+| Same characters, new plot | Use the chosen characters, voices and relationships at the intended start. Retain adopted history and let the new plot change their development. |
+| Replay the original story | Use pre-start history and the original causal trajectory. Conditional future beats and reveal timing guide the writer while player choices can change what happens. |
+
+Optional intent specifies the timeline, player, cast, departures and revelation boundaries. The structured agreement and author corrections retain authority. Source order is reading order. Distinguish alternate timelines, flashbacks, source history, adopted history, initial conditions, each character’s knowledge and development, speculative future beats and retained story events. Preserve attributable differences in diction, rhythm, register and behavior across situations. Synopsis and examples have limited authority as voice evidence.
+
+Planning is local. Automatic chooses a direct reading for a small source and comprehensive reading otherwise. Comprehensive reads every passage in the chosen scope. Quick samples across the collection and can miss consequential material. Show the selected model, estimated source size, finite batch counts and token allowances, including one possible structural retry per step. Explicit confirmation precedes each batch or retry of interrupted work. Counts reflect valid saved extractions, and already dispatched requests can incur charges even when the result was lost. Use source-neutral anchored findings and bounded editorial consolidation. Reuse compatible readings for a new mode or intent. Additional raw reading requires a new confirmed plan.
+
+Review editable distilled sections, their provenance and gaps, and an optional targeted Foundation addition. Applying a non-reference mode requires reviewed direction or explicit reference-only acceptance. Acknowledge partial source coverage and material evidence omissions. The author selects any earlier distilled parts or adaptation direction to replace. Keep other saved material and apply ordinary Brief freshness rules. The 2.1 save checks the current source, intended story, author basis and write authority. It saves the chosen Background and direction together. The ordinary Foundation and Opening suggestions are separate actions. A later optional Brief studies the supplied distilled Background and its stated limits.
+
+Only explicit preparation requests receive raw source. Ordinary creative packets use accepted portable material. Future source beats remain conditional writer-facing guidance. A player’s retained choices, the active agreement, and individual character knowledge govern how writing branches and reveals information. Automatic Memory draws developments from retained prose and keeps future trajectory out of extracted facts.
+
 ### Save behavior [R03]: debounce and contiguous queue coalescing
 
 Save submitted discussion and accepted edits. **All repeated saves debounce**: coalesce consecutive pending saves for the same actual stream (including story/project identity) into one merged operation. Preserve enqueue order at boundaries between streams. Never pull a later save backward across an intervening save on a different stream.
@@ -562,7 +582,9 @@ Grow storage with retained writing—not with every retry, interim candidate or 
 
 ### 2.1: durable source
 
-Background, accepted Brief, author corrections and their revisions live in encrypted 2.1 with the Foundation. Copies and portable exports preserve source order and remap references into independent identities. Earlier files without these fields open with empty Background. Analysis results and unaccepted candidates stay in the unlocked session. Rebuilding 2.2 preserves the accepted author material.
+Background, accepted Brief, author corrections and their revisions live in encrypted 2.1 with the Foundation. Copies and portable exports preserve source order and remap references into independent identities. Earlier files without these fields open with empty Background. Ordinary Brief analysis and unaccepted Brief candidates stay in the unlocked session. Rebuilding 2.2 preserves the accepted author material.
+
+Source preparation keeps one collection and its current evidence, checkpoints and candidate encrypted on the device, scoped to the generator and vault. They are excluded from Drive, story and generator copies, normal exports and backups, and cross-installation vault copies. Lock and navigation stop active work. A new collection revision clears the earlier local analysis. Removing the collection leaves accepted Background intact. Vault replacement or deletion clears its local attachments. Reviewed distilled text and direction use the existing portable formats and independent story copies.
 
 Keep sealed older packs stable. Collect new author-visible objects and logical edits into bounded deltas or a small tail, rather than uploading one file per fact or keystroke. An edit changes the affected logical material; it does not force re-encryption of all prior story text. Logical deltas are applied before encryption, not calculated from ciphertext.
 

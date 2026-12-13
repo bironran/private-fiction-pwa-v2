@@ -89,6 +89,7 @@ export default function BetaVault({ local, vault, changed }: {
         <p>{destination ? `This replaces the saved local ${to} library.` : `This creates a local ${to} vault.`} The snapshot gets a new vault identity and starts disconnected. Both Drive vaults and other devices stay as they are. Check other devices for unsynced writing before continuing.</p>}
       {preview ? <>
         <p>Copy {preview.sourceCount} saved stories and generators. Replace {preview.destinationCount} in {to}.</p>
+        <p>The copy includes accepted distilled Background. Generator source collections, analysis and candidates stay in the originating vault.{destination && ' Replacing the destination vault clears any local source preparation saved there.'}</p>
         {preview.backup && <>
           <p>The recovery backup contains saved writing and compatible Memory. It uses the destination passphrase and excludes AI keys and sync history.</p>
           <button type="button" onClick={() => {

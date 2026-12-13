@@ -1,4 +1,4 @@
-import { backgroundBasis, backgroundProposalCurrent, newBackgroundPart, readingMaterial, readReferences, remapBackground,
+import { backgroundBasis, backgroundPassages, backgroundProposalCurrent, newBackgroundPart, readingMaterial, readReferences, remapBackground, requestTokens,
   reviseCorrections, type BackgroundPart, type BackgroundProposal, type BriefBasis,
   type BriefCandidate, type BriefSection } from './background';
 import { applyCharacterImport, characterImportParts, characterImportStale, importPlanProblem, type CharacterImportPlan } from './characterCardPlan';
@@ -16,7 +16,7 @@ import { Diagnostics, type ObservationStatus, type Trace } from './diagnostics';
 import { classifyIdea, postGate, routeReply, type PostGate } from './participation';
 import { backgroundInputBudget, createCompletion, customAuthorizationRequired, IncompleteStructuredResponse, MissingAIConnection,
   resolveModel, testAIConnection, wire, type Completion, type CustomDispatch } from './provider';
-import { customAddress, customAuthorizationStorageKey, mergeAISelection, providerIds, providerKey,
+import { customAddress, customAuthorizationStorageKey, mergeAISelection, providerIds, providerKey, providers,
   providerSecrets, validApiKey, validBinding, validatedModel } from './providerConfig';
 import { CustomAuthorization } from './customAuthorization';
 import { decodeObject, formattingRepairSystem, formattingTokens, preservesFormatting, ResponseValidationError, type ValidationIssue } from './responseJson';
@@ -25,11 +25,17 @@ import { activityKey, activityRebuildLimit, derivedKey, draftKey, globalsKey, so
 import { SaveQueue } from './saveQueue';
 import type { PortableStory } from './transfer';
 import { preserveTurnDiscussion, previewRemoval, removeLatest, restoreLatest, sameRemoval, turnDiscussion } from './turnRevision';
+import { adaptationBasis, analysisKey, candidatePacket, corpusAnchorPosition, corpusDocumentKeys, corpusRecordKeys, corpusRecipe,
+  evidenceRecordKeys, extractionPacket, planAdaptation, prepareCollection, rangeLabel, reductionPacket, reviewAdaptation, sameAdaptationIntent, stageInputLimit,
+  type AdaptationOptions, type AdaptationPacket, type AdaptationPlan, type AdaptationReview, type AdaptationStep, type CorpusManifest,
+  type CorpusRecord, type CorpusSnapshot, type EvidenceRecord } from './sourceAdaptation';
 
 type Retry = NonNullable<Drafts['retry']>;
 type MaterialField = 'foundation' | 'opening';
 type CapturedConnection = { model: Model; key: string; custom?: CustomDispatch };
-type Call = { custom?: boolean; controller: AbortController; scope: string; name: Task; valid: () => boolean; anchor?: string };
+type AdaptationDiscussion = { coverage: string; sections: { title: string; text: string }[] };
+type PreparationDispatch = { stage: string; reserve: (messages: Prompt) => Promise<void> };
+type Call = { custom?: boolean; controller: AbortController; scope: string; name: Task; valid: () => boolean; anchor?: string; adaptationDiscussion?: AdaptationDiscussion };
 type State = {
   globals: Globals; activity: Activity; source?: Source; derived: Derived; drafts: Drafts;
   driveStatus?: string;
@@ -42,6 +48,10 @@ type State = {
   backgroundCandidate?: BriefCandidate;
   backgroundError?: { message: string; chain?: string };
   backgroundNotice?: { chain: string; missing: number; briefSections: number };
+  sourceCollection?: CorpusSnapshot;
+  sourceCollectionIssue?: string;
+  adaptationRun?: { chain: string; stage: string };
+  adaptationDraft?: AdaptationOptions;
   saving: boolean; error: string; errorChain?: string; quotaSaveFailed?: boolean; damaged: boolean; stream?: { id: string; text: string; replace?: string; input: string; mode: Drafts['mode']; pov: string }; optimize: boolean;
 };
 const plain = (value: unknown, limit = 8_000): string | undefined => typeof value === 'string' && value.trim() && value.length <= limit ? value.trim() : undefined;
@@ -150,6 +160,10 @@ export class Session {
   private readonly listeners = new Set<() => void>();
   private readonly queue: SaveQueue<Mutation>;
   private readonly calls = new Map<Task, Call>();
+  private sourcePreparation?: { controller: AbortController; current: () => boolean };
+  private changingCollection = false;
+  private pendingAdaptationPlan?: AdaptationPlan;
+  private adaptationPlanGeneration = 0;
   private readonly readingPositions = new Map<string, number>();
   private readonly openDrafts = new Map<string, Drafts>();
   private readonly materialInputs = new Map<string, string>();
@@ -187,6 +201,7 @@ export class Session {
   private lastNarrativeRequest?: { scope: string; version: string | undefined; replacing: boolean };
   private terminalPost?: string;
   private discussingCandidate?: string;
+  private discussingAdaptation?: { id: string; attachment: AdaptationDiscussion };
   private backgroundIntent = 0;
   private readonly customAuthorization: CustomAuthorization;
   private customActivity = new AbortController();
@@ -358,7 +373,8 @@ export class Session {
       }
     }
     const current = this.state.source;
-    if (this.busy('background-analysis') && current && (
+    if (this.sourcePreparation && this.busy('background-analysis') && !this.sourcePreparation.current()) this.pauseAdaptation();
+    if (this.busy('background-analysis') && !this.sourcePreparation && current && (
       (patch.source && previous && (!same(backgroundBasis(current), backgroundBasis(previous)) ||
         current.backgroundBrief?.revision !== previous.backgroundBrief?.revision)) ||
       (patch.driveConflicts && patch.driveConflicts[sourceKey(current.id)])
@@ -917,7 +933,8 @@ export class Session {
     this.navigating = true;
     try {
       this.leaveBackground();
-      this.emit({ backgroundCandidate: undefined, backgroundError: undefined, backgroundNotice: undefined });
+      this.emit({ backgroundCandidate: undefined, backgroundError: undefined, backgroundNotice: undefined, sourceCollection: undefined,
+        sourceCollectionIssue: undefined, adaptationRun: undefined, adaptationDraft: undefined });
       this.cancelAll();
       this.foundationDebounce = 0;
       await this.settled();
@@ -958,6 +975,12 @@ export class Session {
       }
       const source = await this.repo.source(entry.id);
       if (this.closing) return;
+      let sourceCollection: CorpusSnapshot | undefined, sourceCollectionIssue: string | undefined;
+      if (source.kind === 'project') {
+        try { sourceCollection = await this.repo.sourceCollection(source.id); }
+        catch { sourceCollectionIssue = 'The local source collection could not be opened.'; }
+      }
+      if (this.closing) return;
       const drafts = this.openDrafts.get(entry.id) ?? await this.repo.drafts(entry.id).catch(() => emptyDrafts());
       const retry = drafts.retry;
       const retained = retry && source.turns.some(turn => turn.operation === retry.operation);
@@ -985,7 +1008,8 @@ export class Session {
       this.pausedRebuild = undefined;
       const scope = entry.id;
       const loading = this.loadingDerived = this.repo.derived(scope);
-      this.emit({ source, drafts: recovered, derived: emptyDerived(), damaged: false, stream: undefined, error: '', needsAIConnection: false, quotaSaveFailed: false,
+      this.emit({ source, sourceCollection, sourceCollectionIssue, adaptationDraft: sourceCollection?.manifest.job?.options,
+        drafts: recovered, derived: emptyDerived(), damaged: false, stream: undefined, error: '', needsAIConnection: false, quotaSaveFailed: false,
         ...(this.state.syncNotice?.stream === this.syncDiagnostics.streamAlias(stream) && { syncNotice: undefined }) });
       this.openDrafts.set(scope, recovered);
       void loading.then(({ value, damaged }) => {
@@ -1304,11 +1328,15 @@ export class Session {
   }
 
   leaveBackground() {
+    this.pauseAdaptation();
     this.cancelBackground();
+    this.discardAdaptationPlan();
     this.discussingCandidate = undefined;
+    this.discussingAdaptation = undefined;
   }
 
   discussBackground(candidate?: string) {
+    this.discussingAdaptation = undefined;
     this.discussingCandidate = candidate;
     if (!this.state.drafts.brainstorm.trim()) {
       this.draft('brainstorm', candidate ? 'I’d like to discuss the background brief candidate.' : 'I’d like to discuss the background brief.');
@@ -1377,9 +1405,293 @@ export class Session {
     });
   }
 
+  private sourcePreparationCurrent(scope: string) {
+    return !this.readOnly && !this.navigating && !this.closing && this.state.source?.id === scope &&
+      this.state.source.kind === 'project' && !this.state.driveConflicts[sourceKey(scope)];
+  }
+
+  get sourcePreparationIssue() {
+    const source = this.state.source;
+    return !source || !this.sourcePreparationCurrent(source.id) ? 'Open this generator in an editable tab and resolve any source conflict.' : '';
+  }
+
+  private async changeCollection(scope: string, change: (saved?: CorpusSnapshot) =>
+    { manifest?: CorpusManifest; added?: CorpusRecord[]; removed?: string[] }) {
+    const current = () => this.sourcePreparationCurrent(scope);
+    if (!current() || this.changingCollection || this.sourcePreparation) throw new Error('Wait for current source preparation to stop.');
+    this.changingCollection = true;
+    try {
+      const saved = await this.repo.sourceCollection(scope);
+      const { manifest, added = [], removed = [] } = change(saved);
+      const next = await this.repo.saveSourceCollection(scope, saved?.version, manifest, added, removed, current);
+      if (current()) {
+        this.discardAdaptationPlan();
+        const draft = this.state.adaptationDraft;
+        this.emit({ sourceCollection: next, sourceCollectionIssue: undefined,
+          ...(draft && saved?.manifest.revision !== next?.manifest.revision && { adaptationDraft: { ...draft, documents: undefined, useSaved: false } }) });
+      }
+    } finally { this.changingCollection = false; }
+  }
+
+  async saveCollection(scope: string, label: string, parts: BackgroundPart[], expected?: string) {
+    await this.changeCollection(scope, saved => {
+      if (saved?.manifest.revision !== expected) throw new Error('The local collection changed. Reopen it before making changes.');
+      const { manifest, records } = prepareCollection(label, parts);
+      return { manifest, added: records, removed: saved && corpusRecordKeys(saved.manifest) };
+    });
+  }
+
+  async removeCollection(scope: string, expected: string, analysisOnly = false) {
+    await this.changeCollection(scope, saved => {
+      if (!saved || saved.manifest.revision !== expected) throw new Error('The local collection changed. Reopen it before making changes.');
+      return analysisOnly ? { manifest: { ...saved.manifest, candidate: undefined, evidence: undefined, job: undefined }, removed: evidenceRecordKeys(saved.manifest) } :
+        { removed: corpusRecordKeys(saved.manifest) };
+    });
+  }
+
+  private async corpusDocument(scope: string, manifest: CorpusManifest, index: number): Promise<BackgroundPart> {
+    const { segments: _segments, passages: _passages, ...part } = manifest.documents[index];
+    const text = (await this.repo.sourcePreparationRecords<string>(scope, corpusDocumentKeys(manifest, index))).join('');
+    return { ...part, text };
+  }
+
+  async inspectCollection(scope: string, manifest: CorpusManifest) {
+    const parts: BackgroundPart[] = [];
+    for (let index = 0; index < manifest.documents.length; index++) {
+      if (this.closing || this.state.source?.id !== scope || this.state.sourceCollection?.manifest.revision !== manifest.revision) {
+        throw new Error('The local collection changed. Reopen it before reading.');
+      }
+      parts.push(await this.corpusDocument(scope, manifest, index));
+    }
+    return parts;
+  }
+
+  async inspectSourcePassage(scope: string, manifest: CorpusManifest, anchor: string) {
+    const { document, passage } = corpusAnchorPosition(anchor);
+    const latest = () => !this.closing && this.state.source?.id === scope && this.state.sourceCollection?.manifest.revision === manifest.revision;
+    if (!latest()) throw new Error('This passage belongs to an earlier local collection.');
+    const text = backgroundPassages((await this.corpusDocument(scope, manifest, document)).text)[passage - 1];
+    if (!latest() || text === undefined) throw new Error('This passage is unavailable.');
+    return text;
+  }
+
+  setAdaptationDraft(options: AdaptationOptions) {
+    this.discardAdaptationPlan();
+    this.pauseAdaptation();
+    this.emit({ adaptationDraft: { ...options, intent: options.intent.slice(0, 4000) } });
+  }
+
+  discardAdaptationPlan() {
+    this.adaptationPlanGeneration++;
+    this.pendingAdaptationPlan = undefined;
+  }
+
+  private async adaptationModel(captured: CapturedConnection) {
+    const { model, custom } = captured;
+    const identity = JSON.stringify([model.provider, wire(model, 'background-analysis', []), custom?.endpoint]);
+    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity));
+    return { fingerprint: Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join(''),
+      label: this.diagnostics.clean(`${providers[model.provider].label} · ${model.id}`, this.providerSecrets),
+      budget: backgroundInputBudget(model, 'background-analysis') };
+  }
+
+  async prepareAdaptation(scope: string, options: AdaptationOptions) {
+    if (!this.sourcePreparationCurrent(scope) || this.busy('background-analysis') || this.changingCollection) {
+      throw new Error('Source preparation is unavailable while another analysis or local change is active.');
+    }
+    const generation = ++this.adaptationPlanGeneration;
+    this.pendingAdaptationPlan = undefined;
+    const captured = this.captureConnection('background-analysis', true);
+    const model = await this.adaptationModel(captured);
+    const snapshot = this.state.sourceCollection;
+    const source = this.state.source;
+    if (!snapshot || source?.id !== scope) throw new Error('Save a source collection before preparing an analysis plan.');
+    const texts = options.useSaved ? [] : await this.inspectCollection(scope, snapshot.manifest);
+    if (generation !== this.adaptationPlanGeneration || !this.sourcePreparationCurrent(scope) || this.state.sourceCollection !== snapshot ||
+        !same(adaptationBasis(source), adaptationBasis(this.state.source!))) {
+      throw new Error('The source or author material changed. Review a new plan.');
+    }
+    const plan = planAdaptation(scope, snapshot, texts, source, model, { ...options, intent: options.intent.trim().slice(0, 4000) });
+    this.pendingAdaptationPlan = plan;
+    return plan;
+  }
+
+  pauseAdaptation() {
+    if (this.sourcePreparation) {
+      this.sourcePreparation.controller.abort();
+      this.cancel('background-analysis');
+    }
+  }
+
+  async runAdaptation(plan: AdaptationPlan) {
+    const { scope } = plan;
+    const original = this.state.source;
+    let snapshot = this.state.sourceCollection;
+    if (this.pendingAdaptationPlan !== plan || !original || !snapshot || this.sourcePreparation || this.changingCollection ||
+        this.busy('background-analysis') || !this.sourcePreparationCurrent(scope)) {
+      throw new Error('Source preparation is unavailable right now. Review the current plan.');
+    }
+    this.discardAdaptationPlan();
+    const captured = this.captureConnection('background-analysis', true);
+    const chain = id();
+    const controller = new AbortController();
+    const current = () => {
+      if (controller.signal.aborted || !this.sourcePreparationCurrent(scope) || !same(plan.basis, adaptationBasis(this.state.source!))) return false;
+      try {
+        const latest = this.captureConnection('background-analysis', true);
+        return latest.key === captured.key && same(latest.model, captured.model) && latest.custom?.endpoint === captured.custom?.endpoint;
+      } catch { return false; }
+    };
+    this.sourcePreparation = { controller, current };
+    let call: Call | undefined;
+    try {
+      await this.settled();
+      const model = await this.adaptationModel(captured);
+      if (plan.recipe !== corpusRecipe || snapshot !== this.state.sourceCollection || snapshot.version !== plan.manifestVersion ||
+          snapshot.manifest.revision !== plan.collection || model.fingerprint !== plan.model.fingerprint ||
+          (this.state.adaptationDraft && !same(plan.options, { ...this.state.adaptationDraft, intent: this.state.adaptationDraft.intent.trim() })) || !current()) {
+        throw new Error('The collection, connection, or intent changed. Review a new plan.');
+      }
+      const running = call = this.start('background-analysis', scope, current);
+      running.custom = Boolean(captured.custom);
+      this.emit({ adaptationRun: { chain, stage: 'Preparing saved material' }, sourceCollectionIssue: undefined });
+      const persist = async (manifest: CorpusManifest, added: CorpusRecord[] = [], removed: string[] = []) => {
+        if (!running.valid()) throw new Error('Source preparation paused.');
+        snapshot = (await this.repo.saveSourceCollection(scope, snapshot!.version, manifest, added, removed, running.valid))!;
+        // A commit which won the race with Pause is still a successful local checkpoint.
+        if (this.state.source?.id === scope && !this.navigating && !this.closing) this.emit({ sourceCollection: snapshot });
+        if (!running.valid()) throw new Error('Source preparation paused.');
+      };
+      const saved = snapshot.manifest.evidence ?? { recipe: corpusRecipe, model, readings: {} };
+      const synthesis = saved.synthesis?.basis === plan.tree ? saved.synthesis : { basis: plan.tree, done: [] };
+      const outdated = saved.synthesis?.basis === plan.tree ? [] : saved.synthesis?.done ?? [];
+      await persist({ ...snapshot.manifest, candidate: undefined, evidence: { ...saved, synthesis },
+        job: { id: chain, options: plan.options, attempted: 0, input: 0, output: 0, pending: 0, completed: 0,
+          planned: plan.steps.length, analysisModel: model.label } }, [], outdated.map(step => analysisKey(plan.collection, step)));
+
+      const study = async <T,>(packet: AdaptationPacket<T>, step: AdaptationStep, stage: string) => {
+        const { value, trace } = await this.invokeStructured(running, chain, original, packet.decode, undefined, undefined, undefined,
+          { messages: packet.messages, omitted: [] }, captured, { stage, reserve: async messages => {
+            const input = requestTokens(JSON.stringify(wire(captured.model, 'background-analysis', messages))) + 256;
+            const manifest = snapshot!.manifest;
+            const job = manifest.job!;
+            if (input > stageInputLimit(step, model) || job.attempted >= plan.maxCalls || job.input + input > plan.input || job.output + 8192 > plan.output) {
+              throw new Error('The next request exceeds this confirmed analysis plan. Completed readings are saved.');
+            }
+            await persist({ ...manifest, job: { ...job, attempted: job.attempted + 1, input: job.input + input,
+              output: job.output + 8192, pending: job.pending + 1 } });
+          } });
+        return { value, trace };
+      };
+      const load = async (steps: string[]) => {
+        const records: EvidenceRecord[] = [];
+        for (let start = 0; start < steps.length; start += 24) {
+          if (!running.valid()) throw new Error('Source preparation paused.');
+          records.push(...await this.repo.sourcePreparationRecords<EvidenceRecord>(scope,
+            steps.slice(start, start + 24).map(step => analysisKey(plan.collection, step))));
+        }
+        return records;
+      };
+      for (const step of plan.steps) {
+        if (!running.valid()) return;
+        const manifest = snapshot.manifest;
+        const stage = step.kind === 'read' ? 'Reading source passages' : step.kind === 'merge' ? 'Consolidating findings' : 'Adapting to your intended story';
+        this.emit({ adaptationRun: { chain, stage: step.kind === 'read' ? `Reading ${rangeLabel(manifest, step.ranges[0])}` : stage } });
+        if (step.kind === 'adapt') {
+          const [root, originalEvidence] = await Promise.all([load(step.children), load(step.readings)]);
+          if (!root.some(record => record.findings.length) && !originalEvidence.some(record => record.findings.length)) {
+            throw new Error('The saved reading has no supported findings. Study additional passages or discard the analysis and start again.');
+          }
+          const { value, trace } = await study(candidatePacket(plan, manifest, original, root, originalEvidence), step, stage);
+          const current = snapshot.manifest;
+          await persist({ ...current, candidate: value, job: { ...current.job!, pending: 0, completed: current.job!.completed + 1, finished: true } });
+          trace.outcome = 'saved locally';
+          trace.after = 'Unaccepted adaptation candidate';
+        } else {
+          const prepared = step.kind === 'read' ? extractionPacket(step, manifest) : reductionPacket(step, await load(step.children));
+          const { value, trace } = await study(prepared, step, stage);
+          const current = snapshot.manifest;
+          const evidence = current.evidence!;
+          const next = step.kind === 'read' ? { ...evidence, readings: { ...evidence.readings, [step.id]: step.ranges } } :
+            { ...evidence, synthesis: { ...evidence.synthesis!, done: [...evidence.synthesis!.done, step.id] } };
+          await persist({ ...current, evidence: next, job: { ...current.job!, pending: 0, completed: current.job!.completed + 1 } },
+            [[analysisKey(plan.collection, step.id), value]]);
+          trace.outcome = 'saved locally';
+          trace.after = 'Encrypted source evidence';
+        }
+      }
+    } catch (error) {
+      if (!controller.signal.aborted && (!call || call.valid())) {
+        if (this.state.source?.id === scope && !this.closing) this.emit({ sourceCollectionIssue: error instanceof Error
+          ? this.diagnostics.clean(error.message, this.providerSecrets) : 'The analysis did not finish.' });
+        throw error;
+      }
+    } finally {
+      this.sourcePreparation = undefined;
+      if (call) this.finish(call);
+      if (this.state.adaptationRun?.chain === chain) this.emit({ adaptationRun: undefined });
+    }
+  }
+
+  async rejectAdaptation(scope: string, candidateId: string) {
+    await this.changeCollection(scope, saved => {
+      if (saved?.manifest.candidate?.id !== candidateId) throw new Error('This adaptation changed. Reopen the current candidate.');
+      return { manifest: { ...saved.manifest, candidate: undefined } };
+    });
+  }
+
+  discussAdaptationCandidate(candidateId: string, selection: AdaptationReview['sections']) {
+    const candidate = this.state.sourceCollection?.manifest.candidate;
+    if (candidate?.id !== candidateId || !this.state.source || !same(candidate.basis, adaptationBasis(this.state.source)) ||
+        !sameAdaptationIntent(candidate.options, this.state.adaptationDraft)) return;
+    let remaining = 5400;
+    const sections = selection.flatMap(({ title, text }) => {
+      if (remaining <= 180) return [];
+      const excerpt = text.slice(0, Math.min(remaining - title.length, 1600));
+      remaining -= title.length + excerpt.length;
+      return [{ title, text: excerpt }];
+    });
+    this.discussingCandidate = undefined;
+    this.discussingAdaptation = { id: candidateId, attachment: {
+      coverage: `${candidate.coverage.count} of ${candidate.coverage.total} passages · excerpts`, sections,
+    } };
+    if (!this.state.drafts.brainstorm.trim()) this.draft('brainstorm', 'I’d like to discuss the distilled background candidate.');
+  }
+
+  async acceptAdaptation(scope: string, candidateId: string, review: AdaptationReview) {
+    const saved = this.state.sourceCollection;
+    const candidate = saved?.manifest.candidate;
+    const source = this.state.source;
+    if (!candidate || !saved || !source || candidate.id !== candidateId || this.changingCollection || this.sourcePreparation) {
+      throw new Error('This adaptation changed. Reopen the current candidate.');
+    }
+    const current = () => this.sourcePreparationCurrent(scope) && this.state.sourceCollection === saved && !this.unsavedEdit &&
+      same(candidate.basis, adaptationBasis(this.state.source!)) && sameAdaptationIntent(candidate.options, this.state.adaptationDraft) &&
+      this.materialInput('foundation') === this.state.source!.foundation;
+    if (!current()) throw new Error('The author material changed or has unsaved edits. Save or discard those edits, then review the current candidate.');
+    const patch = reviewAdaptation(source, saved.manifest, candidate, review);
+    this.changingCollection = true;
+    try {
+      await this.saveSource(value => {
+        if (!same(candidate.basis, adaptationBasis(value))) throw new Error('The saved author material changed. Prepare a new candidate from saved analysis.');
+        return { ...value, ...patch };
+      }, { scope, guard: current });
+      // The changed 2.1 basis prevents duplicate admission even if local candidate cleanup fails.
+      if (this.sourcePreparationCurrent(scope)) {
+        const manifest = { ...saved.manifest, candidate: undefined };
+        try {
+          const next = await this.repo.saveSourceCollection(scope, saved.version, manifest, [], [], () => this.sourcePreparationCurrent(scope));
+          if (this.sourcePreparationCurrent(scope)) this.emit({ sourceCollection: next });
+        } catch {
+          if (this.sourcePreparationCurrent(scope)) this.emit({ sourceCollectionIssue: 'Background was accepted. The old local candidate could not be cleared.' });
+        }
+      }
+    } finally { this.changingCollection = false; }
+  }
+
   async analyzeBackground(comments = '', scope = this.state.source?.id) {
     if (!scope || this.state.source?.id !== scope || this.closing || this.readOnly || this.navigating ||
-        this.state.driveConflicts[sourceKey(scope)]) return;
+        this.state.driveConflicts[sourceKey(scope)] || this.sourcePreparation) return;
     this.cancelBackground();
     const intent = this.backgroundIntent;
     const chain = id();
@@ -1627,7 +1939,7 @@ export class Session {
 
   private prepareRequest(call: Call, chain: string, source: Source, input?: Retry, current?: Message, extra?: unknown,
     participation?: { post?: PostGate; observation?: string; revision?: EditorialRequest }, background?: BackgroundPacket,
-    captured?: CapturedConnection) {
+    captured?: CapturedConnection, preparation?: PreparationDispatch) {
     const task = call.name;
     const { model, key, custom } = captured ?? this.captureConnection(task);
     call.custom = Boolean(custom);
@@ -1635,7 +1947,8 @@ export class Session {
     const candidate = this.state.backgroundCandidate;
     const context = { ...participation, backgroundBudget: backgroundInputBudget(model, task),
       ...(task === 'discuss' || task === 'brainstorm' ? { currentViewpoint: this.selectedViewpoint(source),
-        briefCandidate: this.discussingCandidate === candidate?.id ? candidate : undefined } : {}),
+        briefCandidate: this.discussingCandidate === candidate?.id ? candidate : undefined,
+        adaptationDiscussion: call.adaptationDiscussion } : {}),
     };
     const prepared: ReturnType<typeof packet> = background ?? packet(task, source, this.state.derived, input, current, extra, context);
     const before = { turns: source.turns.length, derivedBatches: compatibleBatches(source, this.state.derived).length, founded: Boolean(source.foundation) };
@@ -1644,9 +1957,15 @@ export class Session {
       custom?.check(custom.endpoint, key);
       const messages = prompt.map(message => ({ ...message, content: redact(message.content) }));
       const keys = [...this.providerSecrets, key];
+      if (preparation) {
+        await preparation.reserve(messages);
+        if (!call.valid()) throw new Error('Operation superseded');
+        custom?.check(custom.endpoint, key);
+      }
       const trace: Trace = { id: id(), chain, task, attempt, model: { provider: model.provider, id: this.diagnostics.clean(model.id, keys) },
         started: performance.now(), outcome: 'requested', writingAnchor: task === 'post' ? latest(source.writing)?.id : undefined, omitted: attempt === 'format repair' ? [] : prepared.omitted,
-        before, request: wire(model, task, messages), response: '', background: attempt === 'format repair' ? undefined : prepared.background,
+        before, request: preparation ? { stage: preparation.stage, inputEstimate: requestTokens(JSON.stringify(messages)) } : wire(model, task, messages),
+        response: '', background: attempt === 'format repair' ? undefined : prepared.background,
 
         post: participation?.post && { gate: participation.post, exchanges: attempt === 'format repair' || !('postContext' in prepared) ? undefined : prepared.postContext } };
       this.diagnostics.start(trace, keys);
@@ -1654,6 +1973,7 @@ export class Session {
         this.emit({ backgroundNotice: { chain, missing: prepared.background.total - prepared.background.supplied,
           briefSections: prepared.background.omittedBriefSections ?? 0 } });
       }
+      let visiblePartial = '';
       try {
         const complete = () => {
           custom?.check(custom.endpoint, key);
@@ -1664,7 +1984,8 @@ export class Session {
               if (!call.valid()) return;
               if (text && trace.first === undefined) trace.first = Math.round(performance.now() - trace.started);
               const visible = redact(text);
-              trace.response = visible.slice(0, 65_536);
+              if (preparation) visiblePartial = visible.slice(0, 65_536);
+              else trace.response = visible.slice(0, 65_536);
               onText?.(visible);
             },
           });
@@ -1677,7 +1998,7 @@ export class Session {
         }) : await complete();
         if (!call.valid()) throw new Error('Operation superseded');
         const visible = redact(response);
-        trace.response = visible.slice(0, 65_536);
+        if (!preparation) trace.response = visible.slice(0, 65_536);
         trace.outcome = 'received';
         return { response: visible, trace, incomplete: false };
       } catch (error) {
@@ -1685,7 +2006,7 @@ export class Session {
         const incomplete = valid && error instanceof IncompleteStructuredResponse;
         trace.outcome = !valid ? 'cancelled or superseded' : incomplete ? 'reply rejected' : 'transport failure';
         if (valid && error instanceof Error) trace.detail = this.diagnostics.clean(error.message, [...this.providerSecrets, key]);
-        if (incomplete) return { response: trace.response, trace, incomplete: true };
+        if (incomplete) return { response: preparation ? visiblePartial : trace.response, trace, incomplete: true };
         throw error;
       } finally {
         trace.ms = Math.round(performance.now() - trace.started);
@@ -1697,8 +2018,8 @@ export class Session {
 
   private async invokeStructured<T>(call: Call, chain: string, source: Source,
     decode: (value: Record<string, unknown>, id: string, prompt: Prompt) => T, current?: Message, extra?: unknown, post?: PostGate,
-    custom?: BackgroundPacket, captured?: CapturedConnection) {
-    const { messages, dispatch } = this.prepareRequest(call, chain, source, undefined, current, extra, post && { post }, custom, captured);
+    custom?: BackgroundPacket, captured?: CapturedConnection, preparation?: PreparationDispatch) {
+    const { messages, dispatch } = this.prepareRequest(call, chain, source, undefined, current, extra, post && { post }, custom, captured, preparation);
     type Attempt = Awaited<ReturnType<typeof dispatch>>;
     const validate = (attempt: Attempt, verify?: (response: string) => boolean) => {
       try {
@@ -2018,6 +2339,14 @@ export class Session {
     const author: Message = retryMessage ?? { id: id(), kind: 'author', text, at: Date.now(), idea: linkedIdea, operation: id() };
     const version = latest(source.turns)?.version;
     const call = this.start(task, scope, () => latest(this.state.source?.turns ?? [])?.version === version);
+    if (workspace === 'brainstorm' && !retryMessage && !linkedText && !linkedIdea && this.discussingAdaptation) {
+      const candidate = this.state.sourceCollection?.manifest.candidate;
+      if (candidate?.id === this.discussingAdaptation.id && same(candidate.basis, adaptationBasis(source)) &&
+          sameAdaptationIntent(candidate.options, this.state.adaptationDraft)) {
+        call.adaptationDiscussion = this.discussingAdaptation.attachment;
+      }
+      this.discussingAdaptation = undefined;
+    }
     let trace: Trace | undefined;
     let validated = false;
     this.dismiss();
@@ -2030,7 +2359,7 @@ export class Session {
       if (!call.valid()) return;
       const current = this.state.source!;
       const { value: decoded, trace: accepted } = await this.invokeStructured(call, author.operation ?? author.id, current,
-        (response, key, prompt) => replyFor(response, key, task, current, author, prompt), author);
+        (response, key, prompt) => replyFor(call.adaptationDiscussion ? { ...response, ideas: [], changes: [] } : response, key, task, current, author, prompt), author);
       trace = accepted;
       validated = true;
       await this.saveSource(value => {
@@ -2513,6 +2842,9 @@ export class Session {
   async lock() {
     this.closing = true;
     this.lifetime.abort();
+    this.pauseAdaptation();
+    this.discardAdaptationPlan();
+    this.discussingAdaptation = undefined;
     this.cancelAll();
     if (typeof window !== 'undefined') {
       window.removeEventListener('online', this.updateSyncNetwork);

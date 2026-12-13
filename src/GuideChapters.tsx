@@ -104,6 +104,17 @@ export function GuideChapter({ chapter }: { chapter: number }) {
         <figcaption>Independent stories</figcaption>
       </figure>
       <p><strong>Review &amp; create story</strong> creates an independent story. Each story develops separately from the others and the generator.</p>
+      <h4>Adapt an existing story or world</h4>
+      <p>In your generator’s <strong>Background</strong> tab, choose <strong>Adapt source material…</strong> and add pasted text, text files or a ZIP. Specify where you want to start, who you’ll play or what you’d like to change.</p>
+      <ul>
+        <li><strong>Continue the story</strong> begins after the ending or point you choose.</li>
+        <li><strong>Analyze as reference</strong> uses the material for lore, portrayal or inspiration.</li>
+        <li><strong>Same world, new story</strong> keeps the setting while you develop a new cast and plot.</li>
+        <li><strong>Same characters, new plot</strong> keeps the chosen cast as they are at your starting point.</li>
+        <li><strong>Replay the original story</strong> follows the original trajectory while your choices can change what happens. Future beats are planning for the writer.</li>
+      </ul>
+      <p>Review the plan before sending material to your chosen provider. Comprehensive reading covers the selected passages. Quick samples the collection and can miss important developments. You can pause and confirm a new plan for the remaining work. Reuse saved findings for another starting point or mode without reading the original again.</p>
+      <p>Source files, analysis and unaccepted candidates are encrypted on this device and excluded from normal exports, backups and sync. Keep your original files. Review and edit the distilled Background and any proposed Foundation direction before accepting. Those accepted materials can travel with the stories you create. You can use the ordinary Story Builder with an optional Brief.</p>
       <p><strong>You’re ready to write.</strong> Start with a sentence, a fully developed world, or an idea you’d like to explore.</p>
     </>;
   }

@@ -133,6 +133,11 @@ async function paste(page: Page, title: string, text: string) {
   await button(page, 'Paste text').click();
   await dialog(page, 'Paste background').getByLabel('Title').fill(title);
   await page.getByLabel('Background text').fill(text);
+  const original = page.getByRole('checkbox', { name: 'Add original to Background for story requests and sync' });
+  if (await original.isVisible()) {
+    await expect(button(page, 'Save background')).toBeDisabled();
+    await original.check();
+  }
   await button(page, 'Save background').click();
   await expect(dialog(page, 'Paste background')).toHaveCount(0);
 }

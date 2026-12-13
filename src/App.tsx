@@ -314,6 +314,11 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
     {panel?.kind === 'background' && source && <BackgroundDialog key={source.id} panel={panel.panel} session={session} source={source}
       close={() => setPanel(current => current?.kind === 'background' ? undefined : current)}
       change={panel => openPanel({ kind: 'background', panel })} discuss={discussBackground}
+      discussAdaptation={() => {
+        setPanel(undefined);
+        switchWorkspace('brainstorm');
+        requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('[aria-label="Brainstorm draft"]')?.focus());
+      }}
       selectBrief={() => { selectFoundation('brief'); choose('memory'); }} diagnostics={chain => openPanel({ kind: 'diagnostics', chain })} />}
     {panel && panel.kind !== 'background' && <Panels key={panel.kind} panel={panel} open={openPanel} close={() => {
       setPanel(current => current === panel ? undefined : current);

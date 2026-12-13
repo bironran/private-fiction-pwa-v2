@@ -5,6 +5,7 @@ import { makeVault, unlockVault, VaultCipher, type Envelope, type Header } from 
 import { emptyDerived, emptyDrafts, initialGlobals, same, type Activity, type Derived, type Drafts, type Globals, type Source } from './domain';
 import { SyncDiagnostics, syncFailure, type PendingStream, type SyncContext } from './syncDiagnostics';
 import { decodeRecord, encodeRecord } from './recordWire';
+import { corpusRecordKeys, type CorpusManifest, type CorpusRecord, type CorpusSnapshot } from './sourceAdaptation';
 
 export const databaseName = environment.database;
 const databaseVersion = 2;
@@ -15,6 +16,7 @@ export const activityRebuildLimit = 36;
 export const sourceKey = (id: string) => `2.1/${id}` as const;
 export const derivedKey = (id: string) => `2.2/${id}` as const;
 export const draftKey = (id: string) => `device/${id}`;
+const corpusKey = (id: string) => `source-preparation/${id}`;
 const driveAuthorizationPrefix = (name: string) => `${name}/drive/`;
 export type DriveAuthorization = { accessToken: string; expiresAt: number };
 export const driveTokenUsable = (authorization: DriveAuthorization) => Date.now() < authorization.expiresAt;
@@ -269,7 +271,7 @@ export class LocalDatabase {
   }
 
   async commit(records: [string, RecordValue][], expected: [string, number | null][], guard?: () => boolean,
-    remove: string[] = [], editSync?: SyncEdit, context?: SyncContext) {
+    remove: string[] = [], editSync?: SyncEdit, context?: SyncContext, vault?: string) {
     const transaction = this.db.transaction('records', 'readwrite', { durability: 'strict' });
     const store = transaction.objectStore('records');
     const observer = this.observer;
@@ -297,7 +299,7 @@ export class LocalDatabase {
         if (error.name === 'QuotaExceededError' && observer === this.observer) observer?.storageQuotaFailure();
         reject(error);
       };
-      let pending = expected.length;
+      let pending = expected.length + (vault ? 1 : 0);
       const publish = (sync?: SyncState) => {
         if (guard && !guard()) {
           reason = new SupersededSave('Operation superseded');
@@ -328,6 +330,15 @@ export class LocalDatabase {
         read.onsuccess = () => publish(read.result);
       };
       if (!pending) ready();
+      if (vault) {
+        const get = store.get(headerKey);
+        get.onsuccess = () => {
+          if ((get.result as Header | undefined)?.vault !== vault) {
+            reason = new SupersededSave('The local vault changed');
+            transaction.abort();
+          } else if (--pending === 0) ready();
+        };
+      }
       for (const [key, revision] of expected) {
         const get = store.get(key);
         get.onsuccess = () => {
@@ -628,6 +639,47 @@ export class Repository {
   globals() { return this.read<Globals>(globalsKey); }
   source(id: string) { return this.read<Source>(sourceKey(id)); }
   drafts(id: string) { return this.read<Drafts>(draftKey(id)); }
+  async sourceCollection(id: string): Promise<CorpusSnapshot | undefined> {
+    const key = corpusKey(id);
+    const record = await this.local.get<Envelope>(key);
+    if (record) return { version: record.revision, manifest: await this.cipher.open<CorpusManifest>(record, key) };
+  }
+
+  async sourcePreparationRecords<T>(id: string, suffixes: string[]): Promise<T[]> {
+    const keys = suffixes.map(suffix => `${corpusKey(id)}/${suffix}`);
+    const records = await this.local.many<Envelope>(keys);
+    return Promise.all(records.map((record, index) => {
+      if (!record) throw new Error('A saved source preparation record is missing. Reopen or replace the local collection.');
+      return this.cipher.open<T>(record, keys[index], 1);
+    }));
+  }
+
+  async saveSourceCollection(id: string, expected: number | undefined, manifest: CorpusManifest | undefined,
+    added: CorpusRecord[], removed: string[], current: () => boolean): Promise<CorpusSnapshot | undefined> {
+    const key = corpusKey(id);
+    const guard = () => this.unlocked() && current();
+    if (!guard()) throw new SupersededSave('Source preparation changed');
+    const version = (expected ?? 0) + 1;
+    const records: [string, RecordValue][] = [];
+    if (manifest) records.push([key, await this.cipher.seal(key, version, manifest)]);
+    // Seal in small batches so large local imports do not launch hundreds of simultaneous cipher operations.
+    for (let start = 0; start < added.length; start += 8) {
+      if (!guard()) throw new SupersededSave('Source preparation changed');
+      records.push(...await Promise.all(added.slice(start, start + 8).map(async ([suffix, value]): Promise<[string, Envelope]> => {
+        const address = `${key}/${suffix}`;
+        return [address, await this.cipher.seal(address, 1, value)];
+      })));
+    }
+    const remove = removed.filter(suffix => !added.some(([name]) => name === suffix)).map(suffix => `${key}/${suffix}`);
+    if (!manifest) remove.push(key);
+    await this.local.commit(records, [[key, expected ?? null]], guard, remove, undefined, undefined, this.vaultId);
+    return manifest && { version, manifest };
+  }
+
+  async removeSourceCollection(id: string, current: () => boolean) {
+    const saved = await this.sourceCollection(id);
+    if (saved) await this.saveSourceCollection(id, saved.version, undefined, [], corpusRecordKeys(saved.manifest), current);
+  }
   async savedDerived(id: string) {
     const key = derivedKey(id);
     const record = await this.local.get<Envelope>(key);
