@@ -23,6 +23,7 @@ import { decodeObject, formattingRepairSystem, formattingTokens, preservesFormat
 import { packet, projectSuggestionRequest, type EditorialRequest, type Prompt } from './prompts';
 import { activityKey, activityRebuildLimit, derivedKey, draftKey, globalsKey, sourceKey, type Mutation, Repository } from './repository';
 import { SaveQueue } from './saveQueue';
+import { sameReviewedGeneratorMaterial, type StoryCopySelection } from './preparationState';
 import type { PortableStory } from './transfer';
 import { preserveTurnDiscussion, previewRemoval, removeLatest, restoreLatest, sameRemoval, turnDiscussion } from './turnRevision';
 import { adaptationBasis, analysisKey, candidatePacket, corpusAnchorPosition, corpusDocumentKeys, corpusRecordKeys, corpusRecipe,
@@ -48,6 +49,7 @@ type State = {
   backgroundCandidate?: BriefCandidate;
   backgroundError?: { message: string; chain?: string };
   backgroundNotice?: { chain: string; missing: number; briefSections: number };
+  summaryFailed?: boolean;
   sourceCollection?: CorpusSnapshot;
   sourceCollectionIssue?: string;
   adaptationRun?: { chain: string; stage: string };
@@ -933,7 +935,7 @@ export class Session {
     this.navigating = true;
     try {
       this.leaveBackground();
-      this.emit({ backgroundCandidate: undefined, backgroundError: undefined, backgroundNotice: undefined, sourceCollection: undefined,
+      this.emit({ backgroundCandidate: undefined, backgroundError: undefined, backgroundNotice: undefined, summaryFailed: undefined, sourceCollection: undefined,
         sourceCollectionIssue: undefined, adaptationRun: undefined, adaptationDraft: undefined });
       this.cancelAll();
       this.foundationDebounce = 0;
@@ -1031,19 +1033,32 @@ export class Session {
   }
 
   async create(title: string, kind: Entry['kind'], prepare?: (source: Source) => Source,
-    { kept, syncContext, derived }: { kept?: { stream: Stream; file: string }; syncContext?: SyncContext; derived?: Derived } = {}) {
+    { kept, syncContext, derived, review }: { kept?: { stream: Stream; file: string }; syncContext?: SyncContext; derived?: Derived;
+      review?: { source: Source; options: StoryCopySelection } } = {}) {
     if (this.readOnly || this.navigating || this.closing) return;
     this.navigating = true;
     let entry: Entry | undefined;
     try {
       this.cancelAll();
       await this.settled();
+      const reviewMatches = (value?: Source) => !review || Boolean(value &&
+        !this.state.driveConflicts[sourceKey(review.source.id)] &&
+        sameReviewedGeneratorMaterial(value, review.source, review.options));
+      let reviewed: { id: string; revision: number } | undefined;
+      if (review) {
+        const saved = await this.repo.sourceRevision(review.source.id);
+        if (!reviewMatches(this.state.source) || !reviewMatches(saved.source)) {
+          throw new Error('Saved material changed. Review the generator again before creating the story.');
+        }
+        reviewed = { id: saved.source.id, revision: saved.revision };
+      }
       const globals = await this.repo.globals();
       const source = newSource(uniqueTitle(title, globals.entries), kind, globals.settings);
       const result = prepare ? prepare(source) : source;
       entry = { id: source.id, title: result.title, kind, updated: Date.now() };
       const activity = await this.repo.read<Activity>(activityKey);
-      await this.repo.createSource(result, this.foldActivity({ ...globals, entries: [...globals.entries, entry] }, activity), () => !this.closing, kept, syncContext, derived);
+      await this.repo.createSource(result, this.foldActivity({ ...globals, entries: [...globals.entries, entry] }, activity),
+        () => !this.closing && reviewMatches(this.state.source), kept, syncContext, derived, reviewed);
       this.emit({ globals: await this.repo.globals() });
       void this.clearCoveredActivity(activity).catch(error => this.error(error));
     } catch (error) {
@@ -1055,10 +1070,16 @@ export class Session {
     return Boolean(entry);
   }
 
-  async copy(title: string, kind: Entry['kind'], through?: string, options: { ideas: boolean; summaries: boolean; opening: boolean; background?: boolean } = { ideas: true, summaries: false, opening: true }) {
+  async copy(title: string, kind: Entry['kind'], through?: string,
+    options: StoryCopySelection = { ideas: true, summaries: false, opening: true }, review?: Source) {
     try { await this.settled(); } catch (error) { this.error(error); return false; }
     const original = this.state.source;
     if (!original) return false;
+    if (review && (original.kind !== 'project' || kind !== 'story' || review.id !== original.id ||
+        !sameReviewedGeneratorMaterial(original, review, options))) {
+      this.error(new Error('Saved material changed. Review the generator again before creating the story.'));
+      return false;
+    }
     if (original.kind === 'project' && kind === 'project') {
       return this.create(title, kind, fresh => {
         const copy = remapSourceIds(original);
@@ -1108,7 +1129,7 @@ export class Session {
         ideas, turns, writing, directions: kind === 'story' ? original.directions.filter(direction => !direction.consumed)
           .map(direction => ({ ...direction, id: messageIds.get(direction.id) ?? id() })) : [],
         released: turns.slice(0, -1).map(turn => turn.version) };
-    });
+    }, { review: review && { source: review, options } });
   }
 
   async remove(entry: Entry) {
@@ -1232,6 +1253,8 @@ export class Session {
         keys, ...selection,
         theme: pick(baseline.theme, settings.theme, current.theme),
         idleMinutes: pick(baseline.idleMinutes, settings.idleMinutes, current.idleMinutes),
+        newStorySetupDismissedRevision: pick(baseline.newStorySetupDismissedRevision,
+          settings.newStorySetupDismissedRevision, current.newStorySetupDismissedRevision),
         personality: pick(baseline.personality, settings.personality, current.personality),
         participation: pick(baseline.participation, settings.participation, current.participation),
       } };
@@ -2333,7 +2356,10 @@ export class Session {
     if (!source || this.readOnly || this.navigating) return;
     const task = workspace === 'writing' ? 'discuss' : 'brainstorm';
     if (!text || this.busy(task)) return;
-    if (workspace === 'brainstorm') this.cancel('summary');
+    if (workspace === 'brainstorm') {
+      this.cancel('summary');
+      if (this.state.summaryFailed) this.emit({ summaryFailed: undefined });
+    }
     const scope = source.id;
     const generation = this.draftVersions[workspace];
     const author: Message = retryMessage ?? { id: id(), kind: 'author', text, at: Date.now(), idea: linkedIdea, operation: id() };
@@ -2396,15 +2422,22 @@ export class Session {
     }
   }
 
-  async summarize() {
+  async summarize(active = () => true) {
     const source = this.state.source;
     if (!source || this.readOnly || this.navigating) return;
     if (this.busy('brainstorm') || this.busy('summary')) return;
-    try { await this.settled(); } catch (error) { this.error(error); return; }
-    if (this.state.source?.id !== source.id || this.busy('brainstorm') || this.busy('summary')) return;
+    try { await this.settled(); } catch (error) {
+      if (!active() || this.state.source?.id !== source.id) return;
+      this.emit({ summaryFailed: true });
+      this.error(error);
+      return;
+    }
+    if (!active() || this.state.source?.id !== source.id || this.busy('brainstorm') || this.busy('summary')) return;
     const current = this.state.source;
     const revision = currentSummaryRevision(current, this.state.derived);
-    const call = this.start('summary', current.id, () => this.state.source !== undefined && currentSummaryRevision(this.state.source, this.state.derived) === revision);
+    if (this.state.summaryFailed) this.emit({ summaryFailed: undefined });
+    const call = this.start('summary', current.id, () => active() && this.state.source !== undefined &&
+      currentSummaryRevision(this.state.source, this.state.derived) === revision);
     let trace: Trace | undefined;
     try {
       const { value: text, trace: accepted } = await this.invokeStructured(call, id(), current, response => {
@@ -2421,7 +2454,7 @@ export class Session {
       trace.after = 'floating summary saved';
     } catch (error) {
       if (trace) trace.outcome = call.valid() ? 'summary rejected or save failed' : 'superseded';
-      if (call.valid()) this.error(error);
+      if (call.valid()) { this.emit({ summaryFailed: true }); this.error(error); }
     } finally { this.finish(call); }
   }
 
@@ -2442,6 +2475,8 @@ export class Session {
         return { ...value, writing: [...value.writing, accepted], brainstorm: [...value.brainstorm, accepted] };
       });
       await this.checkpointRecovery({ summary: undefined });
+      this.emit({ summaryFailed: undefined });
+      return true;
     } catch (error) { this.error(error); }
   }
 

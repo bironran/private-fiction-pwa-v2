@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type Reac
 import { conversationModes, coveredMemory, defaultParticipation, eligibleVersions, memoryParts, foundationFields, id, partnershipVoiceProblem, ideaDurations, ideaModes, proposalIdeaDuration, replaceUnique, same, samples, storyVoices, uniqueTitle, viewpoints, type Entry, type Idea, type IdeaDuration, type Participation, type Settings, type Source, type Workspace } from './domain';
 import type { Trace } from './diagnostics';
 import type { Panel } from './Panes';
+import { MaterialEditor } from './Panes';
 import type { Session } from './session';
 import { AIConnection, useAIConnection } from './AIConnection';
 import { CharacterCardDialog } from './CharacterCardDialog';
@@ -11,13 +12,14 @@ import { DriveConnection } from './DriveConnection';
 import { Guide } from './Guide';
 import { FocalCharacterFields, NarrationFields } from './PartnershipFields';
 import { importanceLabels, importanceRank, type Importance } from './participation';
+import { showStorySetup, storySetupRevision } from './preparationState';
 import { sourceKey } from './repository';
 import type { Transfer } from './transfer';
 import { Dialog, download, shortcuts } from './ui';
 import { SyncDiagnosticsPanel } from './SyncDiagnosticsPanel';
 
-type Props = { panel: Panel; open: (panel: Panel) => void; close: () => void; session: Session; title?: string;
-  lock: () => Promise<void>; switchWorkspace: (workspace: Workspace) => void };
+type Props = { panel: Panel; open: (panel: Panel) => void; drill: (panel: Panel) => void; close: () => void; session: Session; title?: string;
+  lock: () => Promise<void>; switchWorkspace: (workspace: Workspace) => void; onCreated: (scope: string, after?: Panel) => void };
 const button = (label: string, disabled = false) => <button type="submit" className="primary" disabled={disabled}>{label}</button>;
 const field = (data: FormData, name: string) => data.get(name)?.toString() ?? '';
 
@@ -199,6 +201,11 @@ function SettingsPanel({ session, close, lock, open, panel }: Props) {
         <label className="settings-row"><span><strong>Theme</strong><small>Light, Dark or follow the device.</small></span><select name="theme" aria-label="Theme" value={settings.theme} onChange={event => setSettings({ ...settings, theme: event.target.value as Settings['theme'] })}>
           <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
         </select></label>
+      </fieldset>
+      <fieldset className="settings-section" disabled={session.readOnly || saving}><h3>Getting started</h3>
+        <label className="settings-row check"><input type="checkbox" name="show-story-setup" checked={showStorySetup(settings)} onChange={event =>
+          setSettings({ ...settings, newStorySetupDismissedRevision: event.target.checked ? undefined : storySetupRevision })} /> Show setup for new stories</label>
+        <button type="button" className="outline" onClick={() => open({ kind: 'guide', entry: 'contents' })}>Open Guide</button>
       </fieldset>
       <section className="settings-section" id="settings-partnership"><h3>{source ? 'This story’s partnership' : 'Writing partnership'}</h3>
         {source && <div className="settings-row"><span><strong>POV &amp; character control</strong><small>Voice, tense and who writes each character.</small></span>
@@ -473,7 +480,7 @@ function CopyTextPanel({ title, value, close }: { title: string; value: string; 
 }
 
 export function Panels(props: Props) {
-  const { panel, session, open, close, switchWorkspace } = props;
+  const { panel, session, open, drill, close, switchWorkspace, onCreated } = props;
   const source = session.snapshot.source;
 
   if (panel.kind === 'settings') return <SettingsPanel {...props} />;
@@ -499,15 +506,15 @@ export function Panels(props: Props) {
       ? { creation: panel.creation, back: () => open({ kind: 'new', ...panel.creation, returning: true }) }
       : source ? { source } : undefined;
     return destination ? <CharacterCardDialog key={panel.from} session={session} {...destination}
-      close={close} switchWorkspace={switchWorkspace} analyze={(scope, providerUnchanged) => {
+      close={close} created={onCreated} analyze={(scope, providerUnchanged) => {
         const saved = session.snapshot.source;
         if (saved?.id !== scope || session.lockSignal.aborted || session.readOnly) { close(); return; }
-        if (saved.backgroundBrief) open({ kind: 'background', panel: { view: 'regenerate', scope } });
-        else if (!providerUnchanged || !session.hasProvider()) open({ kind: 'background', panel: { view: 'analyze', scope } });
-        else {
-          open({ kind: 'background', panel: { view: 'progress', scope, previousCandidate: session.snapshot.backgroundCandidate?.id } });
-          void session.analyzeBackground('', scope);
-        }
+        const ready = !saved.backgroundBrief && providerUnchanged && session.hasProvider();
+        const next: Panel = { kind: 'background', panel: { view: saved.backgroundBrief ? 'regenerate' : ready ? 'progress' : 'analyze',
+          scope, previousCandidate: session.snapshot.backgroundCandidate?.id } };
+        if (panel.from === 'new') onCreated(scope, next);
+        else open(next);
+        if (ready) void session.analyzeBackground('', scope);
       }} /> : null;
   }
   if (!source) return null;
@@ -520,13 +527,17 @@ export function Panels(props: Props) {
           session.busy('foundation') ? 'Extracting character names…' : 'No extraction is available for the current foundation.'}</p>}
     </Dialog>;
   }
-  if (panel.kind === 'foundation') return <Dialog title="Edit foundation" close={close}><form onSubmit={event => {
-    event.preventDefault();
-    session.editMaterial('foundation', field(new FormData(event.currentTarget), 'foundation'));
-    void session.saveMaterial('foundation').then(saved => { if (saved) close(); });
-  }}><label>Foundation<textarea name="foundation" autoFocus className="foundation" maxLength={32_000}
-    defaultValue={session.materialInput('foundation')} onKeyDown={shortcuts} readOnly={session.readOnly} /></label>
-    {button('Save foundation', session.readOnly)}</form></Dialog>;
+  if (panel.kind === 'foundation') return <Dialog title="Edit foundation" close={close}>
+    <MaterialEditor session={session} field="foundation" saved={close} extracted={() => drill({ kind: 'extracted-foundation' })} />
+    <button type="button" className="outline" disabled={session.readOnly}
+      onClick={() => drill({ kind: 'character-cards', from: 'foundation' })}>Import character card…</button>
+    {source.facts.length > 0 && <details className="card preparation-detail"><summary>Saved remembered details</summary>
+      <ul>{source.facts.map(fact => <li key={fact.id}>{fact.text}</li>)}</ul></details>}
+  </Dialog>;
+  if (panel.kind === 'opening-editor' && source.kind === 'project') return <Dialog title="Edit opening" close={close}>
+    <MaterialEditor session={session} field="opening" saved={close} />
+    <button type="button" className="outline" disabled={session.readOnly} onClick={() => drill({ kind: 'project-text' })}>Use existing text</button>
+  </Dialog>;
   if (panel.kind === 'project-text' && source.kind === 'project') return <Dialog title="Use existing text" close={close}><form onSubmit={event => {
     event.preventDefault();
     const opening = field(new FormData(event.currentTarget), 'opening');
@@ -545,7 +556,7 @@ export function Panels(props: Props) {
   if (panel.kind === 'copy') {
     const project = source.kind === 'project';
     const duplicate = project && panel.target === 'project';
-    const heading = duplicate ? 'Duplicate story generator' : panel.target === 'project' ? 'Create story generator' : project ? 'Review & create story' : 'Fork / Save as';
+    const heading = duplicate ? 'Duplicate story generator' : panel.target === 'project' ? 'Create story generator' : 'Fork / Save as';
     const count = panel.through ? source.turns.findIndex(turn => turn.version === panel.through) + 1 : source.turns.length;
     const retained = new Set(source.turns.slice(0, count).map(turn => turn.version));
     const laterSources = [
@@ -558,8 +569,13 @@ export function Panels(props: Props) {
     return <Dialog title={heading} close={close}><form onSubmit={event => {
       event.preventDefault();
       const data = new FormData(event.currentTarget);
-      void session.copy(field(data, 'title'), panel.target, panel.through, { opening: data.has('opening'), ideas: data.has('ideas'), summaries: data.has('summaries'), background: data.has('background') })
-        .then(saved => { if (!saved) return; switchWorkspace(panel.target === 'project' ? 'brainstorm' : 'writing'); close(); });
+      void session.copy(field(data, 'title'), panel.target, panel.through, { opening: data.has('opening'), ideas: data.has('ideas'), summaries: false, background: data.has('background') })
+        .then(saved => {
+          if (!saved) return;
+          const current = session.snapshot.source;
+          if (panel.target === 'project' && !duplicate && current?.kind === 'project' && current.id !== source.id) onCreated(current.id);
+          else { switchWorkspace(panel.target === 'project' ? 'brainstorm' : 'writing'); close(); }
+        });
     }}>
       <label>Title<input autoFocus name="title" defaultValue={defaultTitle} maxLength={180} required /></label>
       {duplicate ? <p>The new generator includes the saved foundation, opening, ideas, and Brainstorm discussion.</p> : <>
@@ -573,11 +589,6 @@ export function Panels(props: Props) {
         </details>
         <label className="check"><input type="checkbox" name="ideas" defaultChecked /> Include {source.ideas.length} saved ideas</label>
         {!!source.ideas.length && <details><summary>Review saved ideas</summary><ul>{source.ideas.map(idea => <li key={idea.id}>{idea.state} · {idea.text}</li>)}</ul></details>}
-        {project && <>
-          <label className="check"><input type="checkbox" name="opening" defaultChecked /> Include the opening</label>
-          {source.opening && <p className="card">{source.opening}</p>}
-          <label className="check"><input type="checkbox" name="summaries" /> Include accepted Brainstorm summaries</label>
-        </>}
       </>}
       {(source.background?.length || source.backgroundBrief) && <div className="card">
         <label className="check"><input type="checkbox" name="background" defaultChecked /> Include background and its accepted brief</label>
@@ -588,9 +599,6 @@ export function Panels(props: Props) {
             added: 'New background material has not been analyzed.', changed: 'Some source material changed or was removed.',
             removed: 'Earlier brief available for review.' }[acceptedBriefSourceStatus(source)!]}
         </small>}
-        {project && !duplicate && !source.backgroundBrief && !!source.background?.length &&
-          <button type="button" className="outline" disabled={session.readOnly || session.busy('background-analysis')}
-            onClick={() => open({ kind: 'background', panel: { view: 'analyze' } })}>Analyze &amp; review background</button>}
       </div>}
       {project && session.snapshot.sourceCollection && <small>Original source collection and analysis stay on this device with the generator.</small>}
       {button(duplicate ? 'Duplicate generator' : panel.target === 'project' ? 'Create story generator' : 'Create independent story', session.readOnly)}
@@ -677,6 +685,7 @@ export function Panels(props: Props) {
       <button type="button" className="primary" disabled={session.readOnly} onClick={() => void session.rollback(panel.turn.version).then(close)}>Roll back here</button>
     </Dialog>;
   }
+  if (panel.kind !== 'edit' && panel.kind !== 'rename' && panel.kind !== 'passage') return null;
   const title = panel.kind === 'edit' ? 'Edit turn' : panel.kind === 'rename' ? 'Rename' : 'Add passage';
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -694,26 +703,34 @@ export function Panels(props: Props) {
   </form></Dialog>;
 }
 
-function NewStoryPanel({ session, open, close, switchWorkspace, panel }: Props & { panel: Extract<Panel, { kind: 'new' }> }) {
+function NewStoryPanel({ session, open, close, onCreated, panel }: Props & { panel: Extract<Panel, { kind: 'new' }> }) {
   const { target, title, opening, returning } = panel;
   const generator = target === 'project';
   const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
   return <Dialog title={generator ? 'New story generator' : 'New story'}
-    subtitle={generator ? 'Develop a reusable starting point with Coauthor.' : 'Start writing with Coauthor.'} close={close}><form onSubmit={event => {
+    subtitle={generator ? 'Develop a reusable starting point with Coauthor.' : 'Start writing with Coauthor.'}
+    close={() => { if (!saving) close(); }}><form onSubmit={event => {
     event.preventDefault();
+    if (saving) return;
     const data = new FormData(event.currentTarget);
     setError('');
-    void session.create(field(data, 'title'), target, source => ({ ...source, opening: field(data, 'opening') })).then(saved => {
-      if (saved) { switchWorkspace(generator ? 'brainstorm' : 'writing'); close(); }
+    setSaving(true);
+    let scope: string | undefined;
+    void session.create(field(data, 'title'), target, source => {
+      scope = source.id;
+      return { ...source, opening: field(data, 'opening') };
+    }).then(saved => {
+      if (saved && scope && session.snapshot.source?.id === scope) onCreated(scope);
       else setError(session.snapshot.error || 'Creation failed. Try again.');
-    });
+    }).finally(() => setSaving(false));
   }}>
     <label>Title<input name="title" defaultValue={title} maxLength={180} data-dialog-focus={!returning || undefined} required /></label>
     {generator && <label>Existing text <span className="muted">(optional)</span><textarea name="opening" defaultValue={opening} maxLength={32_000} placeholder="Paste prose to use as the generator opening." /></label>}
     {error && <p className="warning" role="alert">{error}</p>}
     <div className="actions">
-      {button(generator ? 'Create generator' : 'Create story', session.readOnly)}
-      <button type="button" className="outline" data-dialog-focus={returning || undefined} disabled={session.readOnly} onClick={event => {
+      {button(generator ? 'Create generator' : 'Create story', session.readOnly || saving)}
+      <button type="button" className="outline" data-dialog-focus={returning || undefined} disabled={session.readOnly || saving} onClick={event => {
         const data = new FormData(event.currentTarget.form!);
         open({ kind: 'character-cards', from: 'new', creation: { target, title: field(data, 'title'), opening: field(data, 'opening') } });
       }}>From character card…</button>

@@ -17,13 +17,13 @@ const titleOf = (part: BackgroundPart) => part.path ?? part.title;
 export function SourcePreparationCard({ session, open }: { session: Session; open: () => void }) {
   const { sourceCollection, adaptationRun, sourceCollectionIssue } = session.snapshot;
   const manifest = sourceCollection?.manifest;
-  const coverage = manifest && corpusCoverage(manifest);
+  const status = sourcePreparationStatus(session);
   return <section className="card source-preparation">
     <strong>Source preparation</strong>
     {manifest ? <>
       <p>{manifest.label} · {documentsLabel(manifest.documents.length)} ·
         {' '}~{number(Math.ceil(manifest.bytes / 4))} tokens · on this device</p>
-      {coverage && manifest.evidence && <small>{adaptationRun ? 'Analysis in progress' : manifest.job && !manifest.job.finished ? 'Analysis paused or ready for the next batch' : 'Saved analysis'} · {coverageLabel(coverage)}</small>}
+      <small>{status}</small>
     </> : <p>Adapt a novel, a world or a collection of lore. Reviewed distilled material can become Background.</p>}
     {sourceCollectionIssue && <p className="warning">{sourceCollectionIssue}</p>}
     <div className="actions"><button type="button" className="outline" onClick={open}>
@@ -31,6 +31,26 @@ export function SourcePreparationCard({ session, open }: { session: Session; ope
         manifest?.job && !manifest.job.finished ? 'Resume source preparation…' : 'Adapt source material…'}
     </button></div>
   </section>;
+}
+
+export function sourcePreparationStatus(session: Session) {
+  const { source, sourceCollection, sourceCollectionIssue, adaptationRun, adaptationDraft } = session.snapshot;
+  if (source?.kind !== 'project') return '';
+  const manifest = sourceCollection?.manifest;
+  const candidate = manifest?.candidate;
+  const reviewed = earlierDirections(source.foundation).map(section => section.split('\n')[0].slice('Story adaptation · '.length))
+    .filter(label => Object.values(adaptationModes).some(mode => mode.label === label));
+  const distilled = source.background?.some(isDistilledBackground);
+  if (!manifest && !adaptationDraft && !distilled && !reviewed.length && !sourceCollectionIssue && !adaptationRun) return '';
+  const mode = adaptationModes[(adaptationDraft ?? manifest?.job?.options ?? defaultAdaptation).mode].label;
+  const current = candidate && sameAdaptationIntent(candidate.options, adaptationDraft) && same(adaptationBasis(source), candidate.basis);
+  const analysis = adaptationRun ? 'Source analysis in progress' : sourceCollectionIssue ? 'Source preparation needs attention' :
+    candidate ? current ? 'Distilled background awaiting review' : 'Earlier distilled candidate' :
+      manifest?.job && !manifest.job.finished ? 'Source analysis paused or ready to resume' :
+        manifest?.evidence ? 'Saved source analysis' : manifest ? 'Source saved · analysis not started' : 'No source saved on this device';
+  return [manifest || adaptationDraft ? `Selected mode · ${mode}` : '', analysis,
+    manifest?.evidence ? coverageLabel(corpusCoverage(manifest)) : '',
+    reviewed.length ? `Reviewed direction · ${[...new Set(reviewed)].join(', ')}` : distilled ? 'Reviewed distilled background' : ''].filter(Boolean).join(' · ');
 }
 
 function CoverageDetails({ coverage, manifest, planned }: { coverage: CorpusCoverage; manifest: CorpusManifest; planned?: boolean }) {

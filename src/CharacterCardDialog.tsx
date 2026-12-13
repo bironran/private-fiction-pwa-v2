@@ -7,7 +7,7 @@ import {
   type CardSelection, type CardUse, type CharacterImportPlan,
 } from './characterCardPlan';
 import { clearCardOpening, openingEvidence, suggestCardAgreement } from './characterCardPrescan';
-import { foundationFields, newSource, same, storyVoices, type Partnership, type Source, type Workspace } from './domain';
+import { foundationFields, newSource, same, storyVoices, type Partnership, type Source } from './domain';
 import type { NewSourceDraft } from './Panes';
 import { FocalCharacterFields, NarrationFields } from './PartnershipFields';
 import { providers } from './providerConfig';
@@ -127,8 +127,8 @@ function AgreementReview({ value, changes, previous }: { value: Partnership; cha
   </section>;
 }
 
-export function CharacterCardDialog({ session, source, creation, back, close, switchWorkspace, analyze }: {
-  session: Session; close: () => void; switchWorkspace: (workspace: Workspace) => void;
+export function CharacterCardDialog({ session, source, creation, back, close, created, analyze }: {
+  session: Session; close: () => void; created: (scope: string) => void;
   analyze: (scope: string, providerUnchanged: boolean) => void;
 } & ({ source: Source; creation?: never; back?: never } | { source?: never; creation: NewSourceDraft; back: () => void })) {
   const [original, setOriginal] = useState(source);
@@ -313,13 +313,13 @@ export function CharacterCardDialog({ session, source, creation, back, close, sw
           return applyCharacterImport({ ...fresh, opening: creation.opening ?? fresh.opening }, plan, parts);
         });
         if (!saved) { setError(session.snapshot.error || 'The import could not be saved. Try again.'); return; }
-        if (session.snapshot.source?.id === target) switchWorkspace(creation.target === 'story' ? 'writing' : 'brainstorm');
       }
       if (!mounted.current || session.lockSignal.aborted) return;
       if (withAnalysis && target && session.snapshot.source?.id === target) {
         const current = session.snapshot.globals.settings;
         analyze(target, navigator.onLine && same(current.model, settingsSnapshot.model) && same(current.custom, settingsSnapshot.custom));
-      } else close();
+      } else if (creation && target) created(target);
+      else close();
     } catch {
       if (!session.lockSignal.aborted) setError('The import could not be saved. Try again.');
     } finally {

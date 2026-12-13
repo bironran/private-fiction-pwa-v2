@@ -85,12 +85,14 @@ export async function copyVault(direction: CopyDirection, sourcePassword: string
         const { derived, ...transfer } = copyPortableStory(story);
         return { source: { ...transfer, id: id() }, derived };
       });
-      const { keys: _sourceKeys, custom: _sourceCustom, model, theme, idleMinutes, personality, participation, ...unknown } = sourceGlobals.settings;
+      const { keys: _sourceKeys, custom: _sourceCustom, model, theme, idleMinutes, personality, participation,
+        newStorySetupDismissedRevision, ...unknown } = sourceGlobals.settings;
       if (Object.keys(unknown).length) {
         throw new Error('Saved preferences contain fields outside the portable contract.');
       }
       const globals: Globals = {
-        settings: { theme, idleMinutes, personality, participation, model: original?.settings.model ?? (model.provider === 'custom' ? initialGlobals().settings.model : model),
+        settings: { theme, idleMinutes, personality, participation, newStorySetupDismissedRevision,
+          model: original?.settings.model ?? (model.provider === 'custom' ? initialGlobals().settings.model : model),
           keys: original?.settings.keys ?? {}, custom: original?.settings.custom },
         entries: stories.map(({ source }, index) => ({ id: source.id, title: source.title, kind: source.kind,
           updated: entries[index].updated })),

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   acceptedBriefSourceStatus, backgroundBasis, briefTokens, estimatedTokens, newBackgroundPart, resolveBackgroundReference, sourceBytes, sourceTokens,
   type BackgroundBrief, type BackgroundPart, type BackgroundReference, type BriefSection,
@@ -7,7 +7,7 @@ import type { BackgroundImport } from './backgroundImport';
 import { id, same, type Source } from './domain';
 import type { Session } from './session';
 import { isDistilledBackground } from './sourceAdaptation';
-import { SourceAdaptationDialog, SourcePreparationCard } from './SourceAdaptationDialog';
+import { SourceAdaptationDialog, SourcePreparationCard, sourcePreparationStatus } from './SourceAdaptationDialog';
 import { Dialog } from './ui';
 
 export type FoundationView = 'foundation' | 'background' | 'brief';
@@ -21,7 +21,7 @@ export type BackgroundPanel = (
 
 const format = (value: number) => value.toLocaleString();
 const partsLabel = (length: number) => `${length} ${length === 1 ? 'part' : 'parts'}`;
-const titles = { foundation: 'Foundation', background: 'Background', brief: 'Brief' };
+const titles = { background: 'Background', brief: 'Brief' };
 
 function LargeWarning({ tokens }: { tokens: number }) {
   return tokens > 4000 && <p className="background-notice warning">Large background (~{format(tokens)} tokens). This may increase model cost and latency; some models may not fit all of it together with your story.</p>;
@@ -85,9 +85,25 @@ function SectionCard({ section, previous, removed, source, open, comparison }: {
   </details>;
 }
 
-export function StoryFoundations({ source, session, view, choose, open, importCard, discuss, diagnostics, children }: {
-  source: Source; session: Session; view: FoundationView; choose: (view: FoundationView) => void;
-  open: (panel: BackgroundPanel) => void; importCard: (from: 'foundation' | 'background') => void; discuss: (candidate?: string) => void; diagnostics: (chain: string) => void; children: ReactNode;
+export function backgroundStatus(source: Source, session: Session) {
+  const count = source.background?.length ?? 0;
+  const brief = source.backgroundBrief;
+  const status = acceptedBriefSourceStatus(source);
+  const { backgroundCandidate, backgroundRun, backgroundError } = session.snapshot;
+  return [
+    count ? `${partsLabel(count)} of Background` : 'No saved Background',
+    brief ? status === 'added' ? 'Brief accepted · new material awaiting analysis' :
+      status === 'changed' || status === 'removed' ? 'Earlier Brief · material changed' :
+        brief.coverage.complete ? 'Brief accepted' : 'Brief accepted from a partial reading' : 'No accepted Brief',
+    backgroundRun ? 'Brief analysis in progress' : backgroundError ? 'Brief analysis interrupted' :
+      backgroundCandidate ? session.backgroundCandidateCurrent ? 'New Brief awaiting review' : 'Earlier Brief candidate' : '',
+    sourcePreparationStatus(session),
+  ].filter(Boolean).join(' · ');
+}
+
+export function BackgroundReference({ source, session, view, choose, open, importCard, discuss, diagnostics }: {
+  source: Source; session: Session; view: Exclude<FoundationView, 'foundation'>; choose: (view: FoundationView) => void;
+  open: (panel: BackgroundPanel) => void; importCard: () => void; discuss: (candidate?: string) => void; diagnostics: (chain: string) => void;
 }) {
   const parts = source.background ?? [];
   const accepted = source.backgroundBrief;
@@ -98,26 +114,21 @@ export function StoryFoundations({ source, session, view, choose, open, importCa
   const { backgroundCandidate: candidate, backgroundRun: running, backgroundError: error } = session.snapshot;
   const canAnalyze = !!parts.length && !session.busy('background-analysis') && !session.readOnly && !session.snapshot.driveConflicts[`2.1/${source.id}`];
   return <section className="story-foundations">
-    <div className="background-heading"><h3>Story foundations</h3><small>{source.kind === 'project' ? 'Reusable generator' : 'Current story'}</small></div>
-    <nav className="foundation-tabs" aria-label="Story foundations">
-      {(['foundation', 'background', 'brief'] as const).map(tab => <button type="button" key={tab}
+    <nav className="foundation-tabs" aria-label="Background & reference">
+      {(['background', 'brief'] as const).map(tab => <button type="button" key={tab}
         aria-pressed={view === tab} onClick={() => choose(tab)}>{titles[tab]}</button>)}
     </nav>
-    {view === 'foundation' ? <>
-      <div className="actions background-actions"><button type="button" className="outline" disabled={session.readOnly} onClick={() => importCard('foundation')}>Import character card…</button></div>
-      {children}
-    </> : <>
       {view === 'background' ? <>
+        {source.kind === 'project' && <SourcePreparationCard session={session} open={() => open({ view: 'adapt-source' })} />}
         <p className="background-intro">Reading material for Coauthor. Add earlier stories, summaries, world rules, character notes or voice references.</p>
         <div className="background-meta"><strong>{partsLabel(parts.length)} · ~{format(tokens)} tokens</strong>{!!parts.length && <span>{parts.some(isDistilledBackground) ? 'Includes reviewed distilled material' : 'Original text retained'}</span>}</div>
         <LargeWarning tokens={tokens} />
         <div className="actions background-actions">
           <button type="button" className="outline" disabled={session.readOnly} onClick={() => open({ view: 'paste' })}>Paste text</button>
           <button type="button" className="outline" disabled={session.readOnly} onClick={() => open({ view: 'import' })}>Import text or ZIP</button>
-          <button type="button" className="outline" disabled={session.readOnly} onClick={() => importCard('background')}>Import character card…</button>
+          <button type="button" className="outline" disabled={session.readOnly} onClick={importCard}>Import character card…</button>
           <button type="button" className="primary" disabled={!canAnalyze} onClick={() => open({ view: accepted ? 'regenerate' : 'analyze' })}>{accepted ? 'Analyze again…' : 'Analyze & review'}</button>
         </div>
-        {source.kind === 'project' && <SourcePreparationCard session={session} open={() => open({ view: 'adapt-source' })} />}
         {parts.length ? <><PartList parts={parts} open={part => open({ view: 'part', part })}
           move={session.readOnly ? undefined : (index, offset) => void session.changeBackground(source.id, backgroundBasis(source).parts, items => movePart(items, index, offset))} />
           <small>Parts are supplied in this order. Open a part to read or edit it.</small></> :
@@ -152,7 +163,6 @@ export function StoryFoundations({ source, session, view, choose, open, importCa
         </> : <div className="background-empty"><strong>Let Coauthor study your background</strong>
           <p>Focused readings can bring out continuity, characters, world rules or voice where the material supports them.</p></div>}
       </>}
-    </>}
   </section>;
 }
 

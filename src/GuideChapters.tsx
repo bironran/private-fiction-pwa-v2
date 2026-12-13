@@ -16,7 +16,7 @@ export function GuideChapter({ chapter }: { chapter: number }) {
   switch (chapter) {
     case 0: return <>
       <p>Each story has its own narrative, characters, ideas, memory and creative partnership.</p>
-      <p>Choose <strong>New story</strong> in the Library, enter a title, and select <strong>Create story</strong> to open Writing. The Story pane contains your narrative and Coauthor is alongside it. On a phone, switch between Story and Coauthor to return to either draft.</p>
+      <p>Choose <strong>New story</strong> in the Library, enter a title, and select <strong>Create story</strong>. In the optional setup, choose <strong>Start writing</strong> when ready. The Story pane contains your narrative and Coauthor is alongside it. On a phone, switch between Story and Coauthor to return to either draft.</p>
       <div className="card guide-example">
         <p><strong>Write</strong> adds your words to the retained story when saved.<br /><em>Mara opened the door and listened.</em></p>
         <p><strong>Instruct</strong> tells the AI what you want to happen without inserting your instruction into the story.<br /><em>Have Mara discover something unexpected inside.</em></p>
@@ -63,7 +63,7 @@ export function GuideChapter({ chapter }: { chapter: number }) {
     </>;
     case 4: return <>
       <h4>Foundation</h4>
-      <p>Choose <strong>From character card…</strong> in either creation dialog to import into that story or generator. You can also import an original PNG or JSON card from Foundation or Background in Brainstorm → Memory. Enter the character’s story name. If the card uses a player placeholder, answer <strong>Who does the card's player character ({'{{user}}'}) refer to?</strong> for that card. The review shows the mapped names, editable material, and any proposed changes to ownership, voice, or tense.</p>
+      <p>Choose <strong>From character card…</strong> in either creation dialog to import into that story or generator. In Brainstorm → Memory, you can also import an original PNG or JSON card from <strong>Story foundation</strong> or <strong>Background &amp; reference</strong>. Enter the character’s story name. If the card uses a player placeholder, answer <strong>Who does the card's player character ({'{{user}}'}) refer to?</strong> for that card. The review shows the mapped names, editable material, and any proposed changes to ownership, voice, or tense.</p>
       <p>A local scan sends compact profiles to Foundation and recommends Background analysis for richer material. Open <strong>Advanced options</strong> to route card material to Foundation or Background, use a card as reference, adjust POV &amp; agency, or select fields, lore and greetings. You can save without analysis. If you choose to analyze, the app saves first, then uses your selected provider to prepare a Background Brief for separate review.</p>
       <p>Review any proposed opening before saving. It becomes the first passage when you create a story, or stays an editable draft in Story Builder. Existing story passages stay in place. Voice examples and lore are reference material, and lore triggers and reveal rules do not carry over.</p>
       <p>Describe your world, characters, relationships, premise and writing preferences in ordinary language.</p>
@@ -96,16 +96,18 @@ export function GuideChapter({ chapter }: { chapter: number }) {
     </>;
     case 6: return <>
       <p>A story generator is a brainstorming session with your Coauthor, creating a reusable starting point for new stories. Develop a premise, characters, world, ideas and an optional opening before writing.</p>
-      <p>Choose <strong>New story generator</strong> in the Library (<strong>New generator</strong> on narrow screens). Enter a title and, if you already have prose you want to start from, paste it in <strong>Existing text</strong> to use as the opening. Select <strong>Create generator</strong> to develop it with Coauthor in Brainstorm. Discuss the opening with Coauthor to capture its setting, characters and voice.</p>
+      <p>Choose <strong>New story generator</strong> in the Library (<strong>New generator</strong> on narrow screens). Name it and optionally paste existing prose as the opening. <strong>Create generator</strong> opens Brainstorm with <strong>Prepare your story</strong>. Use any rows that help, or continue to the conversation. Reopen preparation from the card at the beginning of the conversation or from the generator menu.</p>
       <p>You can also choose <strong>Create story generator</strong> in an existing story’s menu to copy its reviewed foundation and selected ideas.</p>
+      <p>Discuss your premise and set <strong>POV &amp; agency</strong> before asking Coauthor to <strong>Suggest foundation &amp; opening</strong>. The request uses saved discussion, the writing agreement, and reviewed source direction and Background. Review each proposal separately, or edit and save Foundation and Opening directly in Memory.</p>
       <figure className="card guide-diagram">
         <strong>The Coastal Town</strong><small>Story generator</small><Icon name="down" />
         <div className="guide-branches"><span>The Last Train</span><span>The Empty House</span><span>Winter Secrets</span></div>
         <figcaption>Independent stories</figcaption>
       </figure>
-      <p><strong>Review &amp; create story</strong> creates an independent story. Each story develops separately from the others and the generator.</p>
+      <p><strong>Review &amp; create story</strong> shows the saved essentials and lets you choose whether to include the opening, Background and Brief, starting ideas, and accepted discussion summaries. On narrow screens the header says <strong>Create story</strong>. Edit the title or revisit any row before you create the independent story.</p>
+      <p>Use <strong>Summarize</strong> beside <strong>Discuss</strong>, or open <strong>Discussion summary</strong> in preparation and review. Edit and accept the summary to carry decisions and questions forward. Accepted summaries are included by default. If you discuss more afterward, the review shows that newer details may stay in the generator.</p>
       <h4>Adapt an existing story or world</h4>
-      <p>In your generator’s <strong>Background</strong> tab, choose <strong>Adapt source material…</strong> and add pasted text, text files or a ZIP. Specify where you want to start, who you’ll play or what you’d like to change.</p>
+      <p>Open <strong>Background &amp; reference</strong> from preparation, Memory or creation review. Choose <strong>Adapt source material…</strong> and add pasted text, text files or a ZIP. Select a mode and describe where you want to start, who you’ll play or what you’d like to change. The same entry shows the selected mode, saved coverage and whether there is distilled material to review.</p>
       <ul>
         <li><strong>Continue the story</strong> begins after the ending or point you choose.</li>
         <li><strong>Analyze as reference</strong> uses the material for lore, portrayal or inspiration.</li>
@@ -113,8 +115,10 @@ export function GuideChapter({ chapter }: { chapter: number }) {
         <li><strong>Same characters, new plot</strong> keeps the chosen cast as they are at your starting point.</li>
         <li><strong>Replay the original story</strong> follows the original trajectory while your choices can change what happens. Future beats are planning for the writer.</li>
       </ul>
-      <p>Review the plan before sending material to your chosen provider. Comprehensive reading covers the selected passages. Quick samples the collection and can miss important developments. You can pause and confirm a new plan for the remaining work. Reuse saved findings for another starting point or mode without reading the original again.</p>
-      <p>Source files, analysis and unaccepted candidates are encrypted on this device and excluded from normal exports, backups and sync. Keep your original files. Review and edit the distilled Background and any proposed Foundation direction before accepting. Those accepted materials can travel with the stories you create. You can use the ordinary Story Builder with an optional Brief.</p>
+      <p>Review the call and token estimates before sending material to your chosen provider. Its charges may vary. Comprehensive reading covers the selected passages. Quick samples the collection and can miss important developments. You can pause and confirm a new plan for the remaining work, or reuse saved findings for another starting point or mode.</p>
+      <p>Source files, findings and unaccepted candidates stay encrypted on this device. Review the proposed distilled Background and Foundation direction before accepting. Accepted material can travel with the stories you create. You can then ask for a <strong>Background Brief</strong> to study the saved Background. A <strong>discussion summary</strong> records the conversation you had with Coauthor.</p>
+      <h4>Set up a new story</h4>
+      <p><strong>New story</strong> opens Writing with optional setup for POV, Coauthor, Foundation and existing material. Choose <strong>Start writing</strong> when ready. <strong>Story setup…</strong> in the story menu opens it again. In Settings, <strong>Show setup for new stories</strong> controls whether it opens automatically.</p>
       <p><strong>You’re ready to write.</strong> Start with a sentence, a fully developed world, or an idea you’d like to explore.</p>
     </>;
   }

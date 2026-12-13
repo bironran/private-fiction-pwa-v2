@@ -43,6 +43,7 @@ export interface Settings {
   custom?: CustomConnection;
   theme: Theme;
   idleMinutes: number;
+  newStorySetupDismissedRevision?: number;
   personality: Personality;
   participation?: Participation;
 }

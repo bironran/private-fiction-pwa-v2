@@ -74,6 +74,7 @@ async function setup(page: Page, title: string, model = true) {
   await page.getByRole('button', { name: 'New story', exact: true }).click();
   await page.getByLabel('Title', { exact: true }).fill(title);
   await page.getByRole('button', { name: 'Create story', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Make it your story' }).getByRole('button', { name: 'Start writing' }).click();
   await expect(page.getByLabel('Story draft')).toBeVisible();
 }
 
@@ -286,6 +287,7 @@ for (const format of ['Export story', 'Export library', 'Export encrypted backup
   const openMemory = async (page: Page) => {
     await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm' }).click();
     await page.getByRole('button', { name: 'Memory', exact: true }).click();
+    await page.locator('.memory-disclosure > summary').filter({ hasText: 'Remembered details' }).click();
   };
 
   const violations = await watchPolicy(page);
@@ -540,7 +542,8 @@ test('a generator can review foundation and opening changes and save an independ
   await page.getByLabel('Title', { exact: true }).fill('Island project');
   await page.getByLabel('Existing text').fill('Mara reached the dock before sunrise.');
   await page.getByRole('button', { name: 'Create generator', exact: true }).click();
-  await page.getByRole('button', { name: 'Suggest story foundations and opening' }).click();
+  await page.getByRole('dialog', { name: 'Prepare your story' }).getByRole('button', { name: 'Continue brainstorming' }).click();
+  await page.getByRole('button', { name: 'Suggest changes to foundation & opening' }).click();
   await expect(page.getByRole('button', { name: 'Use as project opening' })).toBeVisible();
   await page.getByRole('button', { name: 'Memory', exact: true }).click();
   await expect(page.getByLabel('Foundation', { exact: true })).toHaveValue('');
@@ -593,6 +596,7 @@ test('story and generator removal requires confirmation and persists across unlo
   const create = page.getByRole('dialog', { name: 'Create story generator' });
   await create.getByLabel('Title', { exact: true }).fill('Pier generator');
   await create.getByRole('button', { name: 'Create story generator', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Prepare your story' }).getByRole('button', { name: 'Continue brainstorming' }).click();
   await expect(page.locator('.app-title')).toHaveText('Pier generator');
   await appMenu.click();
   const generatorActions = await menuActions.allTextContents();
@@ -772,6 +776,7 @@ test('tests a key, resumes a rebuild after reload, and displays current foundati
   async function openMemory() {
     await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm' }).click();
     await page.getByRole('button', { name: 'Memory', exact: true }).click();
+    await page.locator('.memory-disclosure > summary').filter({ hasText: 'Remembered details' }).click();
   }
   await openMemory();
   const confirm = page.getByRole('dialog', { name: 'Rebuild automatic memory?' });
@@ -869,6 +874,7 @@ test('follows the latest text in each transcript while Ideas and Memory stay put
   await expect.poll(() => materials.evaluate(node => node.scrollTop)).toBe(0);
 
   await page.getByRole('button', { name: 'Memory', exact: true }).click();
+  await page.locator('.memory-disclosure > summary').filter({ hasText: 'Remembered details' }).click();
   const fact = page.getByRole('textbox', { name: 'Add a remembered detail' });
   for (const name of ['The bridge is iron.', 'The canal is tidal.', 'The lock opens south.']) {
     await fact.fill(name);
@@ -1260,6 +1266,7 @@ test('a reusable project creates independent stories and the built shell reopens
   await page.getByRole('button', { name: 'New story generator', exact: true }).click();
   await page.getByLabel('Title', { exact: true }).fill('Island project');
   await page.getByRole('button', { name: 'Create generator', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Prepare your story' }).getByRole('button', { name: 'Continue brainstorming' }).click();
   await page.getByRole('button', { name: 'Memory', exact: true }).click();
   await page.getByLabel('Foundation', { exact: true }).fill('An island where the lamps never dim.');
   await page.getByLabel('Opening', { exact: true }).fill('The ferry passed the smallest island.');
@@ -1317,6 +1324,7 @@ test('NanoGPT uses its preset for Test, streamed Narrative, Coauthor and admitte
   await expect.poll(() => mock.calls.map(call => call.task)).toEqual(expect.arrayContaining(['test', 'narrative', 'post', 'memory']));
   await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm' }).click();
   await page.getByRole('button', { name: 'Memory', exact: true }).click();
+  await page.locator('.memory-disclosure > summary').filter({ hasText: 'Remembered details' }).click();
   await expect(page.getByText('Orla folded the map.', { exact: true })).toBeVisible();
   for (const call of mock.calls) {
     expect(call.model).toBe('z-ai/glm-5.3');

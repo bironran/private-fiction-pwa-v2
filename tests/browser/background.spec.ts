@@ -116,9 +116,15 @@ async function setup(page: Page, title: string) {
   await page.getByRole('button', { name: 'New story generator', exact: true }).click();
   await page.getByLabel('Title', { exact: true }).fill(title);
   await page.getByRole('button', { name: 'Create generator', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Prepare your story' }).getByRole('button', { name: 'Continue brainstorming' }).click();
 }
 const memory = (page: Page) => page.getByRole('region', { name: 'Memory', exact: true });
-const material = (page: Page, view: string) => page.getByRole('navigation', { name: 'Story foundations' }).getByRole('button', { name: view, exact: true });
+const material = (page: Page, view: string) => page.getByRole('navigation', { name: 'Background & reference' }).getByRole('button', { name: view, exact: true });
+async function chooseMaterial(page: Page, view: 'Background' | 'Brief') {
+  const tab = material(page, view);
+  if (!(await tab.isVisible())) await memory(page).locator('.memory-disclosure > summary').filter({ hasText: 'Background & reference' }).click();
+  await tab.click();
+}
 const dialog = (page: Page, name: string) => page.getByRole('dialog', { name, exact: true });
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 const fullText = (reading: Reading) => reading.parts.map(part => part.passages.map(passage => passage.text).join(''));
@@ -167,7 +173,9 @@ async function theme(page: Page, name: 'Light' | 'Dark') {
 test('mixed Background and Brief survive generator setup and reach first writing', async ({ page, context }, info) => {
   const mock = await provider(page, true);
   await setup(page, 'The Shoreward Archipelago');
-  await button(page, 'Add background').click();
+  await button(page, 'Memory').click();
+  await chooseMaterial(page, 'Background');
+  await button(page, 'Paste text').click();
   await expect(dialog(page, 'Paste background')).toBeVisible();
   await page.keyboard.press('Escape');
   const geometry = await fixed(page);
@@ -228,7 +236,7 @@ test('mixed Background and Brief survive generator setup and reach first writing
   await review.getByRole('button', { name: 'Voice reference · ¶4', exact: true }).click();
   await expect(dialog(page, 'Source passage').locator('blockquote')).toContainText('The third inch is in your report.');
   await button(page, 'Back to review').click();
-  await button(page, 'Discuss').click();
+  await dialog(page, 'Review background brief').getByRole('button', { name: 'Discuss', exact: true }).click();
   await page.getByLabel('Brainstorm draft').fill('What does the candidate get from the original dialogue?');
   await page.getByTestId('coauthor-pane').getByRole('button', { name: 'Discuss', exact: true }).click();
   await expect.poll(() => mock.captured.find(item => item.stage === 'brainstorm')?.input.backgroundBriefCandidate?.status).toContain('Unaccepted');
@@ -295,7 +303,7 @@ test('mixed Background and Brief survive generator setup and reach first writing
   await brainstorm(page, reveal);
   await expect(page.getByText('One other option would be to let her place the voice immediately.', { exact: true })).toBeVisible();
   await brainstorm(page, style);
-  await button(page, 'Suggest story foundations and opening').click();
+  await page.getByRole('button', { name: /^Suggest (changes to )?foundation & opening$/ }).click();
   await expect(button(page, 'Use as project opening')).toBeVisible();
   const setupRequest = mock.captured.find(item => item.input.currentAuthor === 'Suggest story foundations and opening.')!;
   expect(setupRequest.system).toMatch(/durable charter.*confirmed premise/);
@@ -307,16 +315,14 @@ test('mixed Background and Brief survive generator setup and reach first writing
     voice: expect.stringContaining('same configured'), viewpointKnowledge: expect.stringContaining('Limit narration') });
   expect(fullText(setupRequest.input.background!)).toEqual(exact);
   expect(setupRequest.input.backgroundBrief.sections).toHaveLength(3);
-  await material(page, 'Foundation').click();
   await expect(page.getByLabel('Foundation', { exact: true })).toHaveValue('');
   await button(page, 'Accept memory change').click();
   await expect(page.getByLabel('Foundation', { exact: true })).toHaveValue(charter);
   await expect(page.getByLabel('Opening', { exact: true })).toHaveValue('');
-  await material(page, 'Brief').click();
+  await chooseMaterial(page, 'Brief');
   await expect(memory(page).getByText('Accepted brief · v3')).toBeVisible();
   await expect(memory(page).locator('.background-notice.warning')).toHaveCount(0);
   await button(page, 'Use as project opening').click();
-  await material(page, 'Foundation').click();
   await expect(page.getByLabel('Opening', { exact: true })).toHaveValue(opening);
   await brainstorm(page, 'Change only Iria’s private voice line.');
   const scoped = mock.captured.find(item => item.input.currentAuthor?.startsWith('Change only Iria'))!;
@@ -327,7 +333,7 @@ test('mixed Background and Brief survive generator setup and reach first writing
   const latestFoundation = charter.replace('Keep Iria direct in private.', 'Keep Iria terse in private.') + '\n\n' + departure;
   await page.getByLabel('Foundation', { exact: true }).fill(latestFoundation);
   await memory(page).getByRole('button', { name: 'Save foundation' }).click();
-  await material(page, 'Brief').click();
+  await chooseMaterial(page, 'Brief');
   await expect(memory(page).getByText('Accepted brief · v3')).toBeVisible();
   await expect(memory(page).locator('.background-notice.warning')).toHaveCount(0);
   await capture(page, 'desktop-dark-foundation-accepted');
@@ -349,7 +355,7 @@ test('mixed Background and Brief survive generator setup and reach first writing
   await expect(memory(page).getByText('Accepted brief · v3')).toBeVisible();
   await button(page, 'Review & create story').click();
   await expect(page.getByRole('checkbox', { name: 'Include background and its accepted brief' })).toBeChecked();
-  await page.getByRole('checkbox', { name: 'Include accepted Brainstorm summaries' }).check();
+  await expect(page.getByRole('checkbox', { name: 'Include accepted Brainstorm summaries' })).toBeChecked();
   await page.getByLabel('Title', { exact: true }).fill('The independent sequel');
   await button(page, 'Create independent story').click();
   await expect(page.getByLabel('Story draft')).toBeVisible();
@@ -382,15 +388,15 @@ test('mixed Background and Brief survive generator setup and reach first writing
   await button(page, 'The independent sequel').click();
   await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm' }).click();
   await button(page, 'Memory').click();
-  await material(page, 'Brief').click();
+  await chooseMaterial(page, 'Brief');
   await expect(memory(page).getByText('Accepted brief · v3')).toBeVisible();
   await memory(page).getByText('From you · retained corrections', { exact: true }).click();
   await expect(memory(page).getByText(correction, { exact: false })).toBeVisible();
-  await material(page, 'Background').click();
+  await chooseMaterial(page, 'Background');
   await memory(page).getByRole('button', { name: /^Voice reference/ }).click();
   await page.getByLabel('Original text').fill('A new stylistic example.');
   await button(page, 'Save part').click();
-  await material(page, 'Brief').click();
+  await chooseMaterial(page, 'Brief');
   await expect(memory(page).getByText(/Some source material changed or was removed/)).toBeVisible();
   await memory(page).locator('summary').getByText(heading, { exact: true }).click();
   const earlier = memory(page).getByRole('button', { name: 'Earlier source passage', exact: true });
@@ -409,7 +415,7 @@ test('mixed Background and Brief survive generator setup and reach first writing
   await button(page, 'Library').click();
   await button(page, 'The Shoreward Archipelago').click();
   if (!(await material(page, 'Brief').isVisible())) await button(page, 'Memory').click();
-  await material(page, 'Brief').click();
+  await chooseMaterial(page, 'Brief');
   await expect(memory(page).getByText('Accepted brief · v3')).toBeVisible();
   await button(page, 'Review & create story').click();
   await page.getByRole('checkbox', { name: 'Include background and its accepted brief' }).uncheck();
@@ -417,10 +423,10 @@ test('mixed Background and Brief survive generator setup and reach first writing
   await button(page, 'Create independent story').click();
   await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm' }).click();
   if (!(await material(page, 'Brief').isVisible())) await button(page, 'Memory').click();
-  await material(page, 'Background').click();
+  await chooseMaterial(page, 'Background');
   await expect(memory(page).getByText('No background yet')).toBeVisible();
-  await material(page, 'Brief').click();
-  await expect(memory(page).getByText('No accepted brief')).toBeVisible();
+  await chooseMaterial(page, 'Brief');
+  await expect(memory(page).getByText('No accepted brief', { exact: true })).toBeVisible();
 });
 
 test('Background stays inside the phone workspace and append or cancellation preserve the accepted Brief', async ({ browser }) => {
@@ -430,10 +436,10 @@ test('Background stays inside the phone workspace and append or cancellation pre
   await page.setViewportSize({ width: 390, height: 780 });
   await setup(page, 'Phone background');
   await page.getByLabel('App menu').click();
-  await expect(button(page, 'Review & create story')).toBeVisible();
+  await expect(page.locator('.app-menu').getByRole('button', { name: 'Review & create story' })).toBeVisible();
   await page.keyboard.press('Escape');
   await page.getByRole('navigation', { name: 'Panes' }).getByRole('button', { name: 'Memory', exact: true }).click();
-  await material(page, 'Background').click();
+  await chooseMaterial(page, 'Background');
   const geometry = await fixed(page);
   await button(page, 'Paste text').click();
   await dialog(page, 'Paste background').getByLabel('Title').fill('Rules only');
@@ -451,7 +457,7 @@ test('Background stays inside the phone workspace and append or cancellation pre
   expect(await fixed(page)).toEqual(geometry);
   await page.setViewportSize({ width: 320, height: 720 });
   await capture(page, 'phone-320-dark');
-  await material(page, 'Background').click();
+  await chooseMaterial(page, 'Background');
   await paste(page, 'Long note', 'x'.repeat(24_000));
   await expect(memory(page).getByText(/Large background/)).toBeVisible();
   await expect(memory(page).getByText(/New background material has not been analyzed/)).toHaveCount(1);
@@ -473,7 +479,7 @@ test('Background stays inside the phone workspace and append or cancellation pre
   await button(page, 'Cancel').click();
   await page.setViewportSize({ width: 320, height: 430 });
   const short = await fixed(page);
-  await material(page, 'Brief').click();
+  await chooseMaterial(page, 'Brief');
   await expect(memory(page).getByText(/New background material has not been analyzed/)).toHaveCount(1);
   expect(await fixed(page)).toEqual(short);
   await page.setViewportSize({ width: 320, height: 720 });
@@ -489,13 +495,13 @@ test('Background stays inside the phone workspace and append or cancellation pre
   expect(mock.captured.filter(item => item.stage === 'plan')).toHaveLength(1);
   await page.getByRole('navigation', { name: 'Panes' }).getByRole('button', { name: 'Memory', exact: true }).click();
   await page.setViewportSize({ width: 320, height: 430 });
-  await material(page, 'Background').click();
+  await chooseMaterial(page, 'Background');
   await button(page, 'Analyze again…').click();
   await expect(dialog(page, 'Regenerate background brief')).toContainText('The accepted brief stays in use');
   await expect(button(page, 'Regenerate & review')).toBeVisible();
   expect(mock.captured.filter(item => item.stage === 'plan')).toHaveLength(1);
   await dialog(page, 'Regenerate background brief').getByRole('button', { name: 'Cancel', exact: true }).click();
-  await material(page, 'Brief').click();
+  await chooseMaterial(page, 'Brief');
   let release!: () => void;
   mock.hold(new Promise(resolve => { release = resolve; }));
   await button(page, 'Regenerate…').click();

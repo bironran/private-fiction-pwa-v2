@@ -1,12 +1,16 @@
 import { environment } from './environment';
-import { BackgroundDialog, type FoundationView } from './BackgroundPane';
+import { BackgroundDialog, BackgroundReference, type FoundationView } from './BackgroundPane';
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { ConversationPane, DevelopmentPane, StoryPane, type Panel } from './Panes';
 import { Panels } from './Panels';
 import { Icon, type IconName } from './Icon';
-import { limitedContinuity, type Entry, type Workspace } from './domain';
+import { limitedContinuity, uniqueTitle, type Entry, type Workspace } from './domain';
+import { showStorySetup } from './preparationState';
 import type { Session } from './session';
+import { DiscussionSummaryReview, PreparationDetail, PrepareStory, QuickStorySetup, ReviewStory, type ReviewDraft } from './StoryPreparation';
 import { useViewport } from './ui';
+
+type Overlay = { panel?: Panel; parents: Panel[]; scope?: string };
 
 export function App({ session, lock, newVault }: { session: Session; lock: () => Promise<void>; newVault?: boolean }) {
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot);
@@ -15,9 +19,10 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
   const [workspace, setWorkspace] = useState<Workspace>('writing');
   const [mobile, setMobile] = useState('story');
   const [view, setView] = useState<'ideas' | 'memory'>('ideas');
-  const [phoneMenu, setPhoneMenu] = useState(() => matchMedia('(max-width: 760px)').matches);
   const [foundationView, selectFoundation] = useState<FoundationView>('foundation');
-  const [panel, setPanel] = useState<Panel | undefined>(() => newVault ? { kind: 'guide', entry: 'welcome' } : undefined);
+  const [overlay, setOverlay] = useState<Overlay>(() => ({ panel: newVault ? { kind: 'guide', entry: 'welcome' } : undefined, parents: [] }));
+  const panel = !overlay.scope || overlay.scope === source?.id ? overlay.panel : undefined;
+  const [reviewDraft, setReviewDraft] = useState<ReviewDraft>();
   const [split, setSplit] = useState<Partial<Record<Workspace, number>>>({});
   const [seen, setSeen] = useState<string>();
   const [dismissedPressure, setDismissedPressure] = useState<typeof storagePressure>();
@@ -36,14 +41,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
   useViewport();
 
   useEffect(() => {
-    const phone = matchMedia('(max-width: 760px)');
-    const update = () => setPhoneMenu(phone.matches);
-    phone.addEventListener('change', update);
-    return () => phone.removeEventListener('change', update);
-  }, []);
-
-  useEffect(() => {
-    const clearPanel = () => setPanel(undefined);
+    const clearPanel = () => { setOverlay({ parents: [] }); setReviewDraft(undefined); };
     session.lockSignal.addEventListener('abort', clearPanel, { once: true });
     return () => session.lockSignal.removeEventListener('abort', clearPanel);
   }, [session]);
@@ -124,21 +122,78 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
   }, [work, source, view, panel]);
 
   const choose = (next: 'memory' | 'ideas') => { setView(next); setMobile(next); };
-  function openPanel(next: Panel) {
+  function closeMenu() {
     if (menus.current?.open) {
       menus.current.querySelector('summary')?.focus();
       menus.current.open = false;
     }
-    setPanel(next);
+  }
+  function openPanel(next: Panel) {
+    closeMenu();
+    if (next.kind === 'references') selectFoundation('background');
+    const scoped = next.kind === 'prepare-story' || next.kind === 'quick-setup' || next.kind === 'references';
+    setOverlay({ panel: next, parents: [], scope: scoped ? source?.id : undefined });
+  }
+  function drillPanel(next: Panel) {
+    if (next.kind === 'references') selectFoundation('background');
+    setOverlay(value => ({ panel: next, scope: source?.id, parents: panel ? [...value.parents, panel] : [] }));
+  }
+  function replacePanel(next: Panel) {
+    setOverlay(value => ({ ...value, panel: next }));
+  }
+  function closePanel() {
+    if (!panel) return;
+    setOverlay(value => {
+      if (value.panel !== panel) return value;
+      const parent = value.parents.at(-1);
+      return parent ? { ...value, panel: parent, parents: value.parents.slice(0, -1) } : { parents: [] };
+    });
+    if (panel.kind === 'review-story') setReviewDraft(undefined);
+    if (overlay.parents.at(-1)?.kind === 'review-story') {
+      const saved = session.snapshot.source;
+      if (saved) setReviewDraft(draft => draft?.source.id === saved.id ? { ...draft, source: saved } : draft);
+    }
+    if (panel.kind === 'guide' && panel.entry === 'welcome') requestAnimationFrame(() => newStory.current?.focus({ preventScroll: true }));
+    if (panel.kind === 'new') requestAnimationFrame(() => {
+      (panel.target === 'story' ? newStory : newGenerator).current?.focus({ preventScroll: true });
+    });
+  }
+  function reviewStory(fromPreparation = false) {
+    if (!source || source.kind !== 'project') return;
+    closeMenu();
+    setReviewDraft(draft => draft?.source.id === source.id ? draft : { source, title: uniqueTitle(title ?? source.title, globals.entries),
+      options: { ideas: true, summaries: true, opening: true, background: true } });
+    setOverlay({ panel: { kind: 'review-story' }, scope: source.id, parents: fromPreparation && panel ? [panel] : [] });
+  }
+  function onCreated(scope: string, after?: Panel) {
+    const saved = session.snapshot.source;
+    if (session.lockSignal.aborted || saved?.id !== scope) return;
+    switchWorkspace(saved.kind === 'project' ? 'brainstorm' : 'writing');
+    selectFoundation('foundation');
+    const setup: Panel | undefined = saved.kind === 'project' ? { kind: 'prepare-story' } :
+      !session.readOnly && showStorySetup(session.snapshot.globals.settings) ? { kind: 'quick-setup' } : undefined;
+    setOverlay({ panel: after ?? setup, scope, parents: after && setup ? [setup] : [] });
+  }
+  function goToDiscussion(focus = true) {
+    setOverlay({ parents: [] });
+    switchWorkspace('brainstorm');
+    if (focus) requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('[aria-label="Brainstorm draft"]')?.focus());
   }
   function discussBackground(candidate?: string) {
-    switchWorkspace('brainstorm');
     session.discussBackground(candidate);
-    requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('[aria-label="Brainstorm draft"]')?.focus());
+    goToDiscussion();
+  }
+  function suggestProject() {
+    goToDiscussion(false);
+    void session.suggestProject();
   }
   async function openSource(entry?: Entry) {
     if (menus.current) menus.current.open = false;
-    if (entry?.id !== source?.id) selectFoundation('foundation');
+    if (entry?.id !== source?.id) {
+      selectFoundation('foundation');
+      setOverlay({ parents: [] });
+      setReviewDraft(undefined);
+    }
     switchWorkspace(entry?.kind === 'project' ? 'brainstorm' : 'writing');
     await session.open(entry);
   }
@@ -186,8 +241,8 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
           <span className="desktop-status">{notice}</span>
           <span className="mobile-status" aria-hidden="true">{mobileNotice}</span>
         </span>}
-        {source?.kind === 'project' && <button className="primary project-create" type="button" disabled={session.readOnly}
-          onClick={() => openPanel({ kind: 'copy', target: 'story' })}>Review &amp; create story</button>}
+        {source?.kind === 'project' && <button className="primary project-create" type="button" disabled={session.readOnly} aria-label="Review & create story"
+          onClick={() => reviewStory()}><span className="project-create-full">Review &amp; create story</span><span className="project-create-short">Create story</span></button>}
         {source && <button type="button" className="library-button" onClick={() => void openSource()}>Library</button>}
         <details className="app-menu" ref={menus} onKeyDown={event => {
           if (event.key !== 'Escape' || !event.currentTarget.open) return;
@@ -204,9 +259,11 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
             {source && <div className="menu-group">
               {menuItem('pencil', 'Rename', () => openPanel({ kind: 'rename' }))}
               {source.kind === 'project'
-                ? <>{phoneMenu && menuItem('copy', 'Review & create story', () => openPanel({ kind: 'copy', target: 'story' }), session.readOnly)}
+                ? <>{menuItem('book', 'Prepare story…', () => openPanel({ kind: 'prepare-story' }))}
+                  {menuItem('copy', 'Review & create story', () => reviewStory(), session.readOnly)}
                   {menuItem('copy', 'Save as / Duplicate…', () => openPanel({ kind: 'copy', target: 'project' }), session.readOnly)}</>
                 : <>
+                  {menuItem('book', 'Story setup…', () => openPanel({ kind: 'quick-setup' }))}
                   {menuItem('users', 'POV & agency', () => openPanel({ kind: 'partnership' }))}
                   {menuItem('fork', 'Fork / Save as…', () => openPanel({ kind: 'copy', target: 'story' }))}
                   {menuItem('copy', 'Create story generator', () => openPanel({ kind: 'copy', target: 'project' }))}
@@ -259,7 +316,8 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
       </nav>
       <div className={`workspace ${work}`} ref={shell} key={source.id} style={{ '--left': `${width}%` } as CSSProperties}>
         {work === 'writing' ? <StoryPane session={session} source={source} active={pane === 'story'} open={openPanel} /> :
-          <ConversationPane key="brainstorm" session={session} source={source} active={pane === 'coauthor'} open={openPanel} workspace="brainstorm" jump={jump} />}
+          <ConversationPane key="brainstorm" session={session} source={source} active={pane === 'coauthor'} open={openPanel} workspace="brainstorm" jump={jump}
+            discuss={goToDiscussion} suggest={suggestProject} />}
         <div role="separator" aria-label="Resize panes" aria-orientation="vertical" aria-valuemin={35} aria-valuemax={66} aria-valuenow={Math.round(width)} tabIndex={0}
           className="divider" onPointerDown={event => event.currentTarget.setPointerCapture(event.pointerId)} onPointerMove={event => {
             if (!event.currentTarget.hasPointerCapture(event.pointerId) || !shell.current) return;
@@ -311,22 +369,27 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
       <button type="button" onClick={() => openPanel({ kind: 'diagnostics', chain: state.backgroundNotice!.chain })}>View diagnostics</button>
       <button type="button" aria-label="Dismiss background coverage notice" onClick={session.dismissBackgroundNotice}>×</button>
     </div>}
+    {panel?.kind === 'prepare-story' && source?.kind === 'project' &&
+      <PrepareStory source={source} session={session} close={closePanel} edit={drillPanel} discuss={goToDiscussion}
+        ideas={() => { setOverlay({ parents: [] }); choose('ideas'); }} suggest={suggestProject} review={() => reviewStory(true)} />}
+    {panel?.kind === 'review-story' && source?.kind === 'project' && reviewDraft?.source.id === source.id &&
+      <ReviewStory source={source} session={session} close={closePanel} edit={drillPanel} draft={reviewDraft} change={setReviewDraft}
+        created={() => { setReviewDraft(undefined); setOverlay({ parents: [] }); switchWorkspace('writing'); }} />}
+    {panel?.kind === 'quick-setup' && source?.kind === 'story' && <QuickStorySetup source={source} session={session} close={closePanel} edit={drillPanel} />}
+    {panel?.kind === 'references' && source && <PreparationDetail title="Background & reference" close={closePanel}>
+      <BackgroundReference source={source} session={session} view={foundationView === 'brief' ? 'brief' : 'background'} choose={selectFoundation}
+        open={panel => drillPanel({ kind: 'background', panel })} importCard={() => drillPanel({ kind: 'character-cards', from: 'background' })}
+        discuss={discussBackground} diagnostics={chain => drillPanel({ kind: 'diagnostics', chain })} />
+    </PreparationDetail>}
+    {panel?.kind === 'discussion-summary' && source && <DiscussionSummaryReview source={source} session={session} close={closePanel} />}
+    {panel?.kind === 'starting-ideas' && source && <PreparationDetail title="Starting ideas" close={closePanel}>
+      {source.ideas.length ? <ul>{source.ideas.map(idea => <li key={idea.id}><small>{idea.state}</small><p>{idea.text}</p></li>)}</ul> : <p>No saved ideas yet.</p>}
+    </PreparationDetail>}
     {panel?.kind === 'background' && source && <BackgroundDialog key={source.id} panel={panel.panel} session={session} source={source}
-      close={() => setPanel(current => current?.kind === 'background' ? undefined : current)}
-      change={panel => openPanel({ kind: 'background', panel })} discuss={discussBackground}
-      discussAdaptation={() => {
-        setPanel(undefined);
-        switchWorkspace('brainstorm');
-        requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('[aria-label="Brainstorm draft"]')?.focus());
-      }}
-      selectBrief={() => { selectFoundation('brief'); choose('memory'); }} diagnostics={chain => openPanel({ kind: 'diagnostics', chain })} />}
-    {panel && panel.kind !== 'background' && <Panels key={panel.kind} panel={panel} open={openPanel} close={() => {
-      setPanel(current => current === panel ? undefined : current);
-      if (panel.kind === 'guide' && panel.entry === 'welcome') requestAnimationFrame(() => newStory.current?.focus({ preventScroll: true }));
-      if (panel.kind === 'new') requestAnimationFrame(() => {
-        (panel.target === 'story' ? newStory : newGenerator).current?.focus({ preventScroll: true });
-      });
-    }} session={session} title={title}
-      lock={lock} switchWorkspace={switchWorkspace} />}
+      close={closePanel} change={panel => replacePanel({ kind: 'background', panel })} discuss={discussBackground} discussAdaptation={goToDiscussion}
+      selectBrief={() => { selectFoundation('brief'); if (!overlay.parents.length) choose('memory'); }}
+      diagnostics={chain => drillPanel({ kind: 'diagnostics', chain })} />}
+    {panel && <Panels key={panel.kind} panel={panel} open={overlay.parents.length ? replacePanel : openPanel} drill={drillPanel} close={closePanel}
+      session={session} title={title} lock={lock} switchWorkspace={switchWorkspace} onCreated={onCreated} />}
   </main>;
 }

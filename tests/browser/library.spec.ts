@@ -60,6 +60,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await expect(story.getByLabel('Existing text')).toHaveCount(0);
     await story.getByLabel('Title').fill('Lantern at the ferry');
     await button(page, 'Create story').click();
+    await page.getByRole('dialog', { name: 'Make it your story' }).getByRole('button', { name: 'Start writing' }).click();
     await expect(page.getByLabel('Story draft', { exact: true })).toBeVisible();
     await button(page, 'Open library').click();
 
@@ -70,6 +71,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await generator.getByLabel('Title').fill('Islands after dark');
     await generator.getByLabel('Existing text').fill('The last ferry did not come back.');
     await button(page, 'Create generator').click();
+    await page.getByRole('dialog', { name: 'Prepare your story' }).getByRole('button', { name: 'Continue brainstorming' }).click();
     await expect(page.getByLabel('Brainstorm draft', { exact: true })).toBeVisible();
     await button(page, 'Memory').filter({ visible: true }).click();
     await expect(page.getByLabel('Opening', { exact: true })).toHaveValue('The last ferry did not come back.');

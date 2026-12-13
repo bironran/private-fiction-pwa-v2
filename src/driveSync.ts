@@ -41,6 +41,8 @@ function mergeGlobals(base: Globals | undefined, local: Globals, remote: Globals
     ...mergeAISelection(prior, a, b, pick),
     theme: pick('theme', prior?.theme, a.theme, b.theme)!,
     idleMinutes: pick('idle lock', prior?.idleMinutes, a.idleMinutes, b.idleMinutes)!,
+    newStorySetupDismissedRevision: pick('new story setup', prior?.newStorySetupDismissedRevision,
+      a.newStorySetupDismissedRevision, b.newStorySetupDismissedRevision),
     personality: pick('partnership defaults', prior?.personality, a.personality, b.personality)!,
     participation: pick('automatic Coauthor participation', prior?.participation, a.participation, b.participation),
     keys,

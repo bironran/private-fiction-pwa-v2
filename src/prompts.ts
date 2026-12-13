@@ -1,6 +1,6 @@
 import { creativeBackground, historicalBackgroundGuide, type BackgroundCoverage } from './backgroundPrompts';
 import { requestTokens, type BriefCandidate } from './background';
-import { adaptedStory } from './sourceAdaptation';
+import { adaptedStory, earlierDirections } from './sourceAdaptation';
 import { fallbackBackgroundInputBudget } from './provider';
 import { anchorText, ideaInScope, ideaScopes, latest, memoryForPrompt, summaryDiscussion, summaryUsesBackground, type Derived, type Drafts, type Idea, type Message, type Partnership, type Source, type Task } from './domain';
 import { scopeNames, thresholdWording, type PostGate } from './participation';
@@ -101,6 +101,7 @@ export const projectSuggestionRequest = 'Suggest story foundations and opening.'
 const projectSetup = [
   'For this setup request, return one complete Foundation proposal and one Opening proposal in changes, a natural reply, and no ideas. Omit before for the complete Foundation document.',
   'Write a durable charter for this particular story. Synthesize the author’s confirmed premise and starting situation, central pressures, significant characters and relationships, deliberate departures, and standing goals and constraints. Draw on the confirmed author discussion, current Foundation and opening draft, and relevant Background and Brief when supplied. The latter are reference material. Preserve existing author decisions and the structured narrative agreement. Give voice guidance where useful and proportionate to the premise. Keep meaningful unresolved choices open and distinguish your suggestions from author decisions. Use a natural document without required headings or a beat-by-beat outline.',
+  'Honor the reviewed Story adaptation direction in Foundation and the role of any distilled source. Carry its adopted history, starting cast, era and branch boundaries into both proposals. Keep unadopted or future source events conditional and each character’s knowledge tied to the selected start. If reviewed directions conflict, explain the unresolved choice without silently combining timelines.',
   'Draft the Opening as a first scene in the agreed voice, viewpoint, tense and agency. Honor explicit author constraints about what happens, when it happens and what each individual knows. If one person recognizes another and the recognition is not mutual yet, preserve that asymmetry until the author’s specified point, even if the partner suggested an earlier reveal. Keep reserved choices, identities, evidence and motives unresolved where the author left them open. Ground disagreements in plausible motives and avoid inventing evidence to force a reveal. Let concrete observations, actions and individual voices carry the scene. Use motifs where they fit and leave room for the author to continue.',
 ].join(' ');
 
@@ -249,7 +250,14 @@ export function packet(task: Task, source: Source, derived: Derived, input?: Dra
   const selected = memoryForPrompt(source, derived);
   if (selected.omitted) omitted.push('older automatic memory beyond the context budget');
   const memory = selected.notes;
-  const foundation = bounded('part of foundation', source.foundation, 16_000);
+  let foundation = bounded('part of foundation', source.foundation, 16_000);
+  if (task === 'brainstorm' && source.kind === 'project' && current?.text === projectSuggestionRequest && foundation !== source.foundation) {
+    const latestDirection = earlierDirections(source.foundation).at(-1);
+    if (latestDirection && latestDirection.length <= 4000 && !foundation.includes(latestDirection)) {
+      const preceding = source.foundation.slice(0, source.foundation.lastIndexOf(latestDirection));
+      foundation = `${preceding.slice(0, 16_000 - latestDirection.length - 2).trimEnd()}\n\n${latestDirection}`.trimStart();
+    }
+  }
   const corrections = source.facts.filter(fact => !fact.legacy).slice(-50).map(fact => bounded('part of correction', fact.text, 1000));
 
   const adapted = adaptedStory(source);

@@ -84,6 +84,7 @@ test('confirmed locked-vault deletion is local, password-free and scoped to the 
   await page.getByRole('button', { name: 'New story', exact: true }).click();
   await page.getByLabel('Title', { exact: true }).fill('Disposable story');
   await page.getByRole('button', { name: 'Create story', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Make it your story' }).getByRole('button', { name: 'Start writing' }).click();
   await page.getByRole('button', { name: 'Add passage' }).click();
   await page.getByLabel('Passage', { exact: true }).fill('The spare radio was on the shelf.');
   await page.getByRole('button', { name: 'Save passage' }).click();

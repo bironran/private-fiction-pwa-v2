@@ -1,7 +1,8 @@
 import 'fake-indexeddb/auto';
 import { expect, test, vi } from 'vitest';
 import type { Envelope } from '../src/crypto';
-import { automaticNotes, compatibleBatches, coveredMemory, currentSummaryRevision, eligibleVersions, id, ideaInScope, memoryParts, type Activity, type Message, type Proposal, type Source, type Task, type Turn } from '../src/domain';
+import { automaticNotes, compatibleBatches, coveredMemory, currentSummaryRevision, eligibleVersions, emptyDerived, id, ideaInScope, initialGlobals, memoryParts, newSource, type Activity, type Message, type Proposal, type Source, type Task, type Turn } from '../src/domain';
+import { discussionSummary, showStorySetup, storySetupRevision } from '../src/preparationState';
 import { activityKey, derivedKey, draftKey, LocalDatabase, Repository, sourceKey } from '../src/repository';
 import { Session } from '../src/session';
 import { CustomAuthorization } from '../src/customAuthorization';
@@ -39,6 +40,55 @@ async function story(complete: Completion, configured = false) {
   await session.create('A rooftop garden', 'story');
   return { local, repo, session, scope: session.snapshot.source!.id };
 }
+
+test('generator summary status follows accepted chronology and ignores empty replies and epoch markers', () => {
+  const settings = initialGlobals().settings;
+  const source = newSource('Generator', 'project', settings);
+  const derived = emptyDerived();
+  const epoch: Message = { id: 'epoch', kind: 'epoch', at: 3, text: 'Before opening' };
+  const proposal: Message = { id: 'control', kind: 'partner', at: 4, text: '' };
+  expect(discussionSummary({ ...source, brainstorm: [epoch, proposal] }, derived, false, false))
+    .toMatchObject({ count: 0, canSummarize: false, label: 'Nothing to summarize yet' });
+  const accepted: Message = { id: 'saved', kind: 'summary', at: 2, text: 'Earlier accepted context.', revision: 'accepted snapshot shape' };
+  const first: Message = { id: 'first', kind: 'author', at: 1, text: 'Save this possibility.' };
+  source.writing = [accepted];
+  source.brainstorm = [first, accepted, epoch, proposal];
+  expect(discussionSummary(source, derived, false, false))
+    .toMatchObject({ count: 1, canSummarize: false, label: 'Discussion summarized · Accepted', warning: undefined });
+  derived.summary = { id: 'pending', revision: currentSummaryRevision(source, derived), text: 'Candidate', anchor: { version: null, ordinal: 0, preview: '' } };
+  source.brainstorm.push({ id: 'new', kind: 'author', at: 5, text: 'Choose a different opening.' });
+  expect(discussionSummary(source, derived, false, false)).toMatchObject({
+    current: false, canSummarize: true, warning: 'Newer discussion details may not transfer.', accepted: [accepted],
+  });
+  expect(showStorySetup({ ...settings, newStorySetupDismissedRevision: storySetupRevision - 1 })).toBe(true);
+  expect(showStorySetup({ ...settings, newStorySetupDismissedRevision: storySetupRevision })).toBe(false);
+});
+
+test('reviewed generator copy rejects a changed selection and fences a concurrent saved revision at commit', async () => {
+  const { local, repo, session } = await story(async () => { throw new Error('Story creation must stay local'); });
+  await session.create('Generator', 'project', source => ({ ...source, foundation: 'The original charter.' }));
+  const reviewed = session.snapshot.source!;
+  const options = { ideas: true, summaries: true, opening: false, background: true };
+  try {
+    expect(await session.changeSource(source => ({ ...source, foundation: 'A changed charter.' }))).toBe(true);
+    expect(await session.copy('First copy', 'story', undefined, options, reviewed)).toBe(false);
+    const current = session.snapshot.source!;
+    const createSource = repo.createSource.bind(repo);
+    vi.spyOn(repo, 'createSource').mockImplementationOnce(async (...args) => {
+      await repo.update(sourceKey(current.id), [{ apply: prior => ({ ...prior as Source, foundation: 'A concurrent revision.' }) }]);
+      return createSource(...args);
+    });
+    expect(await session.copy('Second copy', 'story', undefined, options, current)).toBe(false);
+    expect((await repo.globals()).entries.map(entry => entry.title)).toEqual(['A rooftop garden', 'Generator']);
+    expect((await repo.source(current.id)).foundation).toBe('A concurrent revision.');
+    await session.open(session.snapshot.globals.entries.find(entry => entry.id === current.id));
+    expect(await session.copy('Reviewed copy', 'story', undefined, options, session.snapshot.source)).toBe(true);
+    expect(session.snapshot.source).toMatchObject({ kind: 'story', title: 'Reviewed copy', foundation: 'A concurrent revision.' });
+  } finally {
+    await session.lock();
+    local.db.close();
+  }
+});
 
 test('revision packets separate editorial intent from the original exchange and carry only retained material forward', async () => {
   const requests: { task: Task; data: Record<string, unknown> }[] = [];

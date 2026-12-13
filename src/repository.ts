@@ -638,6 +638,10 @@ export class Repository {
 
   globals() { return this.read<Globals>(globalsKey); }
   source(id: string) { return this.read<Source>(sourceKey(id)); }
+  async sourceRevision(id: string) {
+    const { value, revision } = await this.load(sourceKey(id));
+    return { source: value as Source, revision };
+  }
   drafts(id: string) { return this.read<Drafts>(draftKey(id)); }
   async sourceCollection(id: string): Promise<CorpusSnapshot | undefined> {
     const key = corpusKey(id);
@@ -812,7 +816,8 @@ export class Repository {
     return { records, next: { revision, value, packs } };
   }
 
-  async createSource(source: Source, globals: Globals, guard?: () => boolean, kept?: { stream: Stream; file: string }, context?: SyncContext, memory?: Derived) {
+  async createSource(source: Source, globals: Globals, guard?: () => boolean, kept?: { stream: Stream; file: string }, context?: SyncContext, memory?: Derived,
+    reviewed?: { id: string; revision: number }) {
     const key = sourceKey(source.id);
     const current = await this.load(globalsKey);
     const next = await this.prepare(key, { revision: 0, value: null }, source);
@@ -824,6 +829,7 @@ export class Repository {
     ];
     const keptSource = kept ? await this.snapshot(kept.stream) : undefined;
     const expected: [string, number | null][] = [[key, null], [globalsKey, current.revision]];
+    if (reviewed) expected.push([sourceKey(reviewed.id), reviewed.revision]);
     const memoryKey = derivedKey(source.id);
     const derived = memory && await this.prepare(memoryKey, { revision: 0, value: null }, memory);
     if (derived) {

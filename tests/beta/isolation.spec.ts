@@ -182,7 +182,7 @@ async function backup(page: Page, password: string, title: string) {
   await page.getByRole('checkbox', { name: 'I saved the encrypted recovery backup' }).check();
 }
 
-test('retained root and beta run independently, copy in both directions, and reopen offline', async ({ context, page }) => {
+test('retained root and beta run independently, respect copy compatibility, and reopen offline', async ({ context, page }) => {
   const drive = new DriveFixture([stableNamespace, betaNamespace]);
   await routeDrive(context, drive);
   const stableFixture = await fixture(main, mainPassword, 'Original main', drive);
@@ -190,6 +190,9 @@ test('retained root and beta run independently, copy in both directions, and reo
   const beforeDrive = structuredClone([...drive.files]);
   const identityResponse = await page.goto('/build-identity.json');
   const legacyRoot = !(await identityResponse!.json()).channel;
+  const advertised = await (await context.request.get('/beta/release-info.json')).json();
+  const betaIdentity = await (await context.request.get('/beta/build-identity.json')).json();
+  const compatible = advertised.storageContract === betaIdentity.storageContract;
   await page.evaluate(() => caches.open('private-fiction-v2-beta-shell-retained-fixture').then(() => undefined));
   await seed(page, stableFixture);
   await seed(page, betaFixture);
@@ -317,24 +320,34 @@ test('retained root and beta run independently, copy in both directions, and reo
   expect([...drive.files.values()].filter(file => file.metadata.appProperties.pfNamespace === betaNamespace)
     .every(file => file.metadata.appProperties.pfVault === copied.vault)).toBe(true);
   expect([...drive.files.values()].filter(file => file.metadata.appProperties.pfNamespace === betaNamespace).length).toBeGreaterThan(1);
-  await driveSettings.getByRole('button', { name: 'Close dialog' }).click();
+  const setup = driveSettings.getByLabel('Show setup for new stories');
+  await setup.uncheck();
+  await driveSettings.getByRole('button', { name: /^Save (other )?settings$/ }).click();
+  await expect(driveSettings).toBeHidden();
   await lock(page);
 
   const betaConnected = await records(page, beta);
   dialog = await review(page, 'Copy beta vault to main', betaPassword, mainPassword);
-  await backup(page, mainPassword, 'Original main');
-  await dialog.getByRole('button', { name: 'Replace local main vault' }).click();
-  await expect(dialog).toBeHidden();
+  if (compatible) {
+    await backup(page, mainPassword, 'Original main');
+    await dialog.getByRole('button', { name: 'Replace local main vault' }).click();
+    await expect(dialog).toBeHidden();
+    const back = await readVault(await records(page, main), mainPassword);
+    expect(back.vault).not.toBe(stableFixture.vault);
+    expect(back.vault).not.toBe(copied.vault);
+    expect(back.sync).toBeUndefined();
+    expect(back.token).toBeUndefined();
+    expect(back.globals.settings.keys).toEqual({ venice: 'Original main-key' });
+    expect(back.globals.settings.newStorySetupDismissedRevision).toBe(1);
+    expect(back.story.foundation).toContain('Elara Voss distrusts strangers');
+    expect(back.story.partnership.characters).toContainEqual({ name: 'Elara Voss', owner: 'coauthor' });
+    expect(back.memory?.batches[0].additions?.[0].text).toBe('The tide is turning.');
+  } else {
+    await expect(dialog.getByRole('alert')).toContainText('main storage contract could not be verified');
+    await dialog.getByRole('button', { name: 'Close dialog' }).click();
+    expect(await records(page, main)).toEqual(stableBefore);
+  }
   expect(await records(page, beta)).toEqual(betaConnected);
-  const back = await readVault(await records(page, main), mainPassword);
-  expect(back.vault).not.toBe(stableFixture.vault);
-  expect(back.vault).not.toBe(copied.vault);
-  expect(back.sync).toBeUndefined();
-  expect(back.token).toBeUndefined();
-  expect(back.globals.settings.keys).toEqual({ venice: 'Original main-key' });
-  expect(back.story.foundation).toContain('Elara Voss distrusts strangers');
-  expect(back.story.partnership.characters).toContainEqual({ name: 'Elara Voss', owner: 'coauthor' });
-  expect(back.memory?.batches[0].additions?.[0].text).toBe('The tide is turning.');
   await page.goto('/');
   await unlock(page, mainPassword);
   await page.getByRole('button', { name: 'Original main', exact: true }).click();

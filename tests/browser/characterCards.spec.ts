@@ -33,6 +33,11 @@ async function newImport(page: Page, action = 'New story') {
   await expect(dialog(page).getByLabel('Choose PNG or JSON cards')).toBeFocused();
 }
 
+async function openBackground(page: Page) {
+  const tab = memory(page).getByRole('button', { name: 'Background', exact: true });
+  if (!(await tab.isVisible())) await memory(page).locator('.memory-disclosure > summary').filter({ hasText: 'Background & reference' }).click();
+  await tab.click();
+}
 async function openMemory(page: Page) {
   await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm' }).click();
   const visible = page.getByRole('button', { name: 'Memory', exact: true }).filter({ visible: true });
@@ -67,6 +72,7 @@ test('starts from a PNG with a reviewed opening and retains fixed POV on reopen'
   await expect(panel.getByRole('button', { name: /Create generator/ })).toHaveCount(0);
   await panel.screenshot({ path: testInfo.outputPath('card-review-light.png') });
   await panel.getByRole('button', { name: 'Create story', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Make it your story' }).getByRole('button', { name: 'Start writing' }).click();
   await expect(panel).toBeHidden();
   await expect(page.getByText(opening, { exact: true })).toBeVisible();
   await expect(page.getByRole('combobox', { name: 'Viewpoint: Marcus Vale' })).toContainText('Marcus Vale');
@@ -135,6 +141,7 @@ test('returns from card review with the generator form intact and keeps its ente
   await fromCard.click();
   await review();
   await panel.getByRole('button', { name: 'Create generator', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Prepare your story' }).getByRole('button', { name: 'Continue brainstorming' }).click();
   await expect(page.getByLabel('Brainstorm draft')).toBeVisible();
   await page.getByRole('button', { name: 'Memory', exact: true }).filter({ visible: true }).click();
   await expect(memory(page).getByRole('textbox', { name: 'Opening', exact: true })).toHaveValue(opening);
@@ -150,6 +157,7 @@ test('imports multiple cards into Foundation and reference lore into Background 
   await panel.getByRole('button', { name: 'Review import', exact: true }).click();
   await panel.getByRole('button', { name: 'Leave opening unused' }).click();
   await panel.getByRole('button', { name: 'Create story', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Make it your story' }).getByRole('button', { name: 'Start writing' }).click();
   await page.getByRole('button', { name: 'Add passage', exact: true }).click();
   await page.getByRole('dialog', { name: 'Add passage' }).locator('textarea').fill('The blue key remained whole.');
   await page.getByRole('button', { name: 'Save passage', exact: true }).click();
@@ -189,8 +197,8 @@ test('imports multiple cards into Foundation and reference lore into Background 
   await expect(panel).toBeHidden();
   await expect(foundation).toHaveValue(/porch light[\s\S]*Réni keeps maps/);
 
-  await memory(page).getByRole('button', { name: 'Background', exact: true }).click();
-  await memory(page).getByRole('button', { name: 'Import character card…', exact: true }).click();
+  await openBackground(page);
+  await memory(page).getByRole('navigation', { name: 'Background & reference' }).locator('..').getByRole('button', { name: 'Import character card…', exact: true }).click();
   await panel.getByLabel('Choose PNG or JSON cards').setInputFiles(pngCard);
   await panel.getByLabel('Use existing name', { exact: false }).check();
   await panel.getByText('Advanced options', { exact: true }).click();
@@ -237,15 +245,18 @@ test('keeps a project greeting as a draft and fits the dark phone review', async
   await expect(panel.getByRole('button', { name: 'Create generator', exact: true })).toBeInViewport();
   await panel.screenshot({ path: testInfo.outputPath('card-review-dark-phone.png') });
   await panel.getByRole('button', { name: 'Create generator', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Prepare your story' }).getByRole('button', { name: 'Continue brainstorming' }).click();
   await expect(panel).toBeHidden();
   const memoryTab = page.getByRole('navigation', { name: 'Panes' }).getByRole('button', { name: 'Memory', exact: true });
   await memoryTab.click();
   await expect(memory(page).getByRole('textbox', { name: 'Opening', exact: true })).toHaveValue('I touched the brass ferry bell.');
   expect(network).toEqual([]);
   await page.getByLabel('App menu').click();
-  await page.getByRole('button', { name: 'Review & create story', exact: false }).click();
+  await page.locator('.app-menu').getByRole('button', { name: 'Review & create story', exact: true }).click();
   const confirm = page.getByRole('dialog', { name: 'Review & create story' });
-  await expect(confirm.getByText(/I touched the brass ferry bell/)).toBeVisible();
+  await confirm.getByRole('button', { name: 'Opening', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Edit opening' }).getByLabel('Opening', { exact: true })).toHaveValue('I touched the brass ferry bell.');
+  await page.keyboard.press('Escape');
   await confirm.getByRole('button', { name: 'Create independent story', exact: true }).click();
   await expect(confirm).toBeHidden();
   await expect(page.getByRole('region', { name: 'Story', exact: true }).getByText('I touched the brass ferry bell.', { exact: true })).toBeVisible();
@@ -264,9 +275,10 @@ test('phone mapping is canonical and an edited literal requires acknowledgement'
   await panel.getByLabel(playerQuestion).fill('Finn Reed');
   await panel.getByRole('button', { name: 'Review import' }).click();
   await panel.getByRole('button', { name: 'Create story', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Make it your story' }).getByRole('button', { name: 'Start writing' }).click();
   await openMemory(page);
-  await memory(page).getByRole('button', { name: 'Background', exact: true }).click();
-  await memory(page).getByRole('button', { name: 'Import character card…', exact: true }).click();
+  await openBackground(page);
+  await memory(page).getByRole('navigation', { name: 'Background & reference' }).locator('..').getByRole('button', { name: 'Import character card…', exact: true }).click();
   await panel.getByLabel('Choose PNG or JSON cards').setInputFiles(jsonCard('other.json', {
     ...shortCard, name: 'Iona', description: '{{CHAR}} knows the owner. {{user}} only knows {{char}} by reputation.',
   }));
@@ -369,6 +381,7 @@ test('mixed import saves before one ordinary analysis, and writing works while t
   });
   await expect.poll(() => calls.filter(call => call.stage === 'plan').length).toBe(1);
   await page.getByRole('button', { name: 'Keep working' }).click();
+  await page.getByRole('dialog', { name: 'Make it your story' }).getByRole('button', { name: 'Start writing' }).click();
   await page.getByLabel('Story draft').fill('Finn takes a seat.');
   await page.locator('.story .submit').click();
   await expect.poll(() => calls.filter(call => call.stage === 'post').length).toBe(1);
@@ -392,8 +405,8 @@ test('mixed import saves before one ordinary analysis, and writing works while t
   hold = undefined;
   await integrated;
   await openMemory(page);
-  await memory(page).getByRole('button', { name: 'Background', exact: true }).click();
-  await memory(page).getByRole('button', { name: 'Review candidate' }).click();
+  await openBackground(page);
+  await memory(page).getByRole('navigation', { name: 'Background & reference' }).locator('..').getByRole('button', { name: 'Review candidate' }).click();
   await page.getByRole('button', { name: 'Accept brief', exact: true }).click();
   const analysis = () => calls.filter(call => ['plan', 'focus', 'integrate'].includes(call.stage));
   expect(analysis().map(call => call.stage)).toEqual(['plan', 'focus', 'focus', 'integrate']);
@@ -435,8 +448,8 @@ test('mixed import saves before one ordinary analysis, and writing works while t
     expect(JSON.stringify(call.input.narrativeAgreement)).toContain('Finn Reed');
   }
   await openMemory(page);
-  await memory(page).getByRole('button', { name: 'Background', exact: true }).click();
-  await memory(page).getByRole('button', { name: 'Import character card…' }).click();
+  await openBackground(page);
+  await memory(page).getByRole('navigation', { name: 'Background & reference' }).locator('..').getByRole('button', { name: 'Import character card…' }).click();
   await panel.getByLabel('Choose PNG or JSON cards').setInputFiles(jsonCard('another.json', { ...detailedCard, data: { ...detailedCard.data, name: 'Lina' } }));
   await panel.getByLabel(playerQuestion).fill('Finn Reed');
   await panel.getByRole('button', { name: 'Review import' }).click();
@@ -480,6 +493,7 @@ test('a long card can be imported without a provider at phone width', async ({ p
   expect(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
   await panel.screenshot({ path: testInfo.outputPath('card-long-review-dark-320.png') });
   await save.click();
+  await page.getByRole('dialog', { name: 'Make it your story' }).getByRole('button', { name: 'Start writing' }).click();
   await expect(panel).toBeHidden();
   const { story } = await exportedStory(page);
   expect(story.background?.[0].text).toContain('Arin labels her maps. '.repeat(550).trim());

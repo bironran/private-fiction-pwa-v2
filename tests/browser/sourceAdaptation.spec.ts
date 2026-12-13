@@ -9,7 +9,7 @@ const future = 'Mara might resign at the winter hearing if the ledger is recover
 const direction = 'Begin at the autumn inspection. Mara controls her own decisions. Future source beats depend on the playable branch.';
 const btn = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 const dialog = (page: Page, name: string) => page.getByRole('dialog', { name, exact: true });
-const background = (page: Page) => page.getByRole('navigation', { name: 'Story foundations' }).getByRole('button', { name: 'Background' });
+const background = (page: Page) => page.getByRole('navigation', { name: 'Background & reference' }).getByRole('button', { name: 'Background' });
 
 type Passage = { anchor: string; text: string };
 type Finding = { id: string; text: string; time: string; subject: string; kind: string; status: string };
@@ -64,8 +64,7 @@ async function createGenerator(page: Page, title: string) {
   await btn(page, 'New story generator').click();
   await page.getByLabel('Title', { exact: true }).fill(title);
   await btn(page, 'Create generator').click();
-  if (!(await background(page).isVisible())) await btn(page, 'Memory').click();
-  await background(page).click();
+  await expect(dialog(page, 'Prepare your story')).toBeVisible();
 }
 
 async function screenshot(page: Page, name: string) {
@@ -87,6 +86,11 @@ test('generator reads a comprehensive ZIP, admits an editable replay, and reuses
   await page.setViewportSize({ width: 1280, height: 900 });
   const requests = await intercept(page);
   await createGenerator(page, 'Lantern source generator');
+  const preparation = dialog(page, 'Prepare your story');
+  await expect(preparation.locator('.preparation-row-action').first()).toHaveAccessibleName('Background & reference');
+  await preparation.getByRole('button', { name: 'Background & reference', exact: true }).click();
+  const references = dialog(page, 'Background & reference');
+  await expect(references.getByRole('button', { name: 'Adapt source material…' })).toBeVisible();
   await btn(page, 'Import text or ZIP').click();
   const early = (fall + ' The lantern rounds offer a practical rule. '.repeat(31) + '\n\n').repeat(85);
   const late = (future + ' The winter ledger describes another branch. '.repeat(29) + '\n\n').repeat(83) + tail;
@@ -137,14 +141,27 @@ test('generator reads a comprehensive ZIP, admits an editable replay, and reuses
   await adaptation.getByRole('button', { name: 'Close dialog' }).click();
   expect(requests.filter(request => request.input.stage === 'source-reading')).toHaveLength(previousReads);
 
-  await btn(page, 'Suggest story foundations and opening').click();
+  await references.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(preparation.getByRole('button', { name: 'Background & reference' })).toHaveAccessibleDescription(
+    /Selected mode · Same characters, new plot.*Saved source analysis.*Reviewed direction · Replay the original story/);
+  await screenshot(page, 'desktop-light-prepare');
+  await preparation.getByRole('button', { name: 'Suggest changes to foundation & opening' }).click();
   await expect.poll(() => requests.find(request => request.input.currentAuthor === 'Suggest story foundations and opening.')).toBeDefined();
   const setup = requests.find(request => request.input.currentAuthor === 'Suggest story foundations and opening.')!;
   expect(setup.system).toContain('Future source beats are conditional');
+  expect(JSON.stringify(setup.input)).toContain('Story adaptation · Replay the original story');
+  expect(JSON.stringify(setup.input)).not.toContain('Same characters, new plot');
   expect(JSON.stringify(setup.input)).toContain('Mara is warmer when they are alone.');
   expect(JSON.stringify(setup.input)).not.toContain(tail);
   await expect(page.getByText('Start with the inspection register.', { exact: true })).toBeVisible();
+  await btn(page, 'Memory').click();
+  const memory = page.getByRole('region', { name: 'Memory' });
+  await expect(memory.locator('.memory-disclosure > summary').filter({ hasText: 'Background & reference' }))
+    .toContainText('Same characters, new plot');
   await btn(page, 'Review & create story').click();
+  const creation = dialog(page, 'Review & create story');
+  await expect(creation.getByRole('button', { name: 'Background & Brief' })).toHaveAccessibleDescription(
+    /Selected mode · Same characters, new plot.*Saved source analysis.*Reviewed direction · Replay the original story/);
   await expect(page.getByText('Original source collection and analysis stay on this device with the generator.')).toBeVisible();
   await page.getByLabel('Title', { exact: true }).fill('Independent inspection');
   await btn(page, 'Create independent story').click();
@@ -162,6 +179,10 @@ test('phone-width Quick reading needs partial acknowledgement and keeps the pane
   await page.setViewportSize({ width: 390, height: 844 });
   const requests = await intercept(page);
   await createGenerator(page, 'Pocket source generator');
+  await dialog(page, 'Prepare your story').getByRole('button', { name: 'Continue brainstorming' }).click();
+  await page.getByRole('navigation', { name: 'Panes' }).getByRole('button', { name: 'Memory' }).click();
+  await page.getByRole('region', { name: 'Memory' }).locator('.memory-disclosure > summary').filter({ hasText: 'Background & reference' }).click();
+  await background(page).click();
   const fixed = await geometry(page);
   await btn(page, 'Adapt source material…').click();
   await btn(page, 'Paste source text').click();
