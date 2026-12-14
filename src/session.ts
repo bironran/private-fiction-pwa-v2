@@ -9,7 +9,7 @@ import type { DriveSync, DriveConflict, Refresh } from './driveSync';
 import type { Stream } from './syncState';
 import { syncFailure, type SyncContext } from './syncDiagnostics';
 import {
-  anchorOf, authoredOpening, compatibleBatches, coveredMemory, currentSummaryRevision, eligibleVersions, emptyDerived, emptyDrafts, foundationFields, generatedReply, id, ideaInScope, latest, limitedContinuity, memoryForPrompt, memoryParts, protectedVersion, summaryDiscussion, newSource, proposalIdeaDuration, remapSourceIds, replaceUnique, same, storyIdRemapper, uniqueTitle, viewpoints,
+  anchorOf, authoredOpening, characterBackground, compatibleBatches, coveredMemory, currentSummaryRevision, eligibleVersions, emptyDerived, emptyDrafts, foundationFields, generatedReply, id, ideaInScope, latest, limitedContinuity, memoryForPrompt, memoryParts, protectedVersion, summaryDiscussion, newSource, proposalIdeaDuration, remapSourceIds, replaceUnique, same, storyIdRemapper, uniqueTitle, viewpoints,
   type Activity, type Batch, type Model, type MemoryChange, type Derived, type Drafts, type Entry, type Globals, type Idea, type IdeaDuration, type IdeaState, type Message, type Proposal, type Receipt, type RemovedTurn, type RevisionAction, type RevisionCapture, type Settings, type Source, type Task, type Turn, type Workspace,
 } from './domain';
 import { Diagnostics, type ObservationStatus, type Trace } from './diagnostics';
@@ -45,7 +45,7 @@ type State = {
   driveConflicts: Partial<Record<Stream, DriveConflict>>;
   syncNotice?: { text: string; stream?: string; sequence?: number };
   needsAIConnection?: boolean;
-  backgroundRun?: { chain: string; stages: string[] };
+  backgroundRun?: { chain: string; stages: { title: string; status: 'running' | 'done' | 'failed' }[] };
   backgroundCandidate?: BriefCandidate;
   backgroundError?: { message: string; chain?: string };
   backgroundNotice?: { chain: string; missing: number; briefSections: number };
@@ -187,6 +187,7 @@ export class Session {
   private optimizing?: Promise<boolean>;
   private loadingDerived?: ReturnType<Repository['derived']>;
   private foundationDebounce = 0;
+  private backgroundCharacterScope?: string;
   private startingRebuild?: string;
   private pausedRebuild?: string;
   private navigating = false;
@@ -1053,7 +1054,7 @@ export class Session {
         reviewed = { id: saved.source.id, revision: saved.revision };
       }
       const globals = await this.repo.globals();
-      const source = newSource(uniqueTitle(title, globals.entries), kind, globals.settings);
+      const source = newSource(uniqueTitle(title, globals.entries, kind), kind, globals.settings);
       const result = prepare ? prepare(source) : source;
       entry = { id: source.id, title: result.title, kind, updated: Date.now() };
       const activity = await this.repo.read<Activity>(activityKey);
@@ -1278,7 +1279,7 @@ export class Session {
     if (!source || !title.trim()) return;
     await this.changeGlobals(globals => ({ ...globals, entries: globals.entries.map(entry => {
       if (entry.id !== source.id) return entry;
-      const name = uniqueTitle(title, globals.entries.filter(other => other.id !== entry.id));
+      const name = uniqueTitle(title, globals.entries.filter(other => other.id !== entry.id), entry.kind);
       return entry.title === name ? entry : { ...entry, title: name, updated: Date.now() };
     }) }), `Title\n${title}`);
   }
@@ -1782,11 +1783,23 @@ export class Session {
       this.emit({ backgroundRun: { chain, stages: [] } });
       const candidate = await studyBackground(source, comments.trim(), backgroundInputBudget(captured.model, 'background-analysis'), async (prepared, decode) => {
         if (!running.valid()) throw new Error('Analysis superseded');
-        this.emit({ backgroundRun: { chain, stages: [...this.state.backgroundRun!.stages, prepared.background!.stage!] } });
-        const { value, trace } = await this.invokeStructured(running, chain, source, decode, undefined, undefined, undefined, prepared, captured);
-        trace.outcome = 'admitted';
-        trace.after = 'temporary analysis result';
-        return value;
+        const stages = this.state.backgroundRun!.stages;
+        const index = stages.length;
+        this.emit({ backgroundRun: { chain, stages: [...stages, { title: prepared.background!.stage!, status: 'running' }] } });
+        const completeStage = (status: 'done' | 'failed') => {
+          const run = this.state.backgroundRun;
+          if (run?.chain === chain) this.emit({ backgroundRun: { chain, stages: run.stages.map((stage, i) => i === index ? { ...stage, status } : stage) } });
+        };
+        try {
+          const { value, trace } = await this.invokeStructured(running, chain, source, decode, undefined, undefined, undefined, prepared, captured);
+          trace.outcome = 'admitted';
+          trace.after = 'temporary analysis result';
+          completeStage('done');
+          return value;
+        } catch (error) {
+          completeStage('failed');
+          throw error;
+        }
       }, parallelAnalysisLimit(captured.model));
       if (running.valid()) this.emit({ backgroundCandidate: candidate });
     } catch (error) {
@@ -2047,7 +2060,7 @@ export class Session {
           custom?.check(custom.endpoint, key);
           return this.complete({
             model, task, key, custom, messages, signal: call.controller.signal,
-            onUsage: usage => { if (call.valid()) trace.usage = usage; },
+            onUsage: usage => { if (call.valid()) trace.usage = { ...trace.usage, ...usage }; },
             onText: text => {
               if (!call.valid()) return;
               if (text && trace.first === undefined) trace.first = Math.round(performance.now() - trace.started);
@@ -2567,6 +2580,13 @@ export class Session {
 
   hasProvider() { return !this.aiConnectionIssue; }
 
+  requestBackgroundCharacterNames(scope: string) {
+    const { source, derived } = this.state;
+    if (source?.id !== scope || !source.background?.length) return;
+    this.backgroundCharacterScope = scope;
+    if (!foundationFields(source, derived)?.background) this.schedule(0);
+  }
+
   get backgroundContextBudget() {
     try { return backgroundInputBudget(resolveModel(this.state.globals.settings, 'narrative'), 'narrative'); }
     catch { return undefined; }
@@ -2638,7 +2658,9 @@ export class Session {
     const sceneSegments = new Map(exchanges.filter(exchange => exchange.part === 0 && exchange.predecessor && exchange.precedingProse?.trim())
       .map(({ segmentId, version }) => [segmentId, version]));
     const name: Task = exchanges.length ? 'memory' : 'foundation';
-    const needsFoundation = Boolean(source.foundation.trim()) && !foundationFields(source, derived);
+    const fields = foundationFields(source, derived);
+    const nameBackground = this.backgroundCharacterScope === source.id || derived.fields?.background ? characterBackground(source) : undefined;
+    const needsFoundation = (!fields && Boolean(source.foundation.trim())) || Boolean(nameBackground && !fields?.background);
     if (!exchanges.length && !needsFoundation) {
       if (rebuilding) {
         const finished = () => currentRebuild() && this.state.source === source && this.state.derived === derived;
@@ -2655,7 +2677,7 @@ export class Session {
     const call = this.start(name, source.id, () => {
       const current = this.state.source;
       if (!current || current.foundation !== source.foundation || !same(current.facts, source.facts) || !currentRebuild()) return false;
-      if (name === 'foundation') return true;
+      if (name === 'foundation') return !nameBackground || same(nameBackground, characterBackground(current));
       if ((source.backgroundBrief || current.backgroundBrief) &&
           (source.backgroundBrief?.revision !== current.backgroundBrief?.revision || !same(backgroundBasis(current), backgroundBasis(source)))) return false;
       const retained = new Set(current.turns.flatMap(turn => [turn.version]));
@@ -2675,7 +2697,7 @@ export class Session {
             return [];
           });
           if (issues.length) throw new ResponseValidationError('Memory returned invalid characters', issues);
-          return { characters: [...new Set(characters)] };
+          return { characters: characters.filter((item, index) => characters.findIndex(other => other.toLowerCase() === item.toLowerCase()) === index) };
         }
         const list = (field: string, max: number) => boundedResponseList(payload[field] ?? [], field, max, issues);
         const proposedNotes = list('notes', 16);
@@ -2734,7 +2756,8 @@ export class Session {
           ...(fulfilled.size && { fulfilled: [...fulfilled].map(([id, text]) => ({ id, text })) }),
         };
         return { batch };
-      }, undefined, exchanges.map(({ version: _version, predecessor: _predecessor, ...exchange }) => exchange));
+      }, undefined, exchanges.map(({ version: _version, predecessor: _predecessor, ...exchange }) => exchange), undefined,
+      name === 'foundation' && nameBackground ? packet('foundation', source, derived, undefined, undefined, undefined, { characterBackground: true }) : undefined);
       trace = accepted;
       const currentResult = () => {
         if (!call.valid()) return false;
@@ -2742,14 +2765,14 @@ export class Session {
         return !result.batch || (result.batch.dependencies ?? []).every(version => retained.has(version));
       };
       await this.saveDerived(source.id, value => {
-        if (result.characters) return { ...value, fields: { foundation: source.foundation, characters: result.characters } };
+        if (result.characters) return { ...value, fields: { foundation: source.foundation, characters: result.characters, ...(nameBackground && { background: nameBackground }) } };
         const current = compatibleBatches(this.state.source!, value);
         const covered = coveredMemory(this.state.source!, value);
         if (exchanges.some(exchange => covered.has(`${exchange.version}/${exchange.part}`))) return value;
         return { ...value, batches: [...current, result.batch!] };
       }, currentResult);
       trace.outcome = 'admitted';
-      trace.after = name === 'memory' ? `coverage saved for ${exchanges.length} passage segments` : 'foundation fields saved';
+      trace.after = name === 'memory' ? `coverage saved for ${exchanges.length} passage segments` : 'character suggestions saved';
       success = true;
     } catch {
       if (trace) trace.outcome = call.valid() ? 'derived result rejected or save failed' : 'superseded';

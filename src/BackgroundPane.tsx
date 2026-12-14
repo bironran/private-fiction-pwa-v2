@@ -289,6 +289,8 @@ function GuidedImport({ session, source, seed, returning, close, saved, study, p
         ? waiting || blocked || !text.trim() || estimatedTokens(text) * 4 > corpusLimit : invalid} onClick={useMaterial}>Review material</button>}
       {view === 'intent' && <button type="button" className="primary" disabled={invalid || (mode === 'custom' && !custom.trim())}
         onClick={() => go('route')}>Continue</button>}
+      {view === 'route' && mode === 'reference' && !large && <button type="button" className="outline" disabled={invalid}
+        onClick={() => void save('study')}>Study first</button>}
       {view === 'route' && (prepareLocally ? <>
         <button type="button" className="outline" disabled={!canSaveSource} onClick={() => void save('local')}>Save locally for later</button>
         <button type="button" className="primary" disabled={!canSaveSource || !!session.aiConnectionIssue || !online}
@@ -348,12 +350,11 @@ function GuidedImport({ session, source, seed, returning, close, saved, study, p
         {(session.sourcePreparationIssue || session.aiConnectionIssue || !online) && <p className="warning">{session.sourcePreparationIssue || session.aiConnectionIssue || 'Connect to the internet to read with Coauthor.'}</p>}
       </> : <p>{large ? 'A separate generator can prepare a shorter, reviewed Background from this collection. Your current story stays as it is.' :
         'Coauthor can use these notes directly after you add them to Background.'}</p>}
-      {mode === 'reference' && <details className="card background-section"><summary>{large ? 'Advanced · add original text' : 'Study first'}</summary>
-        {large && <><LargeWarning tokens={total} /><label className="check"><input type="checkbox" checked={ackRaw}
+      {mode === 'reference' && large && <details className="card background-section"><summary>Advanced · add original text</summary>
+        <LargeWarning tokens={total} /><label className="check"><input type="checkbox" checked={ackRaw}
           onChange={event => setAckRaw(event.target.checked)} /> Add originals to story requests, sync and copies</label>
-          <button type="button" className="outline" disabled={invalid || !ackRaw} onClick={() => void save('direct')}>Add originals to Background</button></>}
-        <p>Study first saves the original text to Background, then opens the Background Brief plan for your approval.</p>
-        <button type="button" className="outline" disabled={invalid || (large && !ackRaw)} onClick={() => void save('study')}>Study first</button>
+        <div className="actions"><button type="button" className="outline" disabled={invalid || !ackRaw} onClick={() => void save('direct')}>Add originals to Background</button>
+          <button type="button" className="outline" disabled={invalid || !ackRaw} onClick={() => void save('study')}>Study first</button></div>
       </details>}
     </>}
     {view === 'generator' && <>
@@ -506,10 +507,13 @@ export function BackgroundDialog({ session, source, panel, close, saved, change,
       </>}
     </Dialog>;
   }
+  const activeReadings = run?.stages.filter(stage => stage.status === 'running').length ?? 0;
   return <Dialog title="Studying background" className="background-dialog" close={closeStudy}>
-    <div role="status">{failure ? <><p className="warning">{failure.message}</p><p>Your Background is saved. You can analyze it again later.</p></> : <p>{run ? (run.stages.length ? 'Coauthor is reading your background.' : 'Preparing saved material…') : 'Analysis ended before a candidate was ready.'}</p>}</div>
-    {run && <ol className="background-progress">{run.stages.map((stage, index) => <li key={index}><strong>{stage}</strong>
-      <small>{index === run.stages.length - 1 ? 'In progress' : 'Done'}</small></li>)}</ol>}
+    <div role="status">{failure ? <><p className="warning">{failure.message}</p><p>Your Background is saved. You can analyze it again later.</p></> : <p>{run ? (
+      activeReadings > 1 ? `${activeReadings} readings in progress` : run.stages.length ? 'Coauthor is reading your background.' : 'Preparing saved material…'
+    ) : 'Analysis ended before a candidate was ready.'}</p>}</div>
+    {run && <ol className="background-progress">{run.stages.map((stage, index) => <li key={index}><strong>{stage.title}</strong>
+      <small>{stage.status === 'running' ? 'In progress' : stage.status === 'done' ? 'Done' : 'Interrupted'}</small></li>)}</ol>}
     <div className="actions background-dialog-actions">
       {failure?.chain && <button type="button" className="outline" onClick={() => diagnostics(failure.chain!)}>Analysis diagnostics</button>}
       {run && !failure && <button type="button" className="outline" onClick={() => { session.cancelBackground(); closeStudy(); }}>Cancel analysis</button>}

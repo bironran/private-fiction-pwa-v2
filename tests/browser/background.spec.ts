@@ -24,6 +24,7 @@ type Captured = { stage: string; input: { [key: string]: any; background?: Readi
 async function provider(page: Page, mixed: boolean) {
   const captured: Captured[] = [];
   let hold: Promise<void> | undefined;
+  let holdFocus: Promise<void> | undefined;
   let failAnchor = false;
   await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/, async route => {
     if (!route.request().url().startsWith('https://api.venice.ai/api/v1/chat/completions')) return route.abort();
@@ -41,9 +42,9 @@ async function provider(page: Page, mixed: boolean) {
       : system.includes('After writing') ? 'post'
       : system.includes('Develop the story together') ? 'brainstorm' : 'discuss';
     captured.push({ stage, input, system, bytes: Buffer.byteLength(route.request().postData()!), output });
-    const firstAnchor = input.background?.parts[0]?.passages[0]?.anchor ?? 'Source1:P1';
-    const dialogue = input.background?.parts.find(part => part.passages.some(passage => passage.text.includes('optional original dialogue examples'))) ??
-      input.background?.parts.at(-1);
+    const firstAnchor = input.background?.parts?.[0]?.passages[0]?.anchor ?? 'Source1:P1';
+    const dialogue = input.background?.parts?.find(part => part.passages.some(passage => passage.text.includes('optional original dialogue examples'))) ??
+      input.background?.parts?.at(-1);
     const spoken = dialogue?.passages.filter(passage => passage.text.includes('The third inch') || passage.text.includes('Fair enough'));
     const voiceAnchors = spoken?.length ? spoken.map(passage => passage.anchor) : [firstAnchor];
     let content: unknown = { reply: 'The source can guide that change while leaving the new scene open.' };
@@ -57,6 +58,7 @@ async function provider(page: Page, mixed: boolean) {
         ],
       } : { focus: ['world'], materials: [{ source: 'Source1', types: ['world-rules'] }] };
     } else if (stage === 'focus') {
+      if (holdFocus) await holdFocus;
       const observation = system.includes('pivotal choices') ? 'The promise binds the ferrymen to the council; a witnessed petition is the exception to the sound toll.'
         : system.includes('Distinguish aliases') ? 'Oran knows the agreement. Iria suspects a private obligation and speaks more directly alone.'
           : 'The crossing can test the cost of keeping a promise; the visitor’s motive is still open.';
@@ -90,7 +92,8 @@ async function provider(page: Page, mixed: boolean) {
       content = { reply: 'I can record the rule as a supplement.', changes: [{ kind: 'background-supplement', text: 'Two signatures transfer the seal duty.' }] };
     } else if (stage === 'summary') content = { text: 'The author is refining the voices.' };
     else if (stage === 'memory') content = { notes: [] };
-    else if (stage === 'foundation') content = { characters: [] };
+    else if (stage === 'foundation') content = { characters: Array.isArray(input.background) && input.background.some((part: Reading['parts'][number]) =>
+      part.passages.some(passage => passage.text.includes('Iria'))) ? ['Iria', 'Oran', 'iria'] : [] };
     else if (stage === 'post') content = { reply: '', ideas: [], changes: [] };
     if (stream) return route.fulfill({ contentType: 'text/event-stream', body: [
       `data: ${JSON.stringify({ choices: [{ delta: { content: 'Iria listened. Oran left the question open.' }, finish_reason: 'stop' }] })}\n\n`,
@@ -98,9 +101,10 @@ async function provider(page: Page, mixed: boolean) {
     ].join('') });
     const reply = stage === 'plan' && mixed ? `\`\`\`json\n${JSON.stringify(content)}\n\`\`\`` : JSON.stringify(content);
     return route.fulfill({ json: { choices: [{ message: { content: reply, reasoning_content: 'hidden-fixture' }, finish_reason: 'stop' }],
-      usage: { prompt_tokens: 1701, completion_tokens: 122 } } });
+      usage: { prompt_tokens: 1701, completion_tokens: 122 }, cost: { diem: 0, usd: 0.00042 } } });
   });
-  return { captured, hold: (value: Promise<void>) => { hold = value; }, rejectAnchor: () => { failAnchor = true; } };
+  return { captured, hold: (value: Promise<void>) => { hold = value; }, holdFocus: (value: Promise<void>) => { holdFocus = value; },
+    rejectAnchor: () => { failAnchor = true; } };
 }
 
 async function setup(page: Page, title: string) {
@@ -210,8 +214,18 @@ test('mixed Background and Brief survive generator setup and reach first writing
   expect(mock.captured).toEqual([]);
   expect(await fixed(page)).toEqual(geometry);
   mock.rejectAnchor();
+  let releaseFocus!: () => void;
+  mock.holdFocus(new Promise<void>(resolve => { releaseFocus = resolve; }));
   await button(page, 'Study background').click();
   await dialog(page, 'Study background').getByRole('button', { name: 'Analyze & review' }).click();
+  const studying = dialog(page, 'Studying background');
+  try {
+    await expect(studying.getByRole('status')).toHaveText('3 readings in progress');
+    await expect(studying.getByRole('listitem').filter({ hasText: 'In progress' })).toHaveCount(3);
+    await expect(studying.getByRole('listitem').filter({ hasText: 'Done' })).toHaveCount(1);
+    await expect.poll(() => mock.captured.map(item => item.stage)).toEqual(['plan', 'focus', 'focus', 'focus']);
+    await capture(page, 'desktop-light-parallel-study');
+  } finally { releaseFocus(); }
   const review = dialog(page, 'Review background brief');
   await expect(review).toBeVisible();
   const initial = mock.captured.filter(item => ['plan', 'focus', 'integrate'].includes(item.stage));
@@ -262,6 +276,7 @@ test('mixed Background and Brief survive generator setup and reach first writing
   const diagnostics = dialog(page, 'Action diagnostics');
   await diagnostics.getByRole('button', { name: /Background analysis/ }).click();
   await expect(diagnostics.getByText(/1,701 input · 122 output/).first()).toBeVisible();
+  await expect(diagnostics.getByText(/Provider cost \(USD\).*\$0\.00042/).first()).toBeVisible();
   await diagnostics.getByRole('button', { name: 'Close dialog' }).click();
   await capture(page, 'desktop-light-accepted');
   await theme(page, 'Dark');
@@ -301,6 +316,7 @@ test('mixed Background and Brief survive generator setup and reach first writing
   await expect(diagnostics.getByRole('status')).toHaveText('Copied');
   const redacted = await page.evaluate(() => navigator.clipboard.readText());
   expect(redacted).toContain('Editorial integration');
+  expect(redacted).toContain('"costUsd": 0.00042');
   for (const privateText of [originalPath, 'Registry 109', themeText, initialVoice, correction, 'Keep the audience distinction.', inputKey, 'hidden-fixture']) {
     expect(redacted).not.toContain(privateText);
   }
@@ -308,8 +324,14 @@ test('mixed Background and Brief survive generator setup and reach first writing
   const analysisCalls = mock.captured.filter(item => ['plan', 'focus', 'integrate'].includes(item.stage)).length;
   await memory(page).getByRole('button', { name: 'POV & agency', exact: true }).click();
   await page.getByLabel('Narrative voice').selectOption('shared-first');
-  await button(page, 'Add character').click();
-  await page.getByLabel('Character name').fill('Iria');
+  await expect(button(page, 'Iria')).toBeVisible();
+  await expect(button(page, 'Oran')).toBeVisible();
+  const namesRequest = mock.captured.find(item => item.stage === 'foundation')!;
+  expect(namesRequest.input).toMatchObject({ foundation: '', backgroundBrief: { interpretation: expect.any(Array) }, background: expect.any(Array) });
+  expect(namesRequest.system).toContain('Exclude forum handles');
+  await expect(page.getByLabel('Character name')).toHaveCount(0);
+  await capture(page, 'desktop-dark-pov-suggestions');
+  await button(page, 'Iria').click();
   await page.getByLabel('Shared character').selectOption('Iria');
   await page.getByLabel('Limit narration to viewpoint knowledge').check();
   await button(page, 'Save partnership').click();
@@ -371,8 +393,9 @@ test('mixed Background and Brief survive generator setup and reach first writing
   await button(page, 'Review & create story').click();
   await expect(page.getByRole('checkbox', { name: 'Include background and its accepted brief' })).toBeChecked();
   await expect(page.getByRole('checkbox', { name: 'Include accepted Brainstorm summaries' })).toBeChecked();
-  await page.getByLabel('Title', { exact: true }).fill('The independent sequel');
+  await expect(page.getByLabel('Title', { exact: true })).toHaveValue('The Shoreward Archipelago');
   await button(page, 'Create independent story').click();
+  await expect(page.locator('.app-title')).toHaveText('The Shoreward Archipelago');
   await expect(page.getByLabel('Story draft')).toBeVisible();
   await page.getByLabel('Story draft').fill('Iria asks Oran whether they can get away before dawn.');
   await page.locator('.story .submit').click();
@@ -400,7 +423,8 @@ test('mixed Background and Brief survive generator setup and reach first writing
   await page.reload();
   await page.getByLabel('Vault passphrase').fill(password);
   await button(page, 'Unlock').click();
-  await button(page, 'The independent sequel').click();
+  await page.locator('.shelf').filter({ has: page.getByRole('heading', { name: 'Stories', exact: true }) })
+    .getByRole('button', { name: 'The Shoreward Archipelago', exact: true }).click();
   await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm' }).click();
   await button(page, 'Memory').click();
   await chooseMaterial(page, 'Background');
@@ -430,7 +454,8 @@ test('mixed Background and Brief survive generator setup and reach first writing
   expect(fullText(afterEdit.input.background!)).toEqual([...exact.slice(0, -1), 'A new stylistic example.']);
   await expect(page.getByText('Reduced background coverage in a recent request.')).toHaveCount(0);
   await button(page, 'Library').click();
-  await button(page, 'The Shoreward Archipelago').click();
+  await page.locator('.shelf').filter({ has: page.getByRole('heading', { name: 'Reusable story generators', exact: true }) })
+    .getByRole('button', { name: 'The Shoreward Archipelago', exact: true }).click();
   if (!(await material(page).isVisible())) await button(page, 'Memory').click();
   await chooseMaterial(page, 'Background');
   await expect(memory(page).getByText('Accepted Brief · v3')).toBeVisible();
@@ -463,7 +488,8 @@ test('Background stays inside the phone workspace and append or cancellation pre
   await page.getByLabel('Background text').fill('The mirrors cost one sound.');
   expect(mock.captured).toEqual([]);
   await referenceRoute(page);
-  await page.locator('summary').getByText('Study first', { exact: true }).click();
+  await expect(button(page, 'Study first')).toBeVisible();
+  await capture(page, 'phone-390-light-study-action');
   await button(page, 'Study first').click();
   expect(mock.captured).toEqual([]);
   await dialog(page, 'Study background').getByRole('button', { name: 'Analyze & review' }).click();

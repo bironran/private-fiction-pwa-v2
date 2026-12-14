@@ -5,9 +5,6 @@ import { derivedKey, LocalDatabase, Repository, sourceKey } from './repository';
 import { copyPortableStory, encodeBackup, type PortableStory } from './transfer';
 
 export type CopyDirection = 'to-beta' | 'to-main';
-// The earlier reader supports the same library records. Only the settings contract changed.
-const stableLibraryContracts = new Set([storageContract, 'v2-idb2-portable2-r01']);
-
 function betaSettings(main: Settings, beta?: Settings): Settings {
   const custom = main.custom?.key ? main.custom : beta?.custom ?? main.custom;
   const changedEndpoint = beta?.model.provider === 'custom' && customAddress(beta.custom)?.endpoint !== customAddress(custom)?.endpoint;
@@ -34,7 +31,7 @@ async function stableProfile() {
   };
   try {
     const [info, stable] = await Promise.all([read(environment.base + 'release-info.json'), read('/build-identity.json')]);
-    if (stableLibraryContracts.has(info.storageContract) && (stable.storageContract ?? info.storageContract) === info.storageContract && stable.dirty === false &&
+    if (info.storageContract === storageContract && stable.storageContract === storageContract && stable.dirty === false &&
         /^[a-f0-9]{40}$/.test(stable.revision) && info.revision === stable.revision &&
         typeof stable.builtAt === 'string' && info.builtAt === stable.builtAt) {
       return JSON.stringify([stable.revision, stable.builtAt, info.storageContract]);

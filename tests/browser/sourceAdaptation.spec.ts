@@ -24,8 +24,9 @@ async function intercept(page: Page) {
     requests.push({ system, input, stream });
     let body: unknown = { reply: 'Ivo can wait until Mara asks him in private.' };
     if (input.stage === 'source-survey') {
-      body = { recommendations: input.documents!.map(({ source }, index) => ({ source, through: index === 0 ? 1 : 0,
-        reason: index === 0 ? 'The opening establishes the world.' : 'The opening is from a separate plot.' })) };
+      body = { recommendations: input.documents!.map(({ source, label }, index) => label === 'Forum serial' ? {
+        source, through: 0, reason: 'The opening contains forum logistics.',
+      } : { source, through: index === 0 ? 1 : 0, reason: index === 0 ? 'The opening establishes the world.' : 'The opening is from a separate plot.' }) };
     } else if (input.stage === 'source-reading') {
       const isWinter = input.primary!.some(passage => passage.text.includes('winter'));
       body = { findings: [{ subject: 'Mara and Ivo', kind: 'knowledge', time: isWinter ? 'winter' : 'autumn', status: 'observation',
@@ -305,4 +306,41 @@ test('Custom intent survives contextual help and reaches the confirmed Automatic
   await btn(page, 'Continue brainstorming').click();
   await page.getByRole('navigation', { name: 'Panes' }).getByRole('button', { name: 'Memory' }).click();
   await expect(page.getByLabel('Foundation', { exact: true })).toHaveValue(`Story adaptation · Custom story direction\n${edited}`);
+});
+
+test('an opening with only forum logistics still recommends reading part of the serial', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const requests = await intercept(page);
+  await createGenerator(page, 'The Last Star');
+  await dialog(page, 'Prepare your story').getByRole('button', { name: 'Background & reference', exact: true }).click();
+  await btn(page, '+ Add background').click();
+  await btn(page, 'Paste text').click();
+  await page.getByLabel('Title', { exact: false }).fill('Forum serial');
+  const material = Array.from({ length: 790 }, (_, index) => index < 8
+    ? `Out-of-character scheduling message ${index + 1}. ${'Checking who can make next week and confirming the meeting time. '.repeat(4)}`
+    : `Story passage ${index + 1}. ${fall}`).join('\n\n');
+  await page.getByLabel('Background text').fill(material);
+  await btn(page, 'Review material').click();
+  await page.getByRole('radio', { name: /^Replay the original story/ }).check();
+  await btn(page, 'Continue').click();
+  await btn(page, 'Prepare background').click();
+  await btn(page, 'Review reading plan').click();
+  await btn(page, 'Start opening review').click();
+  const reading = dialog(page, 'Recommended reading');
+  await expect(reading).toContainText('Recommended 24 of 790 passages');
+  await expect(reading).toContainText('checks for useful material beyond the opening');
+  expect(requests[0].input.documents?.[0].opening).not.toContain(fall);
+  await screenshot(page, 'phone-light-forum-recommendation');
+  await reading.getByLabel('Forum serial · passages to read').fill('0');
+  await btn(page, 'Review close-reading plan').click();
+  await expect(reading.getByRole('alert')).toContainText('set how many passages to read');
+  await reading.getByLabel('Forum serial · passages to read').fill('');
+  await btn(page, 'Review close-reading plan').click();
+  await expect(dialog(page, 'Ready to read')).toContainText('24 of 790 passages');
+  expect(requests).toHaveLength(1);
+  await btn(page, 'Start reading').click();
+  await expect(dialog(page, 'Review background')).toBeVisible();
+  const passages = requests.flatMap(request => request.input.primary ?? []);
+  expect(passages.map(passage => passage.anchor)).toEqual(Array.from({ length: 24 }, (_, index) => `Source1:P${index + 1}`));
+  expect(passages.some(passage => passage.text.includes(fall))).toBe(true);
 });

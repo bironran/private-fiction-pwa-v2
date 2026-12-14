@@ -288,8 +288,10 @@ function PersonalityPanel({ session, close }: Props) {
 function PartnershipPanel({ session, close, source }: Props & { source: Source }) {
   const [value, setValue] = useState(structuredClone(source.partnership));
   const [formError, setFormError] = useState('');
-  const suggestions = foundationFields(source, session.snapshot.derived)?.characters
-    .filter(name => !value.characters.some(character => character.name.toLowerCase() === name.toLowerCase())) ?? [];
+  const hasBackground = !!source.background?.length;
+  useEffect(() => { session.requestBackgroundCharacterNames(source.id); }, [session, source.id, source.background, source.backgroundBrief?.revision]);
+  const fields = foundationFields(source, session.snapshot.derived);
+  const suggestions = fields?.characters.filter(name => !value.characters.some(character => character.name.trim().toLowerCase() === name.toLowerCase())) ?? [];
   return <Dialog title="POV & agency" close={close}><form onSubmit={event => {
     event.preventDefault();
     const names = new Set<string>();
@@ -322,10 +324,12 @@ function PartnershipPanel({ session, close, source }: Props & { source: Source }
         <button type="button" aria-label="Remove character" onClick={() => setValue({ ...value, characters: value.characters.filter((_, i) => i !== index) })}>×</button>
       </div>)}
       <button type="button" className="outline" onClick={() => setValue({ ...value, characters: [...value.characters, { name: '', owner: 'author' }] })}>Add character</button>
+      {hasBackground && !fields?.background && session.busy('foundation') && <p className="muted" role="status">Looking for character names…</p>}
+      {suggestions.length > 0 && <div><p>{fields?.background ? source.foundation.trim() ? 'Names from Foundation and Background' : 'Names from Background' : 'Names from the foundation'}</p>
+        <div className="actions">{suggestions.map(name => <button type="button" className="outline" key={name}
+          onClick={() => setValue({ ...value, characters: [...value.characters, { name, owner: 'author' }] })}>{name}</button>)}</div>
+      </div>}
       <FocalCharacterFields value={value} setValue={setValue} disabled={session.readOnly} />
-      {suggestions.length > 0 && <details><summary>Names from the foundation</summary>
-        <div className="actions">{suggestions.map(name => <button type="button" key={name} onClick={() => setValue({ ...value, characters: [...value.characters, { name, owner: 'author' }] })}>{name}</button>)}</div>
-      </details>}
     </fieldset>
     {formError && <p className="warning" role="alert">{formError}</p>}
     {button('Save partnership', session.readOnly)}
@@ -337,6 +341,7 @@ const traceNames: Record<Trace['task'], string> = {
   summary: 'Brainstorm summary', memory: 'Automatic memory', foundation: 'Foundation extraction', 'background-analysis': 'Background analysis',
 };
 const rankedImportance = (importance: Importance) => `${importance} (${importanceRank(importance)}/${importanceLabels.length - 1})`;
+const formatUsd = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 12 });
 
 function DiagnosticsPanel({ panel, session, close }: Props & { panel: Extract<Panel, { kind: 'diagnostics' }> }) {
   const traces = session.diagnostics.list();
@@ -394,7 +399,9 @@ function DiagnosticsPanel({ panel, session, close }: Props & { panel: Extract<Pa
             {record.background.estimatedInput !== undefined && ` · ~${record.background.estimatedInput.toLocaleString()} input tokens`}
             {record.background.omittedBriefSections ? ` · ${record.background.omittedBriefSections} brief sections over budget` : ''}
             {record.background.excludedBriefSections ? ` · ${record.background.excludedBriefSections} brief sections excluded after source changes` : ''}.</p>}
-          {record.usage && <p><strong>Provider tokens</strong> · {record.usage.input?.toLocaleString() ?? '—'} input · {record.usage.output?.toLocaleString() ?? '—'} output.</p>}
+          {(record.usage?.input !== undefined || record.usage?.output !== undefined) &&
+            <p><strong>Provider tokens</strong> · {record.usage.input?.toLocaleString() ?? '—'} input · {record.usage.output?.toLocaleString() ?? '—'} output.</p>}
+          {record.usage?.costUsd !== undefined && <p><strong>Provider cost (USD)</strong> · {formatUsd.format(record.usage.costUsd)}</p>}
           {record.background?.omitted.length ? <details><summary>Omitted source ranges</summary><p>{record.background.omitted.join(', ')}</p></details> : null}
           {record.before && <p><strong>Source state</strong> · {record.before.turns} retained turns, {record.before.derivedBatches} compatible memory batches{record.before.founded ? ', foundation present' : ''}.</p>}
           <details><summary>{record.model ? `Request · ${record.model.provider} / ${record.model.id}` : 'Sync action'}</summary>
@@ -523,8 +530,9 @@ export function Panels(props: Props) {
     return <Dialog title="Extracted foundation information" close={close}>
       <h3>Character names</h3>
       {fields?.characters.length ? <ul>{fields.characters.map(name => <li key={name}>{name}</li>)}</ul> :
-        <p role="status">{fields ? 'No character names were found.' : !source.foundation.trim() ? 'Add a foundation to extract character names.' :
-          session.busy('foundation') ? 'Extracting character names…' : 'No extraction is available for the current foundation.'}</p>}
+        <p role="status">{fields ? 'No character names were found.' : session.busy('foundation') ? 'Extracting character names…' :
+          source.background?.length ? 'Open POV & agency to look for names in Background.' :
+          source.foundation.trim() ? 'No extraction is available for the current foundation.' : 'Add a foundation to extract character names.'}</p>}
     </Dialog>;
   }
   if (panel.kind === 'foundation') return <Dialog title="Edit foundation" close={close}>
@@ -565,7 +573,7 @@ export function Panels(props: Props) {
       ...source.writing.filter(item => item.kind === 'summary').map(item => ({ source: item.anchor?.version, text: item.text })),
     ];
     const later = [...new Set(laterSources.filter(item => item.source && !retained.has(item.source)).map(item => item.text))];
-    const defaultTitle = uniqueTitle(props.title ?? source.title, session.snapshot.globals.entries);
+    const defaultTitle = uniqueTitle(props.title ?? source.title, session.snapshot.globals.entries, panel.target);
     return <Dialog title={heading} close={close}><form onSubmit={event => {
       event.preventDefault();
       const data = new FormData(event.currentTarget);

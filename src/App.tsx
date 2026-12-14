@@ -175,7 +175,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
   function reviewStory(fromPreparation = false) {
     if (!source || source.kind !== 'project') return;
     closeMenu();
-    setReviewDraft(draft => draft?.source.id === source.id ? draft : { source, title: uniqueTitle(title ?? source.title, globals.entries),
+    setReviewDraft(draft => draft?.source.id === source.id ? draft : { source, title: uniqueTitle(title ?? source.title, globals.entries, 'story'),
       options: { ideas: true, summaries: true, opening: true, background: true } });
     setOverlay({ panel: { kind: 'review-story' }, scope: source.id, parents: fromPreparation && panel ? [panel] : [] });
   }

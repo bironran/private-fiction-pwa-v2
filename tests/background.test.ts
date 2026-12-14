@@ -6,7 +6,7 @@ import {
 } from '../src/background';
 import { naturalBackgroundOrder, previewBackgroundImport } from '../src/backgroundImport';
 import { studyBackground } from '../src/backgroundPrompts';
-import { emptyDerived, initialGlobals, newSource, remapSourceIds } from '../src/domain';
+import { characterBackground, emptyDerived, foundationFields, initialGlobals, newSource, remapSourceIds } from '../src/domain';
 import { packet } from '../src/prompts';
 import { backgroundInputBudget, fallbackBackgroundInputBudget, wire } from '../src/provider';
 import { decodeTransfer, encodeBackup, encodeTransfer } from '../src/transfer';
@@ -164,8 +164,9 @@ test('portable copies keep exact text, remap current and stale links, and preser
   }
   const memory = JSON.parse(packet('memory', source, emptyDerived()).messages[1].content);
   expect(memory.historicalBackgroundGuide.interpretation).toEqual(source.backgroundBrief.sections.map(section => section.text));
-  const json = encodeTransfer({ source });
-  for (const data of [new Blob([json]), new Blob([await encodeBackup([{ source }], 'synthetic-test-password')])]) {
+  const derived = { ...emptyDerived(), fields: { foundation: source.foundation, characters: ['Iria', 'Oran'], background: characterBackground(source) } };
+  const json = encodeTransfer({ source, derived });
+  for (const data of [new Blob([json]), new Blob([await encodeBackup([{ source, derived }], 'synthetic-test-password')])]) {
     const [restored] = await decodeTransfer(data, 'synthetic-test-password');
     const copy = { ...restored, id: 'fresh' };
     expect(copy.background![0]).toMatchObject({ path: 'style/dialogue.txt', text: source.background[0].text });
@@ -174,6 +175,8 @@ test('portable copies keep exact text, remap current and stale links, and preser
     expect(copy.backgroundBrief!.corrections[0].target).toBe(copy.backgroundBrief!.sections[0].id);
     expect(resolveBackgroundReference(copy, copy.backgroundBrief!.sections[0].references[0])?.text).toBe(resolveBackgroundReference(source, ref)?.text);
     expect(acceptedBriefSourceStatus(copy)).toBe('current');
+    expect(foundationFields(copy, copy.derived!)?.characters).toEqual(['Iria', 'Oran']);
+    expect(foundationFields({ ...copy, background: [] }, copy.derived!)).toBeUndefined();
   }
   const original = source.background[0];
   const stale = { ...remapSourceIds({ ...source, background: [{ ...original, revision: 'new', text: 'New evidence.' }] }), id: 'stale-copy' };

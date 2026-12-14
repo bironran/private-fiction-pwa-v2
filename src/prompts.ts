@@ -1,5 +1,5 @@
 import { creativeBackground, historicalBackgroundGuide, type BackgroundCoverage } from './backgroundPrompts';
-import { requestTokens, type BriefCandidate } from './background';
+import { clipReading, coverageFor, readingMaterial, requestTokens, type BriefCandidate } from './background';
 import { adaptedStory, earlierDirections } from './sourceAdaptation';
 import { fallbackBackgroundInputBudget } from './provider';
 import { anchorText, ideaInScope, ideaScopes, latest, memoryForPrompt, summaryDiscussion, summaryUsesBackground, type Derived, type Drafts, type Idea, type Message, type Partnership, type Source, type Task } from './domain';
@@ -231,15 +231,22 @@ function participationInstructions(gate: PostGate) {
 
 export function packet(task: Task, source: Source, derived: Derived, input?: Drafts['retry'], current?: Message, extra?: unknown,
   context?: { post?: PostGate; observation?: string; revision?: EditorialRequest; currentViewpoint?: string; briefCandidate?: BriefCandidate;
-    adaptationDiscussion?: { coverage: string; sections: { title: string; text: string }[] }; backgroundBudget?: number }): Packet {
+    adaptationDiscussion?: { coverage: string; sections: { title: string; text: string }[] }; backgroundBudget?: number; characterBackground?: boolean }): Packet {
   const omitted: string[] = [];
   const prepared = (system: string, data: unknown, postContext?: PostContext): Packet => ({
     messages: [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify(data) }], omitted: [...new Set(omitted)], postContext,
   });
-  if (task === 'foundation') return prepared(
-    `Extract only explicit character names useful for character and POV selection from foundation, the current raw author document. Return one JSON object {"characters":["name"]}, or an empty characters array when none are named. Do not infer ownership, invent names or rewrite the foundation. The document remains authoritative; the extracted names are suggestions. ${provenance}`,
-    { foundation: source.foundation },
-  );
+  if (task === 'foundation') {
+    const system = `Extract only explicit character names useful for character and POV selection from the supplied Foundation and saved Background. Prefer the active cast and names the author uses. Exclude forum handles, players speaking out of character, and names used only as examples. Return one JSON object {"characters":["name"]}, or an empty characters array when none are named. Do not infer ownership, invent names or rewrite the source. The extracted names are suggestions. ${provenance}`;
+    if (!context?.characterBackground) return prepared(system, { foundation: source.foundation });
+    const { parts } = readingMaterial(source);
+    const author = { foundation: source.foundation.slice(0, 16_000), backgroundBrief: historicalBackgroundGuide(source) };
+    const budget = fallbackBackgroundInputBudget - requestTokens(system) - requestTokens(JSON.stringify(author)) - 768;
+    const background = clipReading(parts, budget)[0] ?? [];
+    if (author.foundation !== source.foundation) omitted.push('part of foundation');
+    if (!coverageFor(parts, background).complete) omitted.push('background passages beyond the request budget');
+    return prepared(system, { ...author, background });
+  }
   const bounded = (name: string, value: string, max: number, end = false) => {
     if (value.length <= max) return value;
     omitted.push(name);

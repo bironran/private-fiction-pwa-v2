@@ -193,7 +193,7 @@ test('retained root and beta run independently, respect copy compatibility, and 
   const legacyRoot = !(await identityResponse!.json()).channel;
   const advertised = await (await context.request.get('/beta/release-info.json')).json();
   const betaIdentity = await (await context.request.get('/beta/build-identity.json')).json();
-  const compatible = [betaIdentity.storageContract, 'v2-idb2-portable2-r01'].includes(advertised.storageContract);
+  const compatible = betaIdentity.storageContract === advertised.storageContract;
   await page.evaluate(() => caches.open('private-fiction-v2-beta-shell-retained-fixture').then(() => undefined));
   await seed(page, stableFixture);
   await seed(page, betaFixture);

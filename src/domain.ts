@@ -1,4 +1,4 @@
-import { remapBackground, remapBackgroundProposal, type BackgroundBrief, type BackgroundPart, type BackgroundProposal, type BriefSection } from './background';
+import { backgroundBasis, remapBackground, remapBackgroundProposal, type BackgroundBrief, type BackgroundPart, type BackgroundProposal, type BriefBasis, type BriefSection } from './background';
 
 import { providers, type CustomConnection, type GenerationParameters, type Provider } from './providerConfig';
 
@@ -179,7 +179,7 @@ export interface Derived {
   batches: Batch[];
   rebuilding?: true; // An unfinished rebuild saved by an earlier version.
   rebuildId?: string; // Identifies the rebuild that initialized this coverage.
-  fields?: { foundation: string; characters: string[] };
+  fields?: { foundation: string; characters: string[]; background?: CharacterBackground };
   summary?: { id: string; revision: string; text: string; anchor: Anchor };
 }
 export interface Drafts {
@@ -205,8 +205,13 @@ export type RevisionCapture = {
   action: RevisionAction; instructions: string; draftStamp?: string;
 };
 export const emptyDerived = (): Derived => ({ batches: [] });
+type CharacterBackground = { parts: BriefBasis['parts']; brief?: string };
+export function characterBackground(source: Source): CharacterBackground | undefined {
+  if (source.background?.length) return { parts: backgroundBasis(source).parts, brief: source.backgroundBrief?.revision };
+}
 export function foundationFields(source: Source, derived: Derived) {
-  return derived.fields?.foundation === source.foundation ? derived.fields : undefined;
+  const fields = derived.fields;
+  if (fields?.foundation === source.foundation && (!fields.background || same(fields.background, characterBackground(source)))) return fields;
 }
 export const emptyDrafts = (): Drafts => ({ story: '', writing: '', brainstorm: '', mode: 'write', pov: '', recent: [], partial: '' });
 export function newSource(title: string, kind: Entry['kind'], settings: Settings): Source {
@@ -336,11 +341,11 @@ export function coveredMemory(source: Source, derived: Derived) {
   }
   return coverage;
 }
-export function uniqueTitle(title: string, entries: Entry[]) {
+export function uniqueTitle(title: string, entries: Entry[], kind: Entry['kind']) {
   const base = title.trim() || 'Untitled story';
   let candidate = base;
   let suffix = 2;
-  const used = new Set(entries.filter(entry => !entry.deleted).map(entry => entry.title.toLowerCase()));
+  const used = new Set(entries.filter(entry => entry.kind === kind && !entry.deleted).map(entry => entry.title.toLowerCase()));
   while (used.has(candidate.toLowerCase())) candidate = `${base} ${suffix++}`;
   return candidate;
 }

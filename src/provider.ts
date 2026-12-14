@@ -35,6 +35,7 @@ function completionBody(model: Model, messages: Prompt, stream: boolean, maxToke
     ...parameters,
     ...(model.provider === 'venice' ? {
       store: false, reasoning: reasoning?.effort ? { effort, ...(reasoning.enabled !== undefined && { enabled }) } : { enabled },
+      ...(stream && { stream_options: { include_usage: true } }),
       venice_parameters: {
         enable_web_search: 'off', enable_web_scraping: false, enable_web_citations: false,
         include_search_results_in_stream: false, include_venice_system_prompt: false,
@@ -47,7 +48,7 @@ function completionBody(model: Model, messages: Prompt, stream: boolean, maxToke
   };
 }
 
-export type Usage = { input?: number; output?: number };
+export type Usage = { input?: number; output?: number; costUsd?: number };
 export type CustomDispatch = { endpoint: string; check: (endpoint: string, key: string) => void };
 type Options = { custom?: CustomDispatch; model: Model; task: Task; key: string; messages: Prompt; signal: AbortSignal;
   onText?: (text: string) => void; onUsage?: (usage: Usage) => void };
@@ -58,7 +59,8 @@ export class MissingAIConnection extends Error {
   constructor(message = 'Add an API key in Settings to use Coauthor') { super(message); }
 }
 type WireResponse = {
-  error?: unknown; usage?: { prompt_tokens?: unknown; completion_tokens?: unknown }; choices?: { finish_reason?: string | null; message?: { content?: unknown }; delta?: { content?: unknown } }[];
+  error?: unknown; cost?: { usd?: unknown }; usage?: { prompt_tokens?: unknown; completion_tokens?: unknown; cost?: unknown; currency?: unknown };
+  choices?: { finish_reason?: string | null; message?: { content?: unknown }; delta?: { content?: unknown } }[];
 };
 export const visibleText = (text: string) => text.replace(/<(?:think|thinking|reasoning)\b[^>]*>[\s\S]*?(?:<\/(?:think|thinking|reasoning)>|$)/gi, '')
   .replace(/<(?:th(?:i(?:n(?:k(?:i(?:n(?:g)?)?)?)?)?)?|rea(?:s(?:o(?:n(?:i(?:n(?:g)?)?)?)?)?)?)?$/i, '');
@@ -137,11 +139,17 @@ export async function testAIConnection(model: Model, key: string, signal: AbortS
   }
 }
 
-function reportedUsage(response: WireResponse, capture?: (usage: Usage) => void) {
-  if (!capture || !response.usage) return;
+function reportedUsage(response: WireResponse, model: Model, capture?: (usage: Usage) => void) {
+  if (!capture) return;
+  const { usage } = response;
   const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-  const input = count(response.usage.prompt_tokens), output = count(response.usage.completion_tokens);
-  if (input !== undefined || output !== undefined) capture({ input, output });
+  const input = count(usage?.prompt_tokens), output = count(usage?.completion_tokens);
+  const usd = response.cost?.usd ?? ((typeof usage?.currency === 'string' && usage.currency.toUpperCase() === 'USD') ||
+    (model.provider === 'openrouter' && usage?.currency == null) ? usage?.cost : undefined);
+  const costUsd = typeof usd === 'number' && Number.isFinite(usd) && usd >= 0 ? usd : undefined;
+  if (input !== undefined || output !== undefined || costUsd !== undefined) capture({
+    ...(input !== undefined && { input }), ...(output !== undefined && { output }), ...(costUsd !== undefined && { costUsd }),
+  });
 }
 
 export function createCompletion(fetcher: typeof fetch = fetch): Completion {
@@ -157,7 +165,7 @@ export function createCompletion(fetcher: typeof fetch = fetch): Completion {
     if (task !== 'narrative' || !response.headers.get('Content-Type')?.includes('text/event-stream')) {
       const payload: WireResponse = await response.json();
       signal.throwIfAborted();
-      reportedUsage(payload, onUsage);
+      reportedUsage(payload, model, onUsage);
       const choice = completionChoice(payload);
       const content = choice?.message?.content;
       if (task === 'narrative' && (typeof content !== 'string' || choice?.finish_reason === 'length')) throw new Error('Provider response was incomplete');
@@ -178,7 +186,7 @@ export function createCompletion(fetcher: typeof fetch = fetch): Completion {
       if (!event) return;
       if (event === '[DONE]') { finished = true; return; }
       const payload: WireResponse = JSON.parse(event);
-      reportedUsage(payload, onUsage);
+      reportedUsage(payload, model, onUsage);
       const choice = completionChoice(payload);
       if (choice?.finish_reason === 'stop') finished = true;
       if (choice?.finish_reason === 'length') truncated = true;

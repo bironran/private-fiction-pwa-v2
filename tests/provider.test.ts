@@ -40,6 +40,33 @@ test('model resolver takes internal identity, diagnostic export omits content an
   expect(chain.copy('a', true)).toBe('[]');
 });
 
+test.each([
+  ['openrouter', { usage: { cost: 0 } }, { costUsd: 0 }],
+  ['nanogpt', { usage: { cost: 0.0012, currency: 'USD' } }, { costUsd: 0.0012 }],
+  ['nanogpt', { usage: { cost: 0.0012, currency: 'XNO', prompt_tokens: 30 } }, { input: 30 }],
+  ['venice', { cost: { usd: -1 }, usage: { prompt_tokens: 30 } }, { input: 30 }],
+] as const)('reports USD only when %s identifies a valid amount', async (provider, metadata, expected) => {
+  const onUsage = vi.fn();
+  const completion = createCompletion(async () => Response.json({ ...metadata, choices: [{ message: { content: '{}' }, finish_reason: 'stop' }] }));
+  await completion({ model: { provider, id: 'synthetic-model' }, task: 'background-analysis', messages: [], key: 'test-key',
+    signal: new AbortController().signal, onUsage });
+  expect(onUsage.mock.calls).toEqual([[expected]]);
+});
+
+test('a final Venice stream event can report a cost separately from token counts', async () => {
+  const onUsage = vi.fn();
+  const fetcher = vi.fn<typeof fetch>(async () => new Response([
+    'data: {"choices":[{"finish_reason":"stop","delta":{"content":"Story."}}]}',
+    'data: {"choices":[],"usage":{"prompt_tokens":18,"completion_tokens":2}}',
+    'data: {"choices":[],"cost":{"usd":0.00042,"diem":0}}',
+    'data: [DONE]',
+  ].join('\n\n'), { headers: { 'Content-Type': 'text/event-stream' } }));
+  expect(await createCompletion(fetcher)({ model: { provider: 'venice', id: 'synthetic-model' }, task: 'narrative', messages: [], key: 'test-key',
+    signal: new AbortController().signal, onUsage })).toBe('Story.');
+  expect(onUsage.mock.calls).toEqual([[{ input: 18, output: 2 }], [{ costUsd: 0.00042 }]]);
+  expect(JSON.parse(fetcher.mock.calls[0][1]!.body as string).stream_options).toEqual({ include_usage: true });
+});
+
 test('the parallel analysis limit survives settings resolution and stays out of the provider body', () => {
   const settings = initialGlobals().settings;
   const messages = [{ role: 'user' as const, content: 'Synthetic prompt' }];

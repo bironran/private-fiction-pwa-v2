@@ -81,7 +81,9 @@ const memorySchema = z.object({
     changes: z.array(z.object({ target: tag, previous: text, text: text.optional(), lasting: z.boolean().optional() })).optional(),
     fulfilled: z.array(z.object({ id: tag, text })).optional(),
   })),
-  fields: z.object({ foundation: text, characters: z.array(text) }).optional(),
+  fields: z.object({ foundation: text, characters: z.array(text), background: z.object({
+    parts: z.array(z.object({ id: tag, revision: tag })), brief: tag.optional(),
+  }).optional() }).optional(),
   summary: z.object({ id: tag, text, anchor, current: z.boolean() }).optional(),
 });
 const backupStorySchema = z.object({ source: transferSchema, memory: memorySchema.optional() });
@@ -129,7 +131,10 @@ function restoreStory({ source, memory }: z.infer<typeof backupStorySchema>): Tr
   ))) throw new Error('The import contains an invalid background passage reference.');
   if (!memory) return story;
   const derived: Derived = {
-    fields: memory.fields,
+    fields: memory.fields && { ...memory.fields, background: memory.fields.background && {
+      parts: memory.fields.background.parts.map(({ id, revision }) => ({ id: assign(id), revision: assign(revision) })),
+      brief: memory.fields.background.brief && assign(memory.fields.background.brief),
+    } },
     batches: memory.batches.map(batch => ({
       sources: batch.sources.map(assign), operation: assign(memoryEvent(batch)), notes: [],
       dependencies: batch.dependencies?.map(assign), sceneStarts: batch.sceneStarts?.map(assign),
