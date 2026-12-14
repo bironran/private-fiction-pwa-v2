@@ -23,6 +23,11 @@ Private Fiction is free and open source. It stores writing in a local encrypted 
 
 ![The narrative engine writes the next story turn. Coauthor discusses it outside the fiction, Memory updates remembered facts one turn later, and Brainstorm explores future ideas in a separate thread.](docs/how-private-fiction-works.png)
 
+![The story generator helps create good story foundations, building on your ideas and suggesting some if its own. Story generator can also suggest ideas for later in the story, which are kept safe in the Ideas repository. Story generators are reusable and can create multiple starters from the same material.](docs/story-generator-workflow.png)
+
+![Have something ready? You don't have to start from zero. Use Private Fiction's background import to analyze your text for background, characters, voice and world rules. You can import story text, discussions, description and even "role play ads".](docs/background-import-workflow.png)
+
+
 ## Run locally
 
 Use Node 22.12 or later and install this repository’s dependencies.
