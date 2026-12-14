@@ -15,6 +15,8 @@
 
 ## Verification
 
+The public sitemap lists the homepage, About, Privacy Policy and Terms of Service under `https://private-fiction.top`. `npm run build` passed. The Firebase Hosting emulator served the sitemap as XML and its `robots.txt` reference as plain text. All four listed pages returned HTTP 200 with their expected titles in the emulator and on the live site.
+
 The generator follow-up passed the build, 203 unit and integration tests, and 59 Chromium journeys on Node 24, with one optional benchmark skipped. Intercepted responses verified three simultaneous Brief readings, USD cost in Diagnostics and redacted exports, character suggestions with an empty Foundation, same-title creation and reopen from separate shelves, and a 24-passage recommendation after a zero-depth response for a 790-passage serial. JSON and encrypted exports preserved compatible Background character suggestions. Desktop and emulated phone screenshots were inspected.
 
 Background Import R01 was checked with synthetic vaults and intercepted requests on Node 24. The build and 198 unit and integration tests passed, with one optional benchmark skipped. Chromium and WebKit journeys verified direct reference saves, the separate generator route, ZIP preview and reading order, Custom intent in the opening and preparation packets, editable reading recommendations, explicit approvals, and creation review return. Mobile screenshots were inspected in both themes. Live provider quality and physical-device behavior remain open.

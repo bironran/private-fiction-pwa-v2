@@ -13,6 +13,8 @@ npm run preview
 
 The `dist/` directory is a static site. The checked-in `firebase.json` includes the app shell fallback, cache headers, and content security policy. If hosting elsewhere, preserve the equivalent security and routing behavior and verify OAuth, service worker updates, offline behavior and privacy-information links. For optional showcase playback the policy allows `https://www.youtube-nocookie.com` in `frame-src`. The player uses an origin-only referrer. The parent app needs no additional video origins for scripts, images or fetches. For direct provider connections the policy uses `connect-src 'self' https:` and retains the other directives. The Custom approval is enforced in the app. The browser policy permits HTTPS requests from page scripts. A Custom provider still needs to allow the app origin and its request headers through CORS.
 
+For an independent public site, update the absolute URLs in `public/sitemap.xml` and `public/robots.txt` to use your own domain before building. Serve both files at the site root and make sure the listed pages resolve.
+
 If adapting to your own Firebase Hosting project, set up your own CLI authentication and site:
 
 ```sh
