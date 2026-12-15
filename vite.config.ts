@@ -65,6 +65,8 @@ self.addEventListener('fetch', event => {
   if (event.request.method !== 'GET' || url.origin !== location.origin) return;
   const betaPath = url.pathname === '/beta' || url.pathname.startsWith('/beta/');
   if (betaPath !== ${env.beta}) return;
+  const demoPath = ${JSON.stringify(base + 'demo')};
+  if (url.pathname === demoPath || url.pathname.startsWith(demoPath + '/')) return;
   if (event.request.mode === 'navigate') {
     event.respondWith(fetch(event.request).catch(async () =>
       (await caches.match(url.pathname, { cacheName })) || caches.match(${JSON.stringify(base + 'index.html')}, { cacheName })));

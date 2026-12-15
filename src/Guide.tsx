@@ -3,6 +3,7 @@ import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type Re
 import { AIConnection, useAIConnection } from './AIConnection';
 import { reasoningRecommendation } from './providerConfig';
 import { DriveConnection } from './DriveConnection';
+import { DemoLink } from './DemoLink';
 import { chapters, GuideChapter } from './GuideChapters';
 import { Icon, type IconName } from './Icon';
 import { ShowcaseDialog, ShowcaseVideoCard } from './Showcase';
@@ -36,10 +37,64 @@ function Topic({ icon, children, onClick }: { icon: IconName; children: ReactNod
   </button>;
 }
 
+type ReadingPage = 'contents' | 'existing-material' | number;
+
+function GuideReading({ page, go, setup, scrollToTop }: {
+  page: ReadingPage; go: (page: ReadingPage) => void; setup?: ReactNode; scrollToTop: () => void;
+}) {
+  const [backgroundTopic, setBackgroundTopic] = useState<BackgroundHelp>(0);
+  if (page === 'contents') return <>
+    <p>Everything you need to get started, at your own pace.</p>
+    <h4>Interactive demos</h4>
+    <div className="guide-demos">
+      <DemoLink className="guide-link" demo="writing">Write together</DemoLink>
+      <DemoLink className="guide-link" demo="story-builder">Build a story</DemoLink>
+    </div>
+    {setup}
+    <h4>Your creative workspace</h4>
+    <div className="guide-topics">{chapters.map(({ title, icon }, index) =>
+      <Topic key={title} icon={icon} onClick={() => go(index)}>{title}</Topic>)}
+      <Topic icon="book" onClick={() => go('existing-material')}>Writing with existing material</Topic>
+    </div>
+  </>;
+  if (page === 'existing-material') return <BackgroundGuide topic={backgroundTopic} choose={next => {
+    setBackgroundTopic(next);
+    scrollToTop();
+  }} />;
+  const chapter = chapters[page];
+  const video = showcaseVideos.find(video => video.guideDestination === chapter.id);
+  return <>
+    <GuideChapter chapter={page} existingMaterial={() => go('existing-material')} />
+    {chapter.id === 'coauthor' && <DemoLink className="guide-link" demo="writing">Try it — Write with Coauthor</DemoLink>}
+    {chapter.id === 'generators' && <DemoLink className="guide-link" demo="story-builder">Try it — Build a story from background material</DemoLink>}
+    {video && <ShowcaseVideoCard key={video.concept} video={video} />}
+  </>;
+}
+
+export function PreviewGuide({ close }: { close: () => void }) {
+  const [page, go] = useState<ReadingPage>('contents');
+  const heading = useRef<HTMLHeadingElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    content.current?.scrollTo(0, 0);
+    heading.current?.focus({ preventScroll: true });
+  }, [page]);
+  return <Dialog title="Guide" className="guide-dialog" close={close}>
+    <div className="guide-content" ref={content}>
+      <h3 ref={heading} tabIndex={-1}>{typeof page === 'number' ? chapters[page].title :
+        page === 'existing-material' ? 'Writing with existing material' : 'Private Fiction Guide'}</h3>
+      <GuideReading page={page} go={go} scrollToTop={() => content.current?.scrollTo(0, 0)} />
+    </div>
+    <footer className="guide-footer">
+      {page !== 'contents' && <button type="button" onClick={() => go('contents')}>Contents</button>}
+      <button type="button" className="primary" onClick={close}>Close</button>
+    </footer>
+  </Dialog>;
+}
+
 export function Guide({ entry, session, close }: { entry: GuideEntry; session: Session; close: () => void }) {
   const onboarding = entry === 'welcome';
   const [page, setPage] = useState<Page>(entry);
-  const [backgroundTopic, setBackgroundTopic] = useState<BackgroundHelp>(0);
   const [trail, setTrail] = useState<Page[]>([]);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
@@ -57,7 +112,6 @@ export function Guide({ entry, session, close }: { entry: GuideEntry; session: S
   const themeLabel = dark ? 'Switch to light theme' : 'Switch to dark theme';
   const canEdit = !session.readOnly;
   const chapter = typeof page === 'number' ? chapters[page] : undefined;
-  const chapterVideo = chapter && showcaseVideos.find(video => video.guideDestination === chapter.id);
 
   useLayoutEffect(() => {
     active.current = true;
@@ -139,17 +193,12 @@ export function Guide({ entry, session, close }: { entry: GuideEntry; session: S
         </ul>
         <p className="guide-note">You can skip any step and return to the Guide whenever you like. Writing without AI is also supported.</p>
       </>}
-      {page === 'contents' && <>
-        <p>Everything you need to get started, at your own pace.</p>
+      {(page === 'contents' || page === 'existing-material' || typeof page === 'number') && <GuideReading page={page} go={go}
+        scrollToTop={() => content.current?.scrollTo(0, 0)} setup={<>
         <h4>Setup</h4>
         <div className="guide-topics">{setupTopics.map(({ page, label, icon }) =>
           <Topic key={page} icon={icon} onClick={() => go(page)}>{label}</Topic>)}</div>
-        <h4>Your creative workspace</h4>
-        <div className="guide-topics">{chapters.map(({ title, icon }, index) =>
-          <Topic key={title} icon={icon} onClick={() => go(index)}>{title}</Topic>)}
-          <Topic icon="book" onClick={() => go('existing-material')}>Writing with existing material</Topic>
-        </div>
-      </>}
+      </>} />}
       {page === 'ai' && <>
         <p>Connect one AI provider to enable assisted writing and brainstorming. Use your own provider account.</p>
         {!canEdit && <p className="muted">Open the editable tab to change or test the connection.</p>}
@@ -170,12 +219,6 @@ export function Guide({ entry, session, close }: { entry: GuideEntry; session: S
         <DriveConnection session={session} guide />
         <p className="guide-note">Keep your vault passphrase and a separate encrypted backup. Manage sync and backups in <strong>Settings → Drive &amp; data</strong>.</p>
       </>}
-      {page === 'existing-material' && <BackgroundGuide topic={backgroundTopic} choose={next => {
-        setBackgroundTopic(next);
-        content.current?.scrollTo(0, 0);
-      }} />}
-      {typeof page === 'number' && <GuideChapter chapter={page} existingMaterial={() => go('existing-material')} />}
-      {chapterVideo && <ShowcaseVideoCard key={chapterVideo.concept} video={chapterVideo} />}
     </div>
     <footer className="guide-footer">
       {saveError && <p className="warning" role="alert">{saveError}</p>}

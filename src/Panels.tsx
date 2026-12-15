@@ -10,6 +10,7 @@ import { AIConnection, useAIConnection } from './AIConnection';
 import { CharacterCardDialog } from './CharacterCardDialog';
 import { DriveConnection } from './DriveConnection';
 import { Guide } from './Guide';
+import { ShowcaseDialog } from './Showcase';
 import { FocalCharacterFields, NarrationFields } from './PartnershipFields';
 import { importanceLabels, importanceRank, type Importance } from './participation';
 import { showStorySetup, storySetupRevision } from './preparationState';
@@ -492,6 +493,7 @@ export function Panels(props: Props) {
 
   if (panel.kind === 'settings') return <SettingsPanel {...props} />;
   if (panel.kind === 'guide') return <Guide key={panel.entry} entry={panel.entry} session={session} close={close} />;
+  if (panel.kind === 'showcase') return <ShowcaseDialog close={close} startLabel="Return to your workspace" start={close} />;
   if (panel.kind === 'remove-source') return <RemoveSourceDialog session={session} entry={panel.entry} close={close} />;
   if (panel.kind === 'unsaved-input') return <CopyTextPanel title="Unsaved input" value={session.unsavedInput} close={close} />;
   if (panel.kind === 'removed-text') return <CopyTextPanel title="Removed turn recovery" value={panel.text} close={close} />;

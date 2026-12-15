@@ -9,6 +9,7 @@ import { DriveFiles, type Locator } from './driveFiles';
 import { SyncDiagnostics, syncFailure, type SyncContext } from './syncDiagnostics';
 import { Dialog } from './ui';
 import { Showcase, ShowcaseDialog } from './Showcase';
+import { PreviewGuide } from './Guide';
 import type { Activity } from './domain';
 import type { DriveAuthorization } from './repository';
 import './style.css';
@@ -55,6 +56,7 @@ function VaultGate() {
   const [cloud, setCloud] = useState<{ files: DriveFiles; authorization: DriveAuthorization; vaults: Locator[]; selected: string; context: SyncContext }>();
   const [active, setActive] = useState<{ session: Session; release: () => void; newVault?: boolean }>();
   const [showcaseOpen, setShowcaseOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
   const passphrase = useRef<HTMLInputElement>(null);
   const existing = Boolean(vaultId);
   const discovering = vaultId === null && !restore;
@@ -234,6 +236,8 @@ function VaultGate() {
             event.currentTarget.focus({ preventScroll: true });
             setShowcaseOpen(true);
           }}>Discover Private Fiction</button>}
+        {!restore && <button type="button" className="guide-link" aria-haspopup="dialog"
+          onClick={() => setGuideOpen(true)}>Guide</button>}
       </div>
     </main>
     <footer className="gate-footer">
@@ -248,6 +252,7 @@ function VaultGate() {
         setShowcaseOpen(false);
         requestAnimationFrame(() => passphrase.current?.focus());
       }} />}
+    {guideOpen && <PreviewGuide close={() => setGuideOpen(false)} />}
     {deleteTarget && <Dialog title="Delete vault from this browser?" className="vault-delete" close={() => { if (!working) setDeleteTarget(undefined); }}>
       <p>This permanently removes your local vault, including drafts and any writing that hasn’t synced. Any Google Drive copy and exported backups are kept.</p>
       <div className="actions">

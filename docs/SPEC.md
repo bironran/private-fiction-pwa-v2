@@ -720,6 +720,10 @@ Send only the selected story/project’s necessary context to its chosen AI prov
 
 Showcase cards use small, local title-card images. The app makes no video service requests before an explicit Play or outbound YouTube link. Play discloses the connection and opens the selected public video on the privacy-enhanced YouTube embedding origin. Send an origin-only referrer and the public video identifier, with no story paths or content, vault data or credentials. Remove the iframe when its surface closes or the vault locks. Display an offline message and provide a direct watch link for unavailable players. Video media stays outside the application and its service-worker cache.
 
+Discover offers two optional guided demos before the video collection, with direct links from Guide contents and relevant chapters. Write together illustrates discussion, disagreement, explicit direction and activation of a saved idea. Build a story illustrates making an opening from background material. Each replay labels scripted material and keeps its own timeline and viewpoint. Links open in a separate tab and preserve the current app session. The Guide's text remains available offline.
+
+The demos are independent static pages with their own HTML, CSS and JavaScript. Each release serves them under its own app path. They run without a vault, provider, account, analytics or persistent state. The application neither requests nor precaches demo assets. Demo exits return to the current release channel. Visual and feature differences over time are acceptable.
+
 Render model and author content as inert text or a tightly controlled presentation subset. Do not execute scripts, HTML actions or arbitrary tool instructions from narrative/Coauthor output. The permitted action vocabulary is application-defined and targets only the current project’s authorized objects.
 
 > Security hard gates: no credential leakage; no silent author-data loss; no stale response rewriting current authority; no cross-vault/namespace writes; no unauthenticated authoritative content. Model literary scores are not security gates.

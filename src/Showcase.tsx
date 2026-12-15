@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { DemoLink } from './DemoLink';
 import { showcaseChannelUrl, showcasePlayerOrigin, showcaseVideos, type ShowcaseVideo } from './showcaseVideos';
 import { Dialog } from './ui';
 import './showcase.css';
@@ -78,6 +79,22 @@ export function Showcase({ startLabel, start, inDialog = false }: ShowcaseAction
         <a href={showcaseChannelUrl} target="_blank" rel="noopener noreferrer">Visit our YouTube channel <span aria-hidden="true">↗</span></a>
       </div>
     </header>
+    <section className="showcase-demos" aria-labelledby={noteId + '-demos'}>
+      <h2 id={noteId + '-demos'}>Try Private Fiction</h2>
+      <p>See what it feels like to write with an AI creative partner. These guided demos open in a new tab and need no account, API key or setup.</p>
+      <div className="showcase-demo-grid">
+        <article>
+          <h3>Write together</h3>
+          <p>Ask Coauthor for a subtle clue. Disagree about what happens next. Watch your conversation change the story.</p>
+          <DemoLink demo="writing">Try the writing demo</DemoLink>
+        </article>
+        <article>
+          <h3>Build a story</h3>
+          <p>Bring in background material, discover the characters’ voices and turn a conversation into the opening of a new story.</p>
+          <DemoLink demo="story-builder">Try Story Builder</DemoLink>
+        </article>
+      </div>
+    </section>
     <small className="showcase-disclosure" id={noteId}>{disclosure}</small>
     <ShowcaseVideoCard video={intro} variant="feature" disclosureId={noteId} />
     <div className="showcase-gallery">

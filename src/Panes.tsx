@@ -13,6 +13,7 @@ export type NewSourceDraft = { target: Entry['kind']; title?: string; opening?: 
 
 export type Panel = { kind: 'settings'; driveData?: boolean; savedBackup?: boolean } |
   { kind: 'guide'; entry: GuideEntry } |
+  { kind: 'showcase' } |
   { kind: 'partnership' | 'personality' | 'viewpoints' | 'passage' | 'rename' | 'import' | 'project-text' | 'foundation' | 'extracted-foundation' } |
   { kind: 'prepare-story' | 'review-story' | 'quick-setup' | 'references' | 'opening-editor' | 'discussion-summary' | 'starting-ideas' } |
   ({ kind: 'new'; returning?: boolean } & NewSourceDraft) |

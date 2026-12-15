@@ -1,5 +1,6 @@
 # Engineering status
 
+- Discover and the Guide link to two standalone interactive demos. Each production build copies the static demo directory, and the app worker leaves demo requests to the network. [Implementation and local verification](DEMOS.md).
 - Writing and Brainstorm share Coauthor and one model setting. Settings and the offline Guide share the AI connection form. It offers Venice, OpenRouter, Hugging Face, NanoGPT and a Custom HTTPS endpoint, with optional generation parameters and a deliberate connection test. Story POV settings use the same examples as the Guide.
 - Unsubmitted composer text and editor changes stay in the unlocked session. Foundation and generator Opening have separate saves. Brainstorm suggests a summary and generates it on request. Mode switches, POV selection and opening library items perform no saves on their own. The next story save carries the selected POV and the next catalog save carries any recent edit times.
 - The Story composer includes Revise with Edit, Retry, direct edit and Remove. Edit and Retry preserve the original input and viewpoint and keep forward and Coauthor drafts separate. Remove checkpoints the latest turn and its related Writing discussion for encrypted recovery on this device. The offline Guide covers the four actions.

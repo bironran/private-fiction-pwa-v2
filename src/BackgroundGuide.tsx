@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Dialog } from './ui';
+import { DemoLink } from './DemoLink';
 
 const topics = ['Bring your own world', 'Choose your story', 'Let Coauthor read', 'Make it yours'] as const;
 export type BackgroundHelp = 0 | 1 | 2 | 3;
@@ -15,6 +16,7 @@ export function BackgroundGuide({ topic, choose }: { topic: BackgroundHelp; choo
       <p>Open <strong>Background &amp; reference → Add background</strong>. Paste text, import TXT, TEXT, Markdown or ZIP, or review an original PNG or JSON character card. Check the files and their reading order before saving.</p>
       <p>Use short reference notes directly. In a generator you can prepare a larger collection before adding reviewed material to your story. For an ordinary story, you can open a separate generator to prepare the collection.</p>
       <p>Keep your original files. Source preparation encrypts them on this device. Copies, sync and standard backups carry your reviewed Background and direction.</p>
+      <DemoLink className="guide-link" demo="story-builder">Try it — Build a story from background material</DemoLink>
     </>}
     {topic === 1 && <>
       <h4>Choose your story</h4>

@@ -270,6 +270,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
             <div className="menu-group">
               {menuItem('settings', 'Settings', () => openPanel({ kind: 'settings' }))}
               {menuItem('book', 'Guide', () => openPanel({ kind: 'guide', entry: 'contents' }))}
+              {menuItem('book', 'Discover Private Fiction', () => openPanel({ kind: 'showcase' }))}
             </div>
             {source && <div className="menu-group">
               {menuItem('pencil', 'Rename', () => openPanel({ kind: 'rename' }))}

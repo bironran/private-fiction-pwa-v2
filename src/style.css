@@ -665,6 +665,8 @@ dialog p { overflow-wrap: anywhere; white-space: pre-wrap; }
 .guide-content .guide-example { margin-block: .9rem; }
 .guide-chapter-nav { display: flex; align-items: center; justify-content: space-between; }
 .guide-topics { display: grid; }
+.guide-demos { display: flex; flex-wrap: wrap; gap: 0 16px; }
+.demo-link-disclosure { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .guide-topic {
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr) 18px;

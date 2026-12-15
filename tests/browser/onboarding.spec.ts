@@ -228,11 +228,11 @@ test('Guide preserves the writing workspace, grouped menus and origin focus', as
   await expect(page.getByRole('button', { name: 'New story', exact: true })).toBeFocused();
   const groups = () => page.locator('.app-menu .menu-group').evaluateAll(items =>
     items.map(group => [...group.querySelectorAll('button')].map(button => button.textContent?.trim())));
-  const app = ['Settings', 'Guide'];
+  const app = ['Settings', 'Guide', 'Discover Private Fiction'];
   const maintenance = ['Diagnostics', 'Sync diagnostics'];
   await menu(page).press('Enter');
   expect(await groups()).toEqual([app, maintenance, ['Lock vault']]);
-  expect(await page.locator('.menu-items button svg[aria-hidden="true"]').count()).toBe(5);
+  await expect(page.locator('.menu-items button svg[aria-hidden="true"]')).toHaveCount(app.length + maintenance.length + 1);
   await menu(page).press('Escape');
   await expect(menu(page)).toBeFocused();
   await newEntry(page, 'The clock tower');

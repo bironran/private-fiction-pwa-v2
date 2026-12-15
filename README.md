@@ -8,8 +8,16 @@ Write the narrative in Story and talk it through with Coauthor. Explore possibil
 
 Private Fiction is free and open source. It stores writing in a local encrypted vault and supports writing offline. AI assistance is optional. The provider you select may charge for inference and has its own privacy and content policies.
 
-[Open the official app](https://private-fiction.top/) · [Visit the official YouTube channel](https://www.youtube.com/channel/UCykh7lxqaqxYbytBXPHyNIw/)
+[Open the official app](https://private-fiction.top/) · **[Try the interactive demos](https://private-fiction.top/demo/)** · [Visit the official YouTube channel](https://www.youtube.com/channel/UCykh7lxqaqxYbytBXPHyNIw/)
 
+## Try Private Fiction
+
+Explore two guided demonstrations using a real writing project. No account or API key is required.
+
+- [Write together](https://private-fiction.top/demo/#writing) — Discuss a scene with Coauthor, challenge its suggestions, and see how your direction changes the narrative.
+- [Build a story](https://private-fiction.top/demo/#story-builder) — Turn background material into a story brief, develop the premise with Coauthor, and write the opening.
+
+The demos use prepared responses. In the application, you write freely with your chosen AI provider.
 
 ## One decision, two views
 

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Last Star · Private Fiction demos</title>
+<link rel="stylesheet" href="demo.css"><link rel="icon" href="data:,"></head>
+<body>
+<div id="shell">
+<header><button class="brand" data-act="home" aria-label="All demos">pf.</button><b id="title">Last Star</b><nav id="work" aria-label="Simulated workspaces"></nav><span class="spacer"></span><button id="summary" data-act="intro">Story so far</button><button data-act="theme" id="theme" aria-label="Dark mode" aria-pressed="false">◐</button><a href="../" aria-label="Try the app (opens in a new tab)" target="_blank" rel="noopener noreferrer">Try the app ↗</a></header>
+<div id="mobile"></div>
+<div id="desk"></div>
+<footer id="guide">
+ <div class="track"><div id="meter"></div></div>
+ <div class="ribbon"><span class="badge" id="badge">Guided demo</span><span id="origin"></span><span class="spacer"></span><button data-act="home">Both demos</button></div>
+ <div id="caption"></div>
+ <div id="credit" class="credit" hidden></div>
+ <div class="controls">
+  <button data-act="back" aria-label="Previous chapter" title="Previous chapter">←</button>
+  <select id="chapters" aria-label="Go to chapter"></select>
+  <button data-act="next" aria-label="Skip to next chapter" title="Skip to next chapter">→</button>
+  <button data-act="auto" id="play">▶ Auto-play</button>
+  <button data-act="note" class="hint" title="What's happening?" aria-label="Chapter explanation">?</button>
+  <span class="spacer"></span>
+  <button data-act="advance" id="advance"></button><a id="convert" href="../" aria-label="Start your own story (opens in a new tab)" target="_blank" rel="noopener noreferrer" hidden>Start your own story ↗</a>
+ </div>
+ <div id="videoLink">private-fiction.top</div>
+</footer>
+</div>
+<dialog id="dialog" aria-labelledby="modalTitle"><div id="dialogContent"></div></dialog>
+<svg id="pointer" viewBox="0 0 30 36" aria-hidden="true"><path d="M3 2L26 21L16 22L21 32L15 35L10 24L3 31Z" fill="#321a52" stroke="white" stroke-width="2"/></svg>
+<script src="material.js"></script><script src="script.js"></script><script src="player.js"></script>
+</body></html>
