@@ -10,6 +10,15 @@ Private Fiction is free and open source. It stores writing in a local encrypted 
 
 [Open the official app](https://private-fiction.top/) · [Visit the official YouTube channel](https://www.youtube.com/channel/UCykh7lxqaqxYbytBXPHyNIw/)
 
+
+## One decision, two views
+
+The writer wants the Martian envoy to miss the tension between two humans. In Coauthor, they push back on an idea. In Story, the envoy stays oblivious.
+
+| Discuss the scene with Coauthor | Read the next passage in Story |
+| --- | --- |
+| [![The writer asks Coauthor to delay the envoy’s reaction.](https://github.com/user-attachments/assets/1c1afdc9-f7c1-4c21-97b6-72eb28f055cf)](https://github.com/user-attachments/assets/1c1afdc9-f7c1-4c21-97b6-72eb28f055cf) | [![The envoy seems unmoved by the tension between the humans.](https://github.com/user-attachments/assets/9bd9099a-d6e9-413c-af5c-a53d8dafc1d1)](https://github.com/user-attachments/assets/9bd9099a-d6e9-413c-af5c-a53d8dafc1d1) |
+
 ## See Private Fiction in action
 
 | Video | What you’ll see |
