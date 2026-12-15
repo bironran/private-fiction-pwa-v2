@@ -184,6 +184,7 @@ mark[data-n]::before,.cue b{content:attr(data-n);display:inline-grid;place-items
  .direction aside{font-size:13px;padding:6px}
  .cue b{font-size:11px}
  .slip-review .story .turn p{line-height:1.42}
+ .slip-review .story .draft{height:34px;padding-block:4px}
  .closing .editor{display:none}
 }
 body:not(.video) #guide #caption.live .cue:not(:last-child){font-size:14px;color:#e8dcf6}

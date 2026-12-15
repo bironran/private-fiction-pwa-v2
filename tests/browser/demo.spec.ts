@@ -93,38 +93,43 @@ test('standalone demo keyboard, pause, replay and switching demos', async ({ pag
   await expect(page.getByRole('heading', { name: 'From a book to an opening' })).toBeVisible();
 });
 
-test('standalone demo phone shows Southern Canyons, the renewed cue, Instruction and the activated idea', async ({ page }) => {
-  await page.setViewportSize({ width: 360, height: 800 });
-  await page.emulateMedia({ colorScheme: 'dark' });
-  await page.goto('/demo/#writing');
-  await page.keyboard.press('Escape');
-  const chapters = page.getByLabel('Go to chapter');
-  await chapters.selectOption('2');
-  const story = page.locator('.story .reading');
-  for (const phrase of ['Southern Canyons', 'Lorenzo felt the glitch.', 'The briefing notes', 'explicitly omitted any specific geographic clusters']) {
-    expect(await fullyVisible(story.locator('mark').filter({ hasText: phrase }))).toBe(true);
-  }
-  await page.locator('#mobile').getByRole('button', { name: /Coauthor/ }).click();
-  await expect(page.locator('.chat mark').getByText('just a small slip')).toBeInViewport();
-  await chapters.selectOption('3');
-  await expect(page.locator('.chat mark').getByText('start shouting')).toBeInViewport();
-  await chapters.selectOption('5');
-  await expect(story.locator('mark').getByText('She had seen the slip')).toBeInViewport();
-  await chapters.selectOption('6');
-  await expect(story.locator('mark').getByText('slowly, deliberately stepped back')).toBeInViewport();
-  await page.locator('#mobile').getByRole('button', { name: /Coauthor/ }).click();
-  await expect(page.locator('.chat mark').getByText('the Martian will step back')).toBeInViewport();
-  await chapters.selectOption('7');
-  const reminder = story.locator('.direction aside');
-  await expect(reminder).toContainText('No dialogue.');
-  await expect(reminder).toBeInViewport();
-  await expect(story.locator('mark').getByText('She touched the control for the long way down.')).toBeInViewport();
-  await chapters.selectOption('8');
-  await expect(page.locator('.chat .label')).toHaveText('Later');
-  await chapters.selectOption('9');
-  await expect(story.locator('mark').getByText('office of Gerald Pheano')).toBeInViewport();
-  await page.locator('#mobile').getByRole('button', { name: /Coauthor/ }).click();
-  await expect(page.locator('.chat .label')).toHaveText('Now · Active in Writing');
+test.describe('standalone demo touch layout', () => {
+  test.use({
+    viewport: { width: 360, height: 800 }, colorScheme: 'dark',
+    reducedMotion: 'reduce', isMobile: true, hasTouch: true,
+  });
+
+  test('shows Southern Canyons, the renewed cue, Instruction and the activated idea', async ({ page }) => {
+    await page.goto('/demo/#writing');
+    await page.keyboard.press('Escape');
+    const chapters = page.getByLabel('Go to chapter');
+    await chapters.selectOption('2');
+    const story = page.locator('.story .reading');
+    for (const phrase of ['Southern Canyons', 'Lorenzo felt the glitch.', 'The briefing notes', 'explicitly omitted any specific geographic clusters']) {
+      expect(await fullyVisible(story.locator('mark').filter({ hasText: phrase }))).toBe(true);
+    }
+    await page.locator('#mobile').getByRole('button', { name: /Coauthor/ }).click();
+    await expect(page.locator('.chat mark').getByText('just a small slip')).toBeInViewport();
+    await chapters.selectOption('3');
+    await expect(page.locator('.chat mark').getByText('start shouting')).toBeInViewport();
+    await chapters.selectOption('5');
+    await expect(story.locator('mark').getByText('She had seen the slip')).toBeInViewport();
+    await chapters.selectOption('6');
+    await expect(story.locator('mark').getByText('slowly, deliberately stepped back')).toBeInViewport();
+    await page.locator('#mobile').getByRole('button', { name: /Coauthor/ }).click();
+    await expect(page.locator('.chat mark').getByText('the Martian will step back')).toBeInViewport();
+    await chapters.selectOption('7');
+    const reminder = story.locator('.direction aside');
+    await expect(reminder).toContainText('No dialogue.');
+    await expect(reminder).toBeInViewport();
+    await expect(story.locator('mark').getByText('She touched the control for the long way down.')).toBeInViewport();
+    await chapters.selectOption('8');
+    await expect(page.locator('.chat .label')).toHaveText('Later');
+    await chapters.selectOption('9');
+    await expect(story.locator('mark').getByText('office of Gerald Pheano')).toBeInViewport();
+    await page.locator('#mobile').getByRole('button', { name: /Coauthor/ }).click();
+    await expect(page.locator('.chat .label')).toHaveText('Now · Active in Writing');
+  });
 });
 
 test('standalone demo route stays independent with an installed app worker', async ({ page, context }) => {
