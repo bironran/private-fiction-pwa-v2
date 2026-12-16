@@ -1,11 +1,10 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { Dialog, download } from './ui';
-import { copyDestinationIdentity, copyVault } from './betaCopy';
+import { copyDestinationIdentity, copyVault, type CopyPreview } from './betaCopy';
 import type { LocalDatabase } from './repository';
 
 const labels = { 'to-beta': 'Copy main vault to beta', 'to-main': 'Copy beta vault to main', clear: 'Clear local beta vault' };
 type Action = keyof typeof labels;
-type Preview = { sourceCount: number; destinationCount: number; backup?: string };
 
 export default function BetaVault({ local, vault, changed }: {
   local: LocalDatabase; vault: string | null; changed: () => void;
@@ -14,7 +13,7 @@ export default function BetaVault({ local, vault, changed }: {
   const [destination, setDestination] = useState<string>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [preview, setPreview] = useState<Preview>();
+  const [preview, setPreview] = useState<CopyPreview>();
   const [saved, setSaved] = useState(false);
   const [offered, setOffered] = useState(false);
   const answer = useRef<(confirmed: boolean) => void>(undefined);
@@ -87,6 +86,10 @@ export default function BetaVault({ local, vault, changed }: {
         <p>{destination ? `This replaces the saved local ${to} library.` : `This creates a local ${to} vault.`} The snapshot gets a new vault identity and starts disconnected. Both Drive vaults and other devices stay as they are. Check other devices for unsynced writing before continuing.</p>}
       {preview ? <>
         <p>Copy {preview.sourceCount} saved stories and generators. Replace {preview.destinationCount} in {to}.</p>
+        {preview.skippedTitles.length > 0 && <div className="warning" role="status">
+          <p>The copy will skip {preview.skippedTitles.length} {preview.skippedTitles.length === 1 ? 'item' : 'items'} because saved data is unavailable on this device.</p>
+          <p>{preview.skippedTitles.map(title => `“${title}”`).join(', ')}</p>
+        </div>}
         <p>The copy includes accepted distilled Background. Generator source collections, analysis and candidates stay in the originating vault.{destination && ' Replacing the destination vault clears any local source preparation saved there.'}</p>
         <p>{action === 'to-beta' ? 'Saved main API keys are included in the encrypted beta vault. Custom endpoints require approval in beta.'
           : destination ? 'The main vault keeps its current settings and API keys.' : 'The new main vault starts with default settings and no API keys.'}</p>

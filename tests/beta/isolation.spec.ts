@@ -28,7 +28,7 @@ const restore = (_key: string, value: { fixtureBytes?: number[]; fixtureBuffer?:
   value?.fixtureBytes ? Uint8Array.from(value.fixtureBytes)
     : value?.fixtureBuffer ? Uint8Array.from(value.fixtureBuffer).buffer : value;
 
-async function fixture(name: string, password: string, title: string, drive?: DriveFixture, incomplete = false) {
+async function fixture(name: string, password: string, title: string, drive?: DriveFixture, uncachedTitle?: string) {
   const local = await LocalDatabase.open(id());
   const repo = await Repository.create(local, password);
   const globals = await repo.globals();
@@ -52,6 +52,7 @@ async function fixture(name: string, password: string, title: string, drive?: Dr
     fields: { foundation: story.foundation, characters: ['The ferryman'] } };
   const entry = { id: story.id, kind: story.kind, title, updated: 10 };
   globals.entries = [entry];
+  if (uncachedTitle) globals.entries.unshift({ id: id(), kind: 'project', title: uncachedTitle, updated: 20 });
   await repo.createSource(story, globals, undefined, undefined, undefined, derived);
   await repo.update(draftKey(story.id), [{ apply: previous => ({ ...previous as object, story: 'device draft' }) }]);
   if (drive) {
@@ -61,7 +62,6 @@ async function fixture(name: string, password: string, title: string, drive?: Dr
     expect((await local.syncState())?.pending).toHaveLength(1);
     await repo.saveDriveAuthorization('synthetic-client.invalid', { accessToken: 'fixture-saved', expiresAt: Date.now() + 3600000 });
   }
-  if (incomplete) await local.commit([], [], undefined, ['2.1/' + story.id]);
   const [keys, records] = await new Promise<[IDBValidKey[], unknown[]]>(resolve => {
     const store = local.db.transaction('records').objectStore('records');
     const keys = store.getAllKeys(), values = store.getAll();
@@ -382,35 +382,51 @@ test('retained root and beta run independently, respect copy compatibility, and 
   await expect(memory.getByRole('textbox', { name: 'Foundation' })).toHaveValue(/Elara Voss distrusts strangers/);
 });
 
-test('copy refuses incomplete source, unknown profile and failed transactions', async ({ page, context }) => {
+test('main-to-beta copy warns about uncached items and copies the available library', async ({ page, context }) => {
   await routeDrive(context, new DriveFixture());
   await page.setViewportSize({ width: 390, height: 780 });
   await page.emulateMedia({ colorScheme: 'dark' });
-  const source = await fixture(main, mainPassword, 'Incomplete main', undefined, true);
-  const goodSource = await fixture(main, mainPassword, 'Complete main');
+  const source = await fixture(main, mainPassword, 'Available main story', undefined, 'Uncached main generator');
   const target = await fixture(beta, betaPassword, 'Keep beta');
   await page.goto('/build-identity.json');
   await seed(page, source);
   await seed(page, target);
   await page.goto('/beta/');
-  const original = await records(page, beta);
-  let dialog = await review(page, 'Copy main vault to beta', mainPassword, betaPassword);
-  await expect(dialog.getByRole('alert')).toContainText('Saved data for “Incomplete main” is unavailable');
-  await dialog.getByRole('button', { name: 'Close dialog' }).click();
-  expect(await records(page, beta)).toEqual(original);
+  const stable = await records(page, main);
+  const dialog = await review(page, 'Copy main vault to beta', mainPassword, betaPassword);
+  await expect(dialog.getByText('Copy 1 saved stories and generators. Replace 1 in beta.')).toBeVisible();
+  await expect(dialog.getByRole('status')).toContainText('The copy will skip 1 item because saved data is unavailable on this device.');
+  await expect(dialog.getByRole('status')).toContainText('“Uncached main generator”');
+  const replace = dialog.getByRole('button', { name: 'Replace local beta vault' });
+  await expect(replace).toBeDisabled();
+  await backup(page, betaPassword, 'Keep beta');
+  await replace.click();
+  await expect(dialog).toBeHidden();
+  const copied = await readVault(await records(page, beta), betaPassword);
+  expect(copied.globals.entries).toEqual([{ id: copied.story.id, kind: 'story', title: 'Available main story', updated: 10 }]);
+  expect(copied.memory?.batches[0].additions?.[0].text).toBe('The tide is turning.');
+  expect(await records(page, main)).toEqual(stable);
+  await unlock(page, betaPassword);
+  await page.getByRole('button', { name: 'Available main story', exact: true }).click();
+  await expect(page.getByText('Available main story passage', { exact: true })).toBeVisible();
+});
 
+test('copy refuses unknown profile, a changed destination and failed transactions', async ({ page, context }) => {
+  await routeDrive(context, new DriveFixture());
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  const source = await fixture(main, mainPassword, 'Complete main');
+  const target = await fixture(beta, betaPassword, 'Keep beta');
+  await page.goto('/build-identity.json');
+  await seed(page, source);
+  await seed(page, target);
+  await page.goto('/beta/');
   await page.route('**/beta/release-info.json', route => route.fulfill({ json: { storageContract: 'unknown' } }));
-  dialog = await review(page, 'Copy beta vault to main', betaPassword, mainPassword);
+  let dialog = await review(page, 'Copy beta vault to main', betaPassword, mainPassword);
   await expect(dialog.getByRole('alert')).toContainText('main storage contract could not be verified');
   await dialog.getByRole('button', { name: 'Close dialog' }).click();
   await page.unroute('**/beta/release-info.json');
 
-  await page.evaluate(main => new Promise<void>((resolve, reject) => {
-    const db = indexedDB.deleteDatabase(main);
-    db.onsuccess = () => resolve();
-    db.onerror = () => reject(db.error);
-  }), main);
-  await seed(page, goodSource);
   const stable = await records(page, main);
   await page.getByRole('button', { name: 'Copy main vault to beta…' }).click();
   dialog = page.getByRole('dialog', { name: 'Copy main vault to beta' });

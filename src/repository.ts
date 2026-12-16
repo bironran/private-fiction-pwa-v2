@@ -32,6 +32,7 @@ type RecordValue = Header | Envelope | Activity | SyncState | Publication;
 type SyncEdit = (current: SyncState | undefined, writes: PublicationWrites) => SyncState | undefined;
 export class SupersededSave extends Error {}
 export class DriveApplyChanged extends Error {}
+export class MissingSavedRecord extends Error {}
 
 type Cached = { revision: number; value: unknown; packs?: PackRef[] };
 type Patch = { values: Record<string, unknown>; arrays: Record<string, { put: Identified[]; remove: string[] }>; released?: { add: string[]; remove: string[] } };
@@ -721,7 +722,7 @@ export class Repository {
     if (!envelope) {
       if (key.startsWith('2.2/')) return { revision: 0, value: emptyDerived() };
       if (key.startsWith('device/')) return { revision: 0, value: emptyDrafts() };
-      throw new Error('Saved record is missing');
+      throw new MissingSavedRecord('Saved record is missing');
     }
     let value: unknown;
     let packs: PackRef[] | undefined;
@@ -734,7 +735,7 @@ export class Repository {
         if (latest?.revision !== envelope.revision) return this.load(key, false);
       }
       const opened = await Promise.all(packs.map((pack, index) => {
-        if (!records[index]) throw new Error('A saved source pack is missing');
+        if (!records[index]) throw new MissingSavedRecord('A saved source pack is missing');
         return this.cipher.open<SourcePack>(records[index]!, packAddress(key, pack), pack.revision);
       }));
       let source: Source | undefined;
