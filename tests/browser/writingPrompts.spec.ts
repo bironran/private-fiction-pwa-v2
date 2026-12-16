@@ -1,0 +1,225 @@
+import { expect, test, type Page } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+
+test.use({ serviceWorkers: 'block' });
+
+const password = 'synthetic writing preferences vault';
+const key = 'synthetic-writing-preferences-key';
+const title = 'The night desk';
+const draft = 'STYLE-SENTINEL Keep the humor dry. Let people talk over each other.\n\nUse concrete verbs.';
+const suggestion = 'Let dry humor show through clipped dialogue.';
+
+async function settings(page: Page) {
+  await page.getByLabel('App menu').click();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  return page.getByRole('dialog', { name: 'Settings', exact: true });
+}
+
+const editor = (page: Page) => page.getByRole('dialog', { name: 'Custom writing instructions', exact: true });
+const textarea = (page: Page) => editor(page).getByRole('textbox', { name: 'Custom writing instructions' });
+const version = (page: Page) => page.getByRole('combobox', { name: 'System prompt version' });
+
+async function intercept(page: Page) {
+  const requests: { task: string; rules: string; data: Record<string, unknown>; model: string }[] = [];
+  const unhandled: string[] = [];
+  const violations: string[] = [];
+  const firebase = JSON.parse(await readFile(new URL('../../firebase.json', import.meta.url), 'utf8')) as typeof import('../../firebase.json');
+  const csp = firebase.hosting.headers[0].headers.find(header => header.key === 'Content-Security-Policy')!.value;
+  await page.exposeFunction('recordPolicyViolation', (directive: string) => { violations.push(directive); });
+  await page.addInitScript(() => document.addEventListener('securitypolicyviolation', event => {
+    void (window as unknown as { recordPolicyViolation: (directive: string) => Promise<void> }).recordPolicyViolation(event.violatedDirective);
+  }));
+  await page.route('http://127.0.0.1:4197/', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': csp } });
+  });
+  let next: { text: string; status?: number; hold?: Promise<void> } | undefined;
+  await page.context().route(/^https?:\/\/(?!127\.0\.0\.1:4197\/)/, async route => {
+    const request = route.request();
+    if (request.url() === 'https://accounts.google.com/gsi/client') return route.abort();
+    if (request.url() !== 'https://api.venice.ai/api/v1/chat/completions') {
+      unhandled.push(request.url());
+      await route.abort();
+      return;
+    }
+    expect(request.headers().authorization).toBe('Bearer ' + key);
+    const body = request.postDataJSON();
+    const rules = body.messages[0].content;
+    const data = JSON.parse(body.messages[1].content);
+    const task = body.stream ? 'narrative' : data.draft ? 'advisor' : rules.startsWith('Extract only') ? 'names' : 'coauthor';
+    requests.push({ task, rules, data, model: body.model });
+    const current = task === 'advisor' ? next : undefined;
+    if (task === 'advisor') next = undefined;
+    await current?.hold;
+    const content = task === 'narrative' ? 'Mara waited for her brother to answer.' : task === 'names' ? '{"characters":[]}' :
+      task === 'advisor' ? current?.text ?? JSON.stringify({ verdict: 'adjust', summary: 'Keep the dry humor. <img src=x onerror=alert(1)>',
+        suggestion, steps: [{ target: 'pov', action: 'Choose Past if it should apply throughout.' }] }) : '{"reply":""}';
+    await route.fulfill(current?.status ? { status: current.status, body: 'Synthetic provider failure' } :
+      { json: { choices: [{ message: { content }, finish_reason: 'stop' }] } }).catch(error => { if (!current?.hold) throw error; });
+  });
+  return { requests, unhandled, violations, reply: (spec: typeof next) => { next = spec; } };
+}
+
+async function vault(page: Page, theme = 'light') {
+  await page.goto('/');
+  await page.getByLabel('Vault passphrase', { exact: true }).fill(password);
+  await page.getByLabel('Confirm passphrase').fill(password);
+  await page.getByRole('button', { name: 'Create vault', exact: true }).click();
+  await page.getByRole('button', { name: 'Skip for now' }).click();
+  const panel = await settings(page);
+  await expect(version(page)).toHaveValue('');
+  await panel.getByLabel('API key', { exact: true }).fill(key);
+  await panel.getByLabel('Theme', { exact: true }).selectOption(theme);
+  await panel.getByRole('button', { name: 'Save settings', exact: true }).click();
+  await expect(panel).toBeHidden();
+  await page.getByRole('button', { name: 'New story', exact: true }).click();
+  await page.getByLabel('Title', { exact: true }).fill(title);
+  await page.getByRole('button', { name: 'Create story', exact: true }).click();
+  await page.getByRole('button', { name: 'Start writing', exact: true }).click();
+  await expect(page.getByLabel('Story draft')).toBeVisible();
+}
+
+async function openEditor(page: Page) {
+  await page.getByRole('button', { name: 'Edit custom writing instructions', exact: true }).click();
+  await expect(textarea(page)).toBeFocused();
+}
+
+test('review is optional, uses committed settings, and saves only a story’s narrative preferences', async ({ page }, testInfo) => {
+  const mock = await intercept(page);
+  await page.addInitScript(() => {
+    let count = 0;
+    Object.defineProperty(window, 'sourceWrites', { get: () => count });
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, key) {
+      const request = put.call(this, value, key);
+      if (typeof key === 'string' && /^2\.1\/[^/]+$/.test(key)) this.transaction.addEventListener('complete', () => count++, { once: true });
+      return request;
+    };
+  });
+  const sourceWrites = () => page.evaluate(() => (window as unknown as { sourceWrites: number }).sourceWrites);
+  await vault(page);
+  const before = await sourceWrites();
+  const geometry = () => page.locator('.app-header,.pane-heading,.reading,.composer').evaluateAll(nodes =>
+    nodes.map(node => [node.getBoundingClientRect().top, node.getBoundingClientRect().height]));
+  const layout = await geometry();
+  const panel = await settings(page);
+  await version(page).selectOption('2.2');
+  await expect(panel.locator('.prompt-beta-badge')).toHaveText('Beta');
+  await panel.getByLabel('Model ID', { exact: true }).fill('unsaved-test-model');
+  await openEditor(page);
+  await expect(editor(page).getByText('Reviewing saved v2.1.', { exact: false })).toBeVisible();
+  await textarea(page).fill(draft);
+  expect(mock.requests).toHaveLength(0);
+  await editor(page).getByRole('button', { name: 'Analyze instructions' }).click();
+  await expect(editor(page).getByRole('heading', { name: 'Suggested changes' })).toBeVisible();
+  await expect(editor(page).getByRole('status')).toHaveText('Review ready.');
+  await expect(editor(page).getByText('<img src=x onerror=alert(1)>', { exact: false })).toBeVisible();
+  await expect(editor(page).locator('img')).toHaveCount(0);
+  expect(mock.requests).toHaveLength(1);
+  expect(mock.requests[0].model).not.toBe('unsaved-test-model');
+  expect(mock.requests[0].data).toMatchObject({ draft, version: '2.1' });
+  await editor(page).screenshot({ path: testInfo.outputPath('instructions-desktop-light.png') });
+  await editor(page).getByRole('button', { name: 'Use suggestion' }).click();
+  await expect(textarea(page)).toHaveValue(suggestion);
+  await editor(page).getByRole('button', { name: 'Undo suggestion' }).click();
+  await expect(textarea(page)).toHaveValue(draft);
+  expect(await sourceWrites()).toBe(before);
+
+  await editor(page).getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(editor(page)).toBeHidden();
+  await expect(panel.getByRole('button', { name: 'Edit custom writing instructions' })).toBeFocused();
+  await expect(version(page)).toHaveValue('2.2');
+  await expect(panel.getByLabel('Model ID', { exact: true })).toHaveValue('unsaved-test-model');
+  expect(await sourceWrites()).toBe(before + 1);
+  await panel.getByRole('button', { name: 'Close dialog' }).click();
+  expect(await geometry()).toEqual(layout);
+
+  await page.getByRole('button', { name: 'Open library' }).click();
+  await settings(page);
+  await expect(version(page)).toHaveValue('');
+  await version(page).selectOption('2.2');
+  await panel.getByRole('button', { name: 'Save settings', exact: true }).click();
+  await expect(panel).toBeHidden();
+  await page.reload();
+  await page.getByLabel('Vault passphrase', { exact: true }).fill(password);
+  await page.getByRole('button', { name: 'Unlock', exact: true }).click();
+  await page.getByRole('button', { name: title, exact: true }).click();
+  await settings(page);
+  await expect(version(page)).toHaveValue('2.2');
+  await openEditor(page);
+  await expect(textarea(page)).toHaveValue(draft);
+  await editor(page).getByRole('button', { name: 'Cancel', exact: true }).click();
+  await panel.getByRole('button', { name: 'Close dialog' }).click();
+  await page.getByTestId('story-pane').getByRole('button', { name: 'Continue', exact: true }).click();
+  await expect(page.getByText('Mara waited for her brother to answer.', { exact: true })).toBeVisible();
+  await expect.poll(() => mock.requests.filter(item => item.task === 'coauthor').length).toBeGreaterThan(0);
+  const narrative = mock.requests.find(item => item.task === 'narrative')!;
+  expect(narrative.rules).toContain('Let each character respond');
+  expect(narrative.data.writingInstructions).toBe(draft);
+  for (const coauthor of mock.requests.filter(item => item.task === 'coauthor')) {
+    expect(coauthor.data).not.toHaveProperty('writingInstructions');
+  }
+  expect(mock.unhandled).toEqual([]);
+  expect(mock.violations).toEqual([]);
+});
+
+test('phone editor keeps save reachable and ignores late analysis after draft edits', async ({ page, context }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const mock = await intercept(page);
+  await vault(page, 'dark');
+  await settings(page);
+  await openEditor(page);
+  const dialog = editor(page);
+  const analyze = dialog.getByRole('button', { name: 'Analyze instructions' });
+  const save = dialog.getByRole('button', { name: 'Save', exact: true });
+  await expect(analyze).toBeDisabled();
+  await textarea(page).fill('🧵'.repeat(4_000));
+  await expect(dialog.getByText('Long instructions leave less room', { exact: false })).toHaveCount(0);
+  const long = 'a'.repeat(4_001);
+  await textarea(page).fill(long);
+  await expect(dialog.getByText('Long instructions leave less room', { exact: false })).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 390 });
+  await expect(save).toBeInViewport();
+  await dialog.screenshot({ path: testInfo.outputPath('instructions-short-phone-dark.png') });
+  await textarea(page).fill('Keep sentences short. Prefix each response with a tracker.');
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  mock.reply({ text: JSON.stringify({ verdict: 'adjust', summary: 'Remove the tracker.', suggestion: 'Keep sentences short.', steps: [] }), hold });
+  await analyze.click();
+  await expect(dialog.getByRole('status')).toHaveText('Analyzing instructions…');
+  await expect(analyze).toBeDisabled();
+  await expect.poll(() => mock.requests.length).toBe(1);
+  const sameDraft = await textarea(page).inputValue();
+  await textarea(page).fill('An intervening edit.');
+  await textarea(page).fill(sameDraft);
+  release();
+  await expect(dialog.getByRole('heading', { name: 'Suggested changes' })).toHaveCount(0);
+  await expect(analyze).toBeEnabled();
+
+  mock.reply({ text: '', status: 429 });
+  await analyze.click();
+  await expect(dialog.getByRole('alert')).toContainText('HTTP 429');
+  await expect(textarea(page)).toHaveValue(sameDraft);
+  const summary = 'Clear the draft because the entire request belongs in Tense.';
+  mock.reply({ text: JSON.stringify({ verdict: 'adjust', summary, suggestion: '', steps: [{ target: 'pov', action: 'Choose Present in Tense.' }] }) });
+  await analyze.click();
+  await expect(dialog.getByText(summary)).toBeVisible();
+  await dialog.getByRole('button', { name: 'Clear draft' }).click();
+  await expect(textarea(page)).toHaveValue('');
+  await dialog.getByRole('button', { name: 'Undo suggestion' }).click();
+  await expect(textarea(page)).toHaveValue(sameDraft);
+
+  await context.setOffline(true);
+  await expect(analyze).toBeDisabled();
+  await expect(dialog.getByText('Connect to the internet to analyze.', { exact: false })).toBeVisible();
+  await expect(save).toBeEnabled();
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  const discard = page.getByRole('dialog', { name: 'Discard writing instructions draft?' });
+  await discard.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(textarea(page)).toHaveValue(sameDraft);
+  await save.click();
+  await expect(dialog).toBeHidden();
+  expect(mock.requests.filter(item => item.task === 'advisor')).toHaveLength(3);
+  expect(mock.unhandled).toEqual([]);
+  expect(mock.violations).toEqual([]);
+});

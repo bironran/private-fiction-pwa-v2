@@ -66,6 +66,8 @@ function changeSet(before: Source, after: Source): Patch {
     }
     values[field] = next;
   }
+  // A defined value survives JSON encoding and overwrites the prior text even in older pack readers.
+  if (before.writingInstructions !== undefined && after.writingInstructions === undefined) values.writingInstructions = null;
   return { values, arrays, released };
 }
 
@@ -595,6 +597,7 @@ export class Repository {
       else if (source) source = applyPatch(source, pack.patch);
     }
     if (!source || sourceKey(source.id) !== stream) throw new Error('Invalid Drive story identity');
+    if (source.writingInstructions === null) delete source.writingInstructions;
     return { value: source, records, reused: packs.length - (records.length - 1) };
   }
 
@@ -740,6 +743,7 @@ export class Repository {
         else if (source) source = applyPatch(source, pack.patch);
       }
       if (!source || sourceKey(source.id) !== key) throw new Error('Invalid story identity');
+      if (source.writingInstructions === null) delete source.writingInstructions;
       value = source;
     } else {
       value = await this.cipher.open(envelope, key);

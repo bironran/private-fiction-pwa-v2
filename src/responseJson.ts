@@ -96,14 +96,14 @@ export class ResponseValidationError extends Error {
   constructor(message: string, readonly issues: ValidationIssue[], readonly malformed = false) { super(message); }
 }
 
-export function decodeObject(text: string): Record<string, unknown> {
+export function decodeObject(text: string, { strict = false } = {}): Record<string, unknown> {
   if (text.length > 128_000) throw new ResponseValidationError('Coauthor response exceeded the JSON limit', [
     { field: 'response', problem: 'Response exceeds the JSON size limit.', expected: 'Return one JSON object within 128,000 characters.' },
   ]);
   let value: unknown;
   try {
-    value = parse(unwrap(text));
-    if (typeof value === 'string') value = parse(unwrap(value));
+    value = strict ? JSON.parse(unwrap(text)) : parse(unwrap(text));
+    if (!strict && typeof value === 'string') value = parse(unwrap(value));
   } catch {
     throw new ResponseValidationError('Coauthor returned invalid JSON', [
       { field: 'response', problem: 'Response could not be parsed as JSON.', expected: 'Return one complete JSON object with valid syntax.' },
@@ -114,7 +114,7 @@ export function decodeObject(text: string): Record<string, unknown> {
   ]);
   const keys = Object.keys(value);
   const nested = value[keys[0]];
-  if (keys.length === 1 && wrappers.includes(keys[0]) && object(nested)) return nested;
+  if (!strict && keys.length === 1 && wrappers.includes(keys[0]) && object(nested)) return nested;
   return value;
 }
 

@@ -1,10 +1,11 @@
 import { backgroundBasis, remapBackground, remapBackgroundProposal, type BackgroundBrief, type BackgroundPart, type BackgroundProposal, type BriefBasis, type BriefSection } from './background';
 
 import { providers, type CustomConnection, type GenerationParameters, type Provider } from './providerConfig';
+import type { SystemPromptVersion } from './writingPrompts';
 
 export type { Provider } from './providerConfig';
 export type Model = { provider: Provider; id: string; parameters?: GenerationParameters; parallelAnalysis?: number };
-export type Task = 'narrative' | 'post' | 'discuss' | 'brainstorm' | 'summary' | 'memory' | 'foundation' | 'background-analysis';
+export type Task = 'narrative' | 'post' | 'discuss' | 'brainstorm' | 'summary' | 'memory' | 'foundation' | 'background-analysis' | 'instruction-analysis';
 export type Workspace = 'writing' | 'brainstorm';
 export type Theme = 'system' | 'light' | 'dark';
 export type Mode = 'write' | 'instruct';
@@ -18,6 +19,9 @@ export const storyVoices = {
   'shared-first': 'Shared first person',
 } as const;
 export type Voice = keyof typeof storyVoices | 'first' | 'second' | 'partner-first';
+export const storyTenses = { text: 'Use text', past: 'Past', present: 'Present' } as const;
+export const storyAgencies = { minimal: 'Minimal · you write meaningful choices', shared: 'Shared · ordinary actions and dialogue',
+  broad: 'Broad · substantial co-writing' } as const;
 export type Tense = 'text' | 'past' | 'present';
 export type IdeaState = 'now' | 'later' | 'done';
 export const ideaDurations = { 'few-turns': 'Next few turns', scene: 'This scene', permanent: 'Permanent' } as const;
@@ -46,6 +50,7 @@ export interface Settings {
   newStorySetupDismissedRevision?: number;
   personality: Personality;
   participation?: Participation;
+  systemPromptVersion?: SystemPromptVersion;
 }
 export interface Entry {
   id: string;
@@ -148,6 +153,7 @@ export interface Source {
   title: string;
   kind: Entry['kind'];
   foundation: string;
+  writingInstructions?: string;
   background?: BackgroundPart[];
   backgroundBrief?: BackgroundBrief;
   partnership: Partnership;

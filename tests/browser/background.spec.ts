@@ -366,9 +366,13 @@ test('mixed Background and Brief survive generator setup and reach first writing
   expect(scoped.system).toMatch(/focused edit, preserve the rest/);
   expect(scoped.system).not.toContain('one complete Foundation proposal');
   await button(page, 'Accept memory change').click();
+  const foundationEditor = page.getByLabel('Foundation', { exact: true });
+  const revisedCharter = charter.replace('Keep Iria direct in private.', 'Keep Iria terse in private.');
+  await expect(foundationEditor).toHaveValue(revisedCharter);
   const departure = 'In this story the council waived the sound toll. The old obligation still matters to Iria.';
-  const latestFoundation = charter.replace('Keep Iria direct in private.', 'Keep Iria terse in private.') + '\n\n' + departure;
-  await page.getByLabel('Foundation', { exact: true }).fill(latestFoundation);
+  const latestFoundation = revisedCharter + '\n\n' + departure;
+  await foundationEditor.fill(latestFoundation);
+  await expect(foundationEditor).toHaveValue(latestFoundation);
   await memory(page).getByRole('button', { name: 'Save foundation' }).click();
   await chooseMaterial(page, 'Background');
   await expect(memory(page).getByText('Accepted Brief · v3')).toBeVisible();

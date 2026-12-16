@@ -18,6 +18,8 @@ import { sourceKey } from './repository';
 import type { Transfer } from './transfer';
 import { Dialog, download, shortcuts } from './ui';
 import { SyncDiagnosticsPanel } from './SyncDiagnosticsPanel';
+import { WritingInstructionsDialog } from './WritingInstructionsDialog';
+import { defaultSystemPromptVersion, resolveSystemPromptVersion, savedWritingInstructions, systemPromptLabel, systemPromptVersions, type SystemPromptVersion } from './writingPrompts';
 
 type Props = { panel: Panel; open: (panel: Panel) => void; drill: (panel: Panel) => void; close: () => void; session: Session; title?: string;
   lock: () => Promise<void>; switchWorkspace: (workspace: Workspace) => void; onCreated: (scope: string, after?: Panel) => void };
@@ -136,6 +138,7 @@ function SettingsPanel({ session, close, lock, open, panel }: Props) {
   const connection = useAIConnection(session);
   const { baseline } = connection;
   const [settings, setSettings] = useState<Settings>(() => structuredClone(baseline));
+  const [editingInstructions, setEditingInstructions] = useState<string>();
   const [removal, confirmRemoval] = useState<Entry>();
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState('');
@@ -208,14 +211,33 @@ function SettingsPanel({ session, close, lock, open, panel }: Props) {
           setSettings({ ...settings, newStorySetupDismissedRevision: event.target.checked ? undefined : storySetupRevision })} /> Show setup for new stories</label>
         <button type="button" className="outline" onClick={() => open({ kind: 'guide', entry: 'contents' })}>Open Guide</button>
       </fieldset>
-      <section className="settings-section" id="settings-partnership"><h3>{source ? 'This story’s partnership' : 'Writing partnership'}</h3>
-        {source && <div className="settings-row"><span><strong>POV &amp; character control</strong><small>Voice, tense and who writes each character.</small></span>
-          <button type="button" className="outline" onClick={() => open({ kind: 'partnership' })}>Viewpoint &amp; agency · Review</button></div>}
-        <div className="settings-row"><span><strong>Coauthor personality</strong><small>{source ? source.partnership.personality.definitions[source.partnership.personality.active]?.description : 'Default for new stories and projects.'}</small></span>
-          <button type="button" className="outline" onClick={() => open({ kind: 'personality' })}>Edit Coauthor personality</button></div>
-        {source && <div className="settings-row"><span><strong>Prose preferences</strong><small>Saved in the story foundation.</small></span>
-          <button type="button" className="outline" onClick={() => open({ kind: 'foundation' })}>Edit foundation</button></div>}
+      <section className="settings-section" id="settings-partnership"><h3>Writing partnership</h3>
+        <label className="settings-row"><span><strong>System prompt version</strong>
+          <small id="system-prompt-help">Applies to all stories and generators. v2.2 gives characters more individual voices, motives and beliefs. You can switch back at any time.</small></span>
+          <span className="system-prompt-selection">
+            <select name="system-prompt-version" aria-label="System prompt version" aria-describedby="system-prompt-help" disabled={session.readOnly || saving}
+              value={settings.systemPromptVersion === undefined ? '' : resolveSystemPromptVersion(settings.systemPromptVersion)}
+              onChange={event => setSettings({ ...settings, systemPromptVersion: event.target.value ? event.target.value as SystemPromptVersion : undefined })}>
+              <option value="">v{defaultSystemPromptVersion} (app default)</option>
+              {systemPromptVersions.map(version => <option key={version} value={version}>{systemPromptLabel(version)}</option>)}
+            </select>
+            {resolveSystemPromptVersion(settings.systemPromptVersion) === '2.2' && <small className="prompt-beta-badge">Beta</small>}
+          </span>
+        </label>
+        {!source && <div className="settings-row"><span><strong>Coauthor personality</strong><small>Default for new stories and projects.</small></span>
+          <button type="button" className="outline" onClick={() => open({ kind: 'personality' })}>Edit Coauthor personality</button></div>}
       </section>
+      {source && <section className="settings-section"><h3>{source.kind === 'story' ? 'This story’s partnership' : 'This generator’s partnership'}</h3>
+        <div className="settings-row"><span><strong>POV &amp; character control</strong><small>Voice, tense and who writes each character.</small></span>
+          <button type="button" className="outline" onClick={() => open({ kind: 'partnership' })}>Viewpoint &amp; agency · Review</button></div>
+        <div className="settings-row"><span><strong>Coauthor personality</strong><small>{source.partnership.personality.definitions[source.partnership.personality.active]?.description}</small></span>
+          <button type="button" className="outline" onClick={() => open({ kind: 'personality' })}>Edit Coauthor personality</button></div>
+        <div className="settings-row"><span><strong>Story foundation</strong><small>Premise, characters, world rules and lasting direction.</small></span>
+          <button type="button" className="outline" onClick={() => open({ kind: 'foundation' })}>Edit foundation</button></div>
+        {source.kind === 'story' && <div className="settings-row"><span><strong>Custom writing instructions</strong><small>{savedWritingInstructions(source.writingInstructions) ? 'Added' : 'None'}</small></span>
+          <button type="button" className="outline" aria-label={session.readOnly ? 'View custom writing instructions' : 'Edit custom writing instructions'} disabled={saving}
+            onClick={() => setEditingInstructions(source.id)}>{session.readOnly ? 'View' : 'Edit'}</button></div>}
+      </section>}
       <fieldset className="settings-section" id="settings-privacy" disabled={session.readOnly || saving}><h3>Privacy &amp; lock</h3>
         <label className="settings-row">Lock after inactivity<select name="idle-minutes" value={settings.idleMinutes} onChange={event => setSettings({ ...settings, idleMinutes: Number(event.target.value) })}>
           {[1, 5, 15, 30, 60].map(minutes => <option key={minutes} value={minutes}>{minutes} min</option>)}
@@ -252,6 +274,8 @@ function SettingsPanel({ session, close, lock, open, panel }: Props) {
     </section>
     </div></div>
   </Dialog>
+    {source && editingInstructions === source.id && <WritingInstructionsDialog key={source.id} session={session} source={source}
+      close={() => setEditingInstructions(undefined)} />}
     {removal && <RemoveSourceDialog session={session} entry={removal} close={() => confirmRemoval(undefined)} onRemoved={close} />}
   </>;
 }
@@ -340,6 +364,7 @@ function PartnershipPanel({ session, close, source }: Props & { source: Source }
 const traceNames: Record<Trace['task'], string> = {
   narrative: 'Write', post: 'Coauthor reaction', discuss: 'Discuss', brainstorm: 'Brainstorm',
   summary: 'Brainstorm summary', memory: 'Automatic memory', foundation: 'Foundation extraction', 'background-analysis': 'Background analysis',
+  'instruction-analysis': 'Instructions review',
 };
 const rankedImportance = (importance: Importance) => `${importance} (${importanceRank(importance)}/${importanceLabels.length - 1})`;
 const formatUsd = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 12 });

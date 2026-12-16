@@ -86,9 +86,11 @@ const memorySchema = z.object({
   }).optional() }).optional(),
   summary: z.object({ id: tag, text, anchor, current: z.boolean() }).optional(),
 });
-const backupStorySchema = z.object({ source: transferSchema, memory: memorySchema.optional() });
+const backupSourceSchema = transferSchema.extend({ writingInstructions: text.refine(value => Boolean(value.trim())).optional() })
+  .refine(source => source.kind === 'story' || source.writingInstructions === undefined);
+const backupStorySchema = z.object({ source: backupSourceSchema, memory: memorySchema.optional() });
 const jsonStorySchema = transferSchema.extend({ memory: memorySchema.optional() });
-export type Transfer = z.infer<typeof transferSchema> & { derived?: Derived };
+export type Transfer = z.infer<typeof backupSourceSchema> & { derived?: Derived };
 export type PortableStory = { source: Source; derived?: Derived };
 
 function snapshotStory({ source, derived }: PortableStory, strict = false): z.infer<typeof backupStorySchema> {
@@ -158,7 +160,7 @@ function encode(value: unknown, secrets: (string | undefined)[]) {
 }
 
 function jsonStory(story: PortableStory) {
-  const { source, memory } = snapshotStory(story);
+  const { source: { writingInstructions: _instructions, ...source }, memory } = snapshotStory(story);
   return { ...source, memory };
 }
 
@@ -286,7 +288,7 @@ export class BackupPassphraseRequired extends Error {}
 export async function encodeBackup(stories: PortableStory[], password: string, secrets: (string | undefined)[] = []) {
   if (!password) throw new BackupPassphraseRequired('Enter a backup passphrase');
   if (!stories.length || stories.length > 250) throw new Error('The backup supports 1 to 250 stories and projects');
-  const version = 2;
+  const version = stories.some(({ source }) => source.writingInstructions !== undefined) ? 3 : 2;
   const content = JSON.parse(encode({ format: backupFormat, version, stories: stories.map(story => snapshotStory(story)) }, secrets));
   const { header, root } = await makeVault(password);
   const cipher = new VaultCipher(header.vault, root);
@@ -305,15 +307,15 @@ export async function decodeTransfer(file: Blob, password?: string): Promise<Tra
   let envelope = obj(JSON.parse(decoder.decode(bytes)));
   if (envelope.format === backupFormat) {
     const version = envelope.version;
-    if (version !== 1 && version !== 2) throw new Error('This file is not a supported encrypted backup');
+    if (version !== 1 && version !== 2 && version !== 3) throw new Error('This file is not a supported encrypted backup');
     if (!password) throw new BackupPassphraseRequired('Enter the backup passphrase');
     const header = decodeHeader(envelope.header as WireHeader);
     const cipher = new VaultCipher(header.vault, await unlockVault(password, header));
     try { envelope = obj(await cipher.open(decodeRecord(envelope.body as WireEnvelope), backupFormat, version)); }
     catch { throw new Error('The backup is damaged or has been changed'); }
     finally { cipher.clear(); }
-    if (version === 2) {
-      const result = z.object({ format: z.literal(backupFormat), version: z.literal(2), stories: z.array(backupStorySchema).min(1).max(250) }).safeParse(envelope);
+    if (version >= 2) {
+      const result = z.object({ format: z.literal(backupFormat), version: z.literal(version), stories: z.array(backupStorySchema).min(1).max(250) }).safeParse(envelope);
       if (!result.success) throw new Error('The encrypted backup contains invalid story or memory data');
       return result.data.stories.map(restoreStory);
     }

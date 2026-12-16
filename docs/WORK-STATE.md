@@ -13,8 +13,11 @@
 - A story and a generator can share a title. Compact reference imports offer **Study first** directly, and Brief progress tracks each parallel reading through completion. **POV & agency** suggests names from saved Background before a Foundation exists. Action Diagnostics show provider-reported USD charges. When the opening review suggests skipping every selected document, the app proposes a short reading the author can adjust. The library copy contract advances to preserve the Background revisions behind those character suggestions.
 - Encrypted backups and plain JSON exports carry saved source and compatible Memory into independent copies. Older source-only exports remain importable. The original experimental archive importer retains its preview and review step.
 - Simulated Drive journeys cover two-profile sync and conflicts, retries, removal and recovery. Local writing stays available during Drive work. Sync Diagnostics uses session-only metadata. See [the specification](SPEC.md) for storage and authority boundaries.
+- Settings keeps v2.1 as the app default and offers v2.2 Beta across stories and generators. Each saved story can have custom prose instructions and an optional, cancellable AI review. Encrypted backups preserve the story instructions, and plain exports omit them. The storage contract advances so older stable readers cannot receive an incompatible direct copy from beta.
 
 ## Verification
+
+Writing-prompt tests compare serialized v2.1 requests with captured fixtures and exercise both versions with and without story instructions. Synthetic vaults, intercepted provider replies and a simulated two-profile Drive verify saves, merges, cancellation, encrypted reopen and backup. Browser checks cover the light desktop and dark short-viewport editors. Creative quality and physical-device keyboard behavior remain unmeasured.
 
 The public sitemap lists the homepage, About, Privacy Policy and Terms of Service under `https://private-fiction.top`. `npm run build` passed. The Firebase Hosting emulator served the sitemap as XML and its `robots.txt` reference as plain text. All four listed pages returned HTTP 200 with their expected titles in the emulator and on the live site.
 

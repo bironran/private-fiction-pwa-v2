@@ -1,8 +1,10 @@
 import { expect, test } from 'vitest';
-import { emptyDerived, initialGlobals, newSource, type Derived, type Drafts, type Message, type Partnership, type Task } from '../src/domain';
+import { emptyDerived, initialGlobals, newSource, type Derived, type Drafts, type Message, type Partnership } from '../src/domain';
 import { postGate } from '../src/participation';
 import { packet, projectSuggestionRequest } from '../src/prompts';
 import { wire } from '../src/provider';
+
+type Task = Parameters<typeof packet>[0];
 
 const settings = initialGlobals().settings;
 const input: Drafts['retry'] = { operation: 'write', input: 'I set down the cup.', mode: 'write', pov: 'Lena' };

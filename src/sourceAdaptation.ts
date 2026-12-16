@@ -1,6 +1,7 @@
 import { backgroundBasis, backgroundPassages, newBackgroundPart, requestTokens, sourceBytes, type BackgroundPart } from './background';
 import { id, same, type Source } from './domain';
 import type { Prompt } from './prompts';
+import { betaSourceStudy, betaSourceSynthesis, type SystemPromptVersion } from './writingPrompts';
 import { ResponseValidationError } from './responseJson';
 
 export const adaptationModes = {
@@ -59,7 +60,7 @@ export const distilledAuthority = 'Distilled source is reviewed reference for th
 
 type Document = Omit<BackgroundPart, 'text'> & { passages: number; segments: number };
 export type CorpusRange = { document: number; first: number; last: number };
-export type AnalysisModel = { fingerprint: string; label: string; budget: number };
+export type AnalysisModel = { fingerprint: string; label: string; budget: number; systemPromptVersion?: SystemPromptVersion };
 type Recommendation = { through: number; reason: string };
 type Survey = { mode: AdaptationMode; intent: string; model: string; recommendations: Record<number, Recommendation> };
 export type CorpusManifest = {
@@ -199,9 +200,9 @@ Return {"sections":[{"title":"...","text":"...","role":"reference","evidenceIds"
 const prompt = (system: string, data: unknown): Prompt => [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify(data) }];
 const promptSize = (messages: Prompt) => requestTokens(JSON.stringify(messages)) + 384;
 const titleOf = ({ path, title }: Document) => (path ?? title).slice(0, 180);
-function readingPrompt(read: Read, manifest: CorpusManifest) {
+function readingPrompt(read: Read, manifest: CorpusManifest, version?: SystemPromptVersion) {
   const documents = [...new Set(read.ranges.map(range => range.document))];
-  return prompt(readingSystem, { stage: 'source-reading', documents: documents.map(document =>
+  return prompt(version === '2.2' ? `${readingSystem}\n${betaSourceStudy}` : readingSystem, { stage: 'source-reading', documents: documents.map(document =>
     ({ source: `Source${document + 1}`, label: titleOf(manifest.documents[document]) })), primary: read.passages });
 }
 
@@ -253,16 +254,16 @@ function rangesOf(passages: Passage[]) {
   return ranges;
 }
 
-function readChunks(manifest: CorpusManifest, texts: BackgroundPart[], budget: number): Read[] {
+function readChunks(manifest: CorpusManifest, texts: BackgroundPart[], { budget, systemPromptVersion }: AnalysisModel): Read[] {
   const chunks: Read[] = [];
   const limit = Math.min(targetInput, budget - repairMargin);
-  const fixed = promptSize(readingPrompt({ kind: 'read', id: '', passages: [], ranges: [] }, manifest));
+  const fixed = promptSize(readingPrompt({ kind: 'read', id: '', passages: [], ranges: [] }, manifest, systemPromptVersion));
   let cost = fixed;
   let passages: Passage[] = [];
   const addChunk = () => {
     if (!passages.length) return;
     const read: Read = { kind: 'read', id: `r${chunks.length + 1}`, passages, ranges: rangesOf(passages) };
-    if (promptSize(readingPrompt(read, manifest)) > limit) throw new Error('A passage is too large for the source reading budget.');
+    if (promptSize(readingPrompt(read, manifest, systemPromptVersion)) > limit) throw new Error('A passage is too large for the source reading budget.');
     chunks.push(read);
     passages = [];
     cost = fixed;
@@ -388,7 +389,7 @@ export function planAdaptation(scope: string, snapshot: CorpusSnapshot, texts: B
   if (!saved && evidence && (!compatible || evidence.model.fingerprint !== model.fingerprint)) {
     throw new Error('Saved readings used a different model or analysis version. Adapt them as prior evidence, or discard the saved analysis to start a new reading.');
   }
-  const chunks = saved ? [] : readChunks(manifest, texts, model.budget);
+  const chunks = saved ? [] : readChunks(manifest, texts, model);
   const selected = saved ? [] : selectedReads(chunks, options, limits);
   if (!saved && !selected.length) throw new Error('Choose at least one document and set how many passages to read.');
   const selectedCoverage = corpusCoverage(manifest, [...Object.values(existing).flat(), ...selected.flatMap(read => read.ranges)]);
@@ -397,7 +398,7 @@ export function planAdaptation(scope: string, snapshot: CorpusSnapshot, texts: B
   const expected = { ...existing, ...Object.fromEntries(reads.map(read => [read.id, read.ranges])) };
   const expectedCoverage = corpusCoverage(manifest, Object.values(expected).flat());
   const ids = orderedReadIds(expected);
-  const tree = ids.join(',');
+  const tree = (model.systemPromptVersion === '2.2' ? 'v2.2:' : '') + ids.join(',');
   const { merges, root } = synthesis(ids);
   const done = new Set(evidence?.synthesis?.basis === tree ? evidence.synthesis.done : []);
   const remainingMerges = merges.filter(step => !done.has(step.id));
@@ -462,14 +463,14 @@ const briefEvidence = ({ references, ...item }: Evidence) => ({ ...item, anchors
 const supportOf = (items: Evidence[]) => new Map(items.map(item => [item.id, item.references]));
 
 export type AdaptationPacket<T> = { messages: Prompt; decode: (value: Record<string, unknown>) => T };
-export function extractionPacket(step: Read, manifest: CorpusManifest): AdaptationPacket<EvidenceRecord> {
+export function extractionPacket(step: Read, manifest: CorpusManifest, version?: SystemPromptVersion): AdaptationPacket<EvidenceRecord> {
   const supported = new Map(step.passages.map(passage => [passage.anchor, [passage.anchor]]));
-  return { messages: readingPrompt(step, manifest), decode: value => decodeEvidence(step, value, supported) };
+  return { messages: readingPrompt(step, manifest, version), decode: value => decodeEvidence(step, value, supported) };
 }
-export function reductionPacket(step: Merge, records: EvidenceRecord[]): AdaptationPacket<EvidenceRecord> {
+export function reductionPacket(step: Merge, records: EvidenceRecord[], version?: SystemPromptVersion): AdaptationPacket<EvidenceRecord> {
   const findings = records.flatMap(record => record.findings);
   return {
-    messages: prompt(mergeSystem, { stage: 'source-consolidation', findings: findings.map(briefEvidence),
+    messages: prompt(version === '2.2' ? `${mergeSystem}\n${betaSourceSynthesis}` : mergeSystem, { stage: 'source-consolidation', findings: findings.map(briefEvidence),
       gaps: records.flatMap(record => record.gaps) }),
     decode: value => decodeEvidence(step, value, supportOf(findings)),
   };
@@ -503,7 +504,8 @@ export function candidatePacket(plan: AdaptationPlan, manifest: CorpusManifest, 
     guide: guide.map(briefEvidence), gaps: root.flatMap(record => record.gaps),
     observations: [] as ReturnType<typeof briefEvidence>[], omittedOriginalObservations: ranked.length,
   };
-  const system = `${adaptSystem}\nMode instruction: ${adaptationModes[plan.options.mode].instruction}`;
+  const synthesis = plan.model.systemPromptVersion === '2.2' ? `\n${betaSourceSynthesis}` : '';
+  const system = `${adaptSystem}${synthesis}\nMode instruction: ${adaptationModes[plan.options.mode].instruction}`;
   const budget = Math.min(plan.model.budget - repairMargin, 18_000);
   let remaining = budget - promptSize(prompt(system, data));
   let omittedEvidence = false;

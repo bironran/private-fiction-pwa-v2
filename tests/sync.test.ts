@@ -401,7 +401,8 @@ test('sync retention leaves ordinary diagnostics intact and rejects results arri
 test('whole catalogs merge independent values, keep colliding settings and fence deletion with a stale source', async () => {
   const { a, b, left, right, server, selected, stream } = await paired();
   const change = (repo: Repository, edit: (value: Globals) => Globals) => repo.update('1', [{ apply: value => edit(value as Globals) }]);
-  await change(a, value => ({ ...value, settings: { ...value.settings, theme: 'dark', idleMinutes: 9, participation: { conversation: 'quiet', ideas: 'selective' } },
+  await change(a, value => ({ ...value, settings: { ...value.settings, theme: 'dark', idleMinutes: 9, systemPromptVersion: '2.2',
+    participation: { conversation: 'quiet', ideas: 'selective' } },
     entries: value.entries.map(entry => entry.id === selected.id ? { ...entry, deleted: true } : entry) }));
   await change(b, value => ({ ...value, settings: { ...value.settings, theme: 'light', model: { provider: 'venice', id: 'test-model' } } }));
   await b.update(stream, [{ apply: value => ({ ...value as typeof selected, turns: [...selected.turns, passage('Offline alternate')] }) }]);
@@ -412,7 +413,8 @@ test('whole catalogs merge independent values, keep colliding settings and fence
   await left.flush();
   expect(await right.refresh('1')).toEqual({ changed: true });
   const merged = await b.globals();
-  expect(merged.settings).toMatchObject({ theme: 'dark', idleMinutes: 9, model: { id: 'test-model' }, participation: { conversation: 'quiet', ideas: 'selective' } });
+  expect(merged.settings).toMatchObject({ theme: 'dark', idleMinutes: 9, model: { id: 'test-model' }, systemPromptVersion: '2.2',
+    participation: { conversation: 'quiet', ideas: 'selective' } });
   expect(merged.entries.find(entry => entry.id === selected.id)?.deleted).toBe(true);
   expect((await left.alternate(stream)).turns.at(-1)?.prose).toBe('Offline alternate');
   expect(server.events.some(event => event.method === 'DELETE' && event.slot === '1')).toBe(false);
@@ -722,5 +724,31 @@ test('encrypted globals keep a Custom binding and its active selection together 
     a.local.db.close();
     b.local.db.close();
     vi.unstubAllGlobals();
+  }
+});
+
+test('Drive merges standing writing instructions with an independent story edit and retains competing style edits', async () => {
+  const { a, b, left, right, selected, stream } = await paired();
+  const change = (repo: Repository, edit: (source: Source) => Source) => repo.update(stream, [{ apply: value => edit(value as Source) }]);
+  try {
+    await change(a, source => ({ ...source, writingInstructions: 'Keep the humor dry.\n\nLet a quiet beat stand.' }));
+    await change(b, source => ({ ...source, foundation: 'Mara runs a hotel desk.' }));
+    await Promise.all([left.flush(), right.flush()]);
+    expect(await left.refresh(stream)).toEqual({ changed: true });
+    await left.flush();
+    expect(await right.refresh(stream)).toEqual({ changed: true });
+    for (const repo of [a, b]) expect(await repo.source(selected.id)).toMatchObject({
+      foundation: 'Mara runs a hotel desk.', writingInstructions: 'Keep the humor dry.\n\nLet a quiet beat stand.',
+    });
+    await change(a, source => ({ ...source, writingInstructions: undefined }));
+    await change(b, source => ({ ...source, writingInstructions: 'Let Mara’s humor be warmer.' }));
+    await Promise.all([left.flush(), right.flush()]);
+    const { conflict } = await left.refresh(stream);
+    expect(conflict).toBeDefined();
+    expect((await a.source(selected.id)).writingInstructions).toBeUndefined();
+    expect((await left.alternate(stream, conflict!.file)).writingInstructions).toBe('Let Mara’s humor be warmer.');
+  } finally {
+    a.local.db.close();
+    b.local.db.close();
   }
 });

@@ -45,6 +45,7 @@ function mergeGlobals(base: Globals | undefined, local: Globals, remote: Globals
       a.newStorySetupDismissedRevision, b.newStorySetupDismissedRevision),
     personality: pick('partnership defaults', prior?.personality, a.personality, b.personality)!,
     participation: pick('automatic Coauthor participation', prior?.participation, a.participation, b.participation),
+    systemPromptVersion: pick('system prompt version', prior?.systemPromptVersion, a.systemPromptVersion, b.systemPromptVersion),
     keys,
   };
   const entries = new Map(local.entries.map(entry => [entry.id, entry]));
@@ -70,7 +71,7 @@ function mergeGlobals(base: Globals | undefined, local: Globals, remote: Globals
 function mergeSource(base: Source, local: Source, remote: Source) {
   // Keep linked history and proposal receipts together. Independently edited
   // standalone author fields can merge without rewriting either chronology.
-  const standalone = ['title', 'foundation', 'partnership', 'opening', 'legacy'] as const;
+  const standalone = ['title', 'foundation', 'partnership', 'opening', 'legacy', 'writingInstructions'] as const;
   const story = (value: Source) => {
     const rest = { ...value };
     for (const key of standalone) Reflect.deleteProperty(rest, key);

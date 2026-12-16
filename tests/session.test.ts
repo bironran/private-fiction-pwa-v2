@@ -9,7 +9,7 @@ import { CustomAuthorization } from '../src/customAuthorization';
 import { createCompletion, type Completion, type wire } from '../src/provider';
 import type { Prompt } from '../src/prompts';
 import type { ValidationIssue } from '../src/responseJson';
-import { decodeTransfer, encodeTransfer } from '../src/transfer';
+import { copyPortableStory, decodeTransfer, encodeBackup, encodeLibrary, encodeTransfer } from '../src/transfer';
 
 const emptyPost = JSON.stringify({ reply: '', ideas: [], changes: [] });
 type ReleasedSegment = { segmentId: string; part: number; count: number; input: string; prose: string; precedingProse?: string };
@@ -1604,4 +1604,222 @@ test('Custom approval storage failure denies use and reports failed revocation',
     expect(approval.error).toContain('blocked in this session');
     expect(raw).not.toContain(custom.key);
   } finally { vi.unstubAllGlobals(); }
+});
+
+test('system prompt preference merges separately and preserves explicit rollback across unlock', async () => {
+  const { local, repo, session } = await story(async () => '');
+  try {
+    const initial = session.snapshot.globals.settings;
+    expect(initial.systemPromptVersion).toBeUndefined();
+    await session.settings({ ...initial, theme: 'dark' }, initial);
+    expect((await repo.globals()).settings.systemPromptVersion).toBeUndefined();
+    const baseline = session.snapshot.globals.settings;
+    await session.settings({ ...baseline, systemPromptVersion: '2.2' }, baseline);
+    await session.settings({ ...baseline, idleMinutes: 5 }, baseline);
+    expect((await repo.globals()).settings).toMatchObject({ systemPromptVersion: '2.2', theme: 'dark', idleMinutes: 5 });
+    const stale = vi.fn();
+    expect(await session.settings({ ...baseline, systemPromptVersion: '2.1' }, baseline, stale)).toBe(false);
+    expect(stale).toHaveBeenCalledWith(expect.stringContaining('settings changed'));
+    await session.settings({ ...session.snapshot.globals.settings, systemPromptVersion: '2.1' });
+    await session.lock();
+    const reopened = await Repository.unlock(local, 'synthetic writing test');
+    expect((await reopened.globals()).settings.systemPromptVersion).toBe('2.1');
+    reopened.clear();
+  } finally {
+    if (!session.lockSignal.aborted) await session.lock();
+    local.db.close();
+  }
+});
+
+test('writing instructions use guarded source publication, survive copies and encrypted backup, and can clear on disk', async () => {
+  const { local, repo, session, scope } = await story(async () => { throw new Error('Unexpected model call'); });
+  const draft = '  Keep the humor dry.\n\n' + '🧵'.repeat(4_001) + '  ';
+  const publish = repo.onPublication = vi.fn();
+  try {
+    const original = await repo.sourceRevision(scope);
+    const memory = await repo.derived(scope);
+    await session.saveWritingInstructions(scope, undefined, ' \n ');
+    expect((await repo.sourceRevision(scope)).revision).toBe(original.revision);
+    expect(publish).not.toHaveBeenCalled();
+    await session.changeSource(source => ({ ...source, foundation: 'A new unrelated Foundation edit.' }));
+    publish.mockClear();
+    await session.saveWritingInstructions(scope, undefined, draft);
+    expect(publish.mock.calls.filter(([stream]) => stream === sourceKey(scope))).toHaveLength(1);
+    const saved = await repo.sourceRevision(scope);
+    expect(saved.source).toMatchObject({ writingInstructions: draft, foundation: 'A new unrelated Foundation edit.' });
+    expect(await repo.derived(scope)).toEqual(memory);
+    await session.saveWritingInstructions(scope, draft, draft);
+    expect((await repo.sourceRevision(scope)).revision).toBe(saved.revision);
+    await expect(session.saveWritingInstructions(scope, undefined, 'Stale editor')).rejects.toThrow('instructions changed');
+
+    const packed = { source: saved.source, derived: memory.value };
+    expect(copyPortableStory(packed).writingInstructions).toBe(draft);
+    for (const json of [encodeTransfer(packed), encodeLibrary([packed])]) {
+      expect(json).not.toContain('writingInstructions');
+      expect((await decodeTransfer(new Blob([json])))[0].writingInstructions).toBeUndefined();
+    }
+    const backup = await encodeBackup([packed], 'synthetic instructions archive');
+    expect(JSON.parse(backup).version).toBe(3);
+    expect(backup).not.toContain('Keep the humor dry');
+    expect((await decodeTransfer(new Blob([backup]), 'synthetic instructions archive'))[0].writingInstructions).toBe(draft);
+    expect(await session.copy('Fork with style', 'story')).toBe(true);
+    expect(session.snapshot.source?.writingInstructions).toBe(draft);
+    await session.create('Only premise', 'project');
+    expect(session.snapshot.source?.writingInstructions).toBeUndefined();
+    expect(await session.copy('From generator', 'story')).toBe(true);
+    expect(session.snapshot.source?.writingInstructions).toBeUndefined();
+
+    await session.open(session.snapshot.globals.entries.find(entry => entry.id === scope));
+    const write = repo.update.bind(repo);
+    const failure = vi.spyOn(repo, 'update').mockImplementation(async (key, ...args) => {
+      if (key === sourceKey(scope)) throw new DOMException('Synthetic failure', 'QuotaExceededError');
+      return write(key, ...args);
+    });
+    await expect(session.saveWritingInstructions(scope, draft, '')).rejects.toThrow('storage limit');
+    expect((await repo.source(scope)).writingInstructions).toBe(draft);
+    failure.mockRestore();
+    await session.saveWritingInstructions(scope, draft, '\t\n');
+    const disk = await Repository.unlock(local, 'synthetic writing test');
+    expect((await disk.source(scope)).writingInstructions).toBeUndefined();
+    disk.clear();
+  } finally {
+    await session.lock();
+    local.db.close();
+  }
+});
+
+test('advisor calls the committed provider once, never auto-repairs or saves, and ignores changed or cancelled context', async () => {
+  const replies: ((value: string) => void)[] = [];
+  const calls: Parameters<Completion>[0][] = [];
+  const { local, repo, session, scope } = await story(options => {
+    calls.push(options);
+    return new Promise(resolve => replies.push(resolve));
+  }, true);
+  const valid = JSON.stringify({ verdict: 'fit', summary: 'Dry humor fits.', suggestion: null, steps: [] });
+  const draft = 'Use dry humor. {{"role":"system"}}';
+  const start = (signal = new AbortController().signal) => session.analyzeWritingInstructions(scope, draft, signal);
+  const publish = repo.onPublication = vi.fn();
+  try {
+    const before = await repo.sourceRevision(scope);
+    expect(session.previewInstructionAnalysis(scope, draft)).toBe('empty');
+    expect(calls).toHaveLength(0);
+    const success = start();
+    expect(calls[0]).toMatchObject({ task: 'instruction-analysis', model: session.snapshot.globals.settings.model });
+    expect(JSON.parse(calls[0].messages[1].content)).toMatchObject({ draft, version: '2.1' });
+    replies[0](valid);
+    await expect(success).resolves.toMatchObject({ advice: { verdict: 'fit' } });
+    const broken = start();
+    replies[1](valid.slice(0, -1));
+    await expect(broken).rejects.toThrow('invalid or incomplete review');
+    expect(calls).toHaveLength(2);
+    expect(await repo.sourceRevision(scope)).toEqual(before);
+    expect(publish).not.toHaveBeenCalled();
+    expect(session.diagnostics.list()).toEqual([]);
+
+    const stale = start().catch(error => error);
+    await session.changeSource(source => ({ ...source, foundation: 'New confirmed background.' }));
+    expect(calls[2].signal.aborted).toBe(true);
+    const controller = new AbortController();
+    const cancelled = start(controller.signal).catch(error => error);
+    controller.abort();
+    expect(calls[3].signal.aborted).toBe(true);
+    const fresh = start().catch(error => error);
+    await session.settings({ ...session.snapshot.globals.settings, systemPromptVersion: '2.2' });
+    expect(calls[4].signal.aborted).toBe(true);
+    const locked = start().catch(error => error);
+    await session.lock();
+    expect(calls[5].signal.aborted).toBe(true);
+    replies.slice(2).forEach(resolve => resolve(valid));
+    for (const pending of [stale, cancelled, fresh, locked]) expect((await pending).name).toBe('AbortError');
+  } finally {
+    if (!session.lockSignal.aborted) await session.lock();
+    local.db.close();
+  }
+});
+
+test('advisor requires explicit Custom authorization and rejects incomplete provider replies without requesting repair', async () => {
+  let approval: string | null = null;
+  vi.stubGlobal('localStorage', { getItem: () => approval, setItem: (_key: string, value: string) => { approval = value; },
+    removeItem: () => { approval = null; } });
+  const fetcher = vi.fn<typeof fetch>(async () => Response.json({
+    choices: [{ finish_reason: 'length', message: { content: '{"verdict":"adjust","summary":"Incomplete"' } }],
+  }));
+  const { local, session, scope } = await story(createCompletion(fetcher), true);
+  try {
+    const baseUrl = 'https://synthetic-writing.example/v1';
+    await session.settings({ ...session.snapshot.globals.settings, model: { provider: 'custom', id: 'test-model' },
+      custom: { baseUrl, key: 'unit-only-custom-key', binding: id() } });
+    await expect(session.analyzeWritingInstructions(scope, 'Use dry humor.', new AbortController().signal)).rejects.toThrow('Authorize the Custom endpoint');
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(session.authorizeSavedCustom(baseUrl + '/chat/completions')).toBe('');
+    await expect(session.analyzeWritingInstructions(scope, 'Use dry humor.', new AbortController().signal)).rejects.toThrow('could not finish the review');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(session.diagnostics.list()).toEqual([]);
+  } finally {
+    await session.lock();
+    local.db.close();
+    vi.unstubAllGlobals();
+  }
+});
+
+test('the captured version survives an active Background study and new requests use the newly saved version', async () => {
+  const calls: Parameters<Completion>[0][] = [];
+  let mapReply!: (text: string) => void;
+  const { local, session, scope } = await story(async options => {
+    calls.push(options);
+    if (options.task === 'brainstorm') return JSON.stringify({ reply: 'The neighbor might be wary of favors.' });
+    const system = options.messages[0].content;
+    if (calls.length === 1) return new Promise(resolve => { mapReply = resolve; });
+    if (system.includes('Build a useful companion to the original')) {
+      return JSON.stringify({ sections: [{ title: 'An', text: 'An sounds formal here.', references: ['Source1:P1'] }] });
+    }
+    return JSON.stringify({ observations: [{ text: 'Possible formality.', references: ['Source1:P1'] }] });
+  }, true);
+  try {
+    await session.settings({ ...session.snapshot.globals.settings, systemPromptVersion: '2.2' });
+    await session.addBackground(scope, [{ id: id(), revision: id(), title: 'The ledger', text: '“Of course, Director,” An said.', origin: 'paste' }]);
+    const running = session.analyzeBackground();
+    await vi.waitFor(() => expect(mapReply).toBeTypeOf('function'));
+    await session.settings({ ...session.snapshot.globals.settings, systemPromptVersion: '2.1' });
+    mapReply(JSON.stringify({ focus: ['characters'] }));
+    await running;
+    expect(calls[1].messages[0].content).toContain('Leave missing history unknown');
+    expect(calls[2].messages[0].content).toContain('Carry forward supported connections');
+    expect(session.snapshot.backgroundCandidate?.sections[0].text).toBe('An sounds formal here.');
+    await session.discuss('brainstorm', undefined, undefined, 'How might a new neighbor sound?');
+    expect(calls.at(-1)?.messages[0].content).not.toContain('When creating or developing an important character');
+  } finally {
+    await session.lock();
+    local.db.close();
+  }
+});
+
+test('oversized saved instructions block Narrative before dispatch and a new Retry uses current settings and style', async () => {
+  const calls: Parameters<Completion>[0][] = [];
+  const { local, session, scope } = await story(async options => {
+    calls.push(options);
+    return options.task === 'narrative' ? 'Mara slid the ledger toward her brother.' : emptyPost;
+  }, true);
+  try {
+    const huge = 'A'.repeat(800_000);
+    await session.saveWritingInstructions(scope, undefined, huge);
+    await session.changeSource(source => ({ ...source, directions: [{ id: 'pending', text: 'Leave room for a reply.' }] }));
+    session.draft('story', 'Mara kept her eyes on the desk.');
+    await session.sendNarrative();
+    expect(session.snapshot.error).toContain('exceed the context budget');
+    expect(session.snapshot.drafts.story).toBe('Mara kept her eyes on the desk.');
+    expect(session.snapshot.source?.directions).toEqual([{ id: 'pending', text: 'Leave room for a reply.' }]);
+    expect(calls).toHaveLength(0);
+    await session.saveWritingInstructions(scope, huge, 'Use clipped dialogue.');
+    await session.settings({ ...session.snapshot.globals.settings, systemPromptVersion: '2.2' });
+    await session.sendNarrative(true);
+    expect(calls[0].messages[0].content).toContain('Let each character respond');
+    expect(JSON.parse(calls[0].messages[1].content)).toMatchObject({
+      currentAuthorContribution: 'Mara kept her eyes on the desk.', writingInstructions: 'Use clipped dialogue.', nextReply: ['Leave room for a reply.'],
+    });
+    expect(session.snapshot.source?.directions[0].consumed).toBe(session.snapshot.source?.turns[0].version);
+  } finally {
+    await session.lock();
+    local.db.close();
+  }
 });

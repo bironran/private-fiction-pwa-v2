@@ -1,4 +1,4 @@
-import { storyVoices, type Partnership } from './domain';
+import { storyAgencies, storyTenses, storyVoices, type Partnership } from './domain';
 import { VoiceExampleLink } from './VoiceExamples';
 
 type Props = { value: Partnership; setValue: (value: Partnership) => void; disabled?: boolean };
@@ -12,11 +12,10 @@ export function NarrationFields({ value, setValue, disabled }: Props) {
       </select></label>
       <VoiceExampleLink voice={value.voice}>Narrative voice examples</VoiceExampleLink>
       <label>Tense<select name="tense" disabled={disabled} value={value.tense ?? 'text'} onChange={event => setValue({ ...value, tense: event.target.value as Partnership['tense'] })}>
-        <option value="text">Use text</option><option value="past">Past</option><option value="present">Present</option>
+        {Object.entries(storyTenses).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
       </select></label>
       <label>Coauthor agency over your characters<select name="coauthor-agency" disabled={disabled} value={value.agency} onChange={event => setValue({ ...value, agency: event.target.value as Partnership['agency'] })}>
-        <option value="minimal">Minimal · you write meaningful choices</option><option value="shared">Shared · ordinary actions and dialogue</option>
-        <option value="broad">Broad · substantial co-writing</option>
+        {Object.entries(storyAgencies).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
       </select></label>
       <label className="check"><input name="limited-viewpoint" type="checkbox" disabled={disabled} checked={value.limited} onChange={event => setValue({ ...value, limited: event.target.checked })} /> Limit narration to viewpoint knowledge</label>
     </fieldset>

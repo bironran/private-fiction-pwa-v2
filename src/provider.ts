@@ -8,8 +8,8 @@ export function resolveModel(settings: Settings, task: Task, internal: Partial<R
   return validatedModel(internal[responsibility] ?? settings.model);
 }
 
-function completionAllowance(task: Task) {
-  return task === 'narrative' || task === 'post' || task === 'discuss' || task === 'brainstorm' || task === 'background-analysis' ? 8192 : 3072;
+export function completionAllowance(task: Task) {
+  return task === 'summary' || task === 'memory' || task === 'foundation' ? 3072 : 8192;
 }
 
 export const fallbackBackgroundInputBudget = 24_000;
@@ -94,6 +94,7 @@ function providerHttpStatus(status: number, model: Model) {
     ? 'Provider returned HTTP 404. Check the endpoint URL, model ID and availability.'
     : 'Provider returned HTTP 404. Check the model ID and its availability.';
   if (status === 413) return 'Provider returned HTTP 413. The provider could not accept a request this large. Shorten the current request or use a model with a larger context.';
+  if (status === 429) return 'Provider returned HTTP 429. Wait and try again, or check your provider allowance.';
   return `Provider returned HTTP ${status}. Check provider settings.`;
 }
 

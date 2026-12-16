@@ -24,6 +24,10 @@ async function settings(page: Page) {
   await dialog.getByRole('button', { name: 'Drive & data' }).click();
   return dialog;
 }
+async function writingInstructions(page: Page, panel: ReturnType<Page['getByRole']>) {
+  await panel.getByRole('button', { name: 'Edit custom writing instructions' }).click();
+  return page.getByRole('dialog', { name: 'Custom writing instructions', exact: true });
+}
 async function addPassage(page: Page, prose: string) {
   await page.getByRole('button', { name: 'Add passage', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Add passage' });
@@ -324,6 +328,13 @@ test('desktop and phone profile restore selectively, keep both versions, and ope
   await page.getByRole('button', { name: 'Open library' }).click();
   await page.getByRole('button', { name: 'A lighthouse', exact: true }).click();
   let desktopSettings = await settings(page);
+  await desktopSettings.getByRole('combobox', { name: 'System prompt version' }).selectOption('2.2');
+  await desktopSettings.getByRole('button', { name: /^Save (other )?settings$/ }).click();
+  await expect(desktopSettings).toBeHidden();
+  desktopSettings = await settings(page);
+  const desktopInstructions = await writingInstructions(page, desktopSettings);
+  await desktopInstructions.getByRole('textbox').fill('Keep the description spare near the sea.');
+  await desktopInstructions.getByRole('button', { name: 'Save', exact: true }).click();
   await desktopSettings.getByRole('button', { name: 'Connect Google Drive' }).click();
   await expect(desktopSettings.getByText('Synced', { exact: true })).toBeVisible();
   await desktopSettings.getByRole('button', { name: 'Disconnect this device' }).click();
@@ -389,6 +400,15 @@ test('desktop and phone profile restore selectively, keep both versions, and ope
   await addPassage(phone, 'The keeper raised a lantern.');
   await expect(phoneSynced).toBeVisible();
   expect(fixture.events.filter(event => event.method === 'POST' && event.slot?.startsWith('2.1/'))).toHaveLength(1);
+  const phoneWriting = await settings(phone);
+  await expect(phoneWriting.getByRole('combobox', { name: 'System prompt version' })).toHaveValue('2.2');
+  const phoneInstructions = await writingInstructions(phone, phoneWriting);
+  await expect(phoneInstructions.getByRole('textbox')).toHaveValue('Keep the description spare near the sea.');
+  await phoneInstructions.getByRole('textbox').fill('Let the keeper answer in short fragments.');
+  await phoneInstructions.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(phoneWriting.getByText('Synced', { exact: true })).toBeVisible();
+  await expect.poll(() => fixture.events.filter(event => event.method === 'POST' && event.slot?.startsWith('2.1/')).length).toBe(2);
+  await phoneWriting.getByRole('button', { name: 'Close dialog' }).click();
   await phone.screenshot({ path: testInfo.outputPath('phone-drive-story.png') });
   desktopSettings = await settings(page);
   await desktopSettings.getByRole('button', { name: 'Connect Google Drive' }).click();
@@ -417,6 +437,8 @@ test('desktop and phone profile restore selectively, keep both versions, and ope
   await desktopSettings.getByRole('button', { name: 'Download encrypted backup' }).click();
   const archive = await (await download).path();
   expect(await readFile(archive!, 'utf8')).not.toContain('The keeper raised a lantern.');
+  const [archived] = await decodeTransfer(new Blob([await readFile(archive!, 'utf8')]), backupPassword);
+  expect(archived.writingInstructions).toBe('Let the keeper answer in short fragments.');
   await expect(desktopSettings.getByText('Synced', { exact: true })).toBeVisible();
   const phoneSettings = await settings(phone);
   await phoneSettings.getByRole('button', { name: 'Sync now' }).click();

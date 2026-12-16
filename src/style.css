@@ -277,6 +277,18 @@ dialog p { overflow-wrap: anywhere; white-space: pre-wrap; }
 .settings-row + .settings-row { border-top: 1px solid var(--border); }
 .settings-row small { display: block; color: var(--muted); margin-top: 4px; font-weight: 400; }
 .settings-row > button { justify-self: end; }
+.system-prompt-selection { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.system-prompt-selection select { flex: 1; min-width: 0; }
+.system-prompt-selection .prompt-beta-badge { margin: 0; padding: 2px 7px; border-radius: 6px; background: var(--accent-soft); color: var(--ink); }
+.writing-instructions-dialog[open] { display: flex; flex-direction: column; padding-bottom: 12px; }
+.writing-instructions-dialog .dialog-heading { flex: none; }
+.writing-instructions-dialog form { display: flex; flex-direction: column; min-height: 0; }
+.writing-instructions-content { overflow: auto; overscroll-behavior: contain; padding: 2px 3px; }
+.writing-instructions-content textarea { width: 100%; font-weight: 400; overflow-wrap: anywhere; resize: vertical; }
+.writing-instructions-content p:empty { margin: 0; }
+.writing-instructions-result li { overflow-wrap: anywhere; }
+.writing-instructions-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 10px; }
+.writing-instructions-save { flex: none; justify-content: flex-end; border-top: 1px solid var(--border); padding-top: 8px; }
 .reaction-note { color: var(--muted); font-size: .85rem; }
 .settings-save { margin-block: 12px 18px; }
 .diagnostic-toolbar { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; margin-bottom: 14px; }

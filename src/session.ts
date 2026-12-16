@@ -21,6 +21,8 @@ import { customAddress, customAuthorizationStorageKey, mergeAISelection, paralle
 import { CustomAuthorization } from './customAuthorization';
 import { completeClosingDelimiters, decodeObject, formattingRepairSystem, formattingTokens, preservesFormatting, ResponseValidationError, type ValidationIssue } from './responseJson';
 import { packet, projectSuggestionRequest, type EditorialRequest, type Prompt } from './prompts';
+import { decodeInstructionAdvice, instructionAnalysisPacket } from './instructionAnalysis';
+import { resolveSystemPromptVersion, savedWritingInstructions, type SystemPromptVersion } from './writingPrompts';
 import { activityKey, activityRebuildLimit, derivedKey, draftKey, globalsKey, sourceKey, type Mutation, Repository } from './repository';
 import { SaveQueue } from './saveQueue';
 import { sameReviewedGeneratorMaterial, type StoryCopySelection } from './preparationState';
@@ -36,7 +38,8 @@ type MaterialField = 'foundation' | 'opening';
 type CapturedConnection = { model: Model; key: string; custom?: CustomDispatch };
 type AdaptationDiscussion = { coverage: string; sections: { title: string; text: string }[] };
 type PreparationDispatch = { stage: string; kind: AdaptationStep['kind']; fits: (messages: Prompt) => boolean; reserve: (messages: Prompt) => Promise<void> };
-type Call = { custom?: boolean; controller: AbortController; scope: string; name: Task; valid: () => boolean; anchor?: string; adaptationDiscussion?: AdaptationDiscussion };
+type Call = { custom?: boolean; controller: AbortController; scope: string; name: Task; valid: () => boolean; anchor?: string;
+  systemPromptVersion: SystemPromptVersion; adaptationDiscussion?: AdaptationDiscussion };
 type State = {
   globals: Globals; activity: Activity; source?: Source; derived: Derived; drafts: Drafts;
   driveStatus?: string;
@@ -334,6 +337,7 @@ export class Session {
   }
 
   get snapshot() { return this.state; }
+  get systemPromptVersion() { return resolveSystemPromptVersion(this.state.globals.settings.systemPromptVersion); }
   getSnapshot = () => this.state;
   subscribe = (listen: () => void) => { this.listeners.add(listen); return () => this.listeners.delete(listen); };
   busy(task: Task) { return this.calls.has(task); }
@@ -1127,6 +1131,7 @@ export class Session {
         proposals: undefined, anchor: message.anchor ? copyAnchor(message.anchor) : undefined, idea: message.idea ? ideaIds.get(message.idea) : undefined,
       }));
       return { ...fresh, ...(options.background !== false && remapBackground(original, storyIdRemapper())), foundation: original.foundation, partnership: structuredClone(original.partnership), facts: original.facts.map(fact => ({ ...fact, id: id() })),
+        ...(kind === 'story' && original.kind === 'story' && original.writingInstructions !== undefined && { writingInstructions: original.writingInstructions }),
         ideas, turns, writing, directions: kind === 'story' ? original.directions.filter(direction => !direction.consumed)
           .map(direction => ({ ...direction, id: messageIds.get(direction.id) ?? id() })) : [],
         released: turns.slice(0, -1).map(turn => turn.version) };
@@ -1258,6 +1263,7 @@ export class Session {
           settings.newStorySetupDismissedRevision, current.newStorySetupDismissedRevision),
         personality: pick(baseline.personality, settings.personality, current.personality),
         participation: pick(baseline.participation, settings.participation, current.participation),
+        systemPromptVersion: pick(baseline.systemPromptVersion, settings.systemPromptVersion, current.systemPromptVersion),
       } };
     }, undefined, showFailure && (error => {
       const message = error instanceof Error && error.name === 'QuotaExceededError'
@@ -1338,6 +1344,90 @@ export class Session {
       }
       this.error(error);
       return false;
+    }
+  }
+
+  async saveWritingInstructions(scope: string, baseline: string | undefined, draft: string) {
+    const guard = () => !this.closing && !this.navigating && this.state.source?.id === scope && !this.state.driveConflicts[sourceKey(scope)];
+    const stale = 'The saved story or writing instructions changed. Copy your draft before reopening the editor.';
+    if (this.readOnly) throw new Error('Open the editable tab to save writing instructions.');
+    if (!guard() || this.state.source?.kind !== 'story') throw new Error(stale);
+    if (this.unsavedEdit) throw new Error('Retry or discard the other unsaved edit before saving these instructions.');
+    const instructions = savedWritingInstructions(draft);
+    try {
+      await this.queueChange<Source>(sourceKey(scope), current => {
+        if (current.kind !== 'story' || savedWritingInstructions(current.writingInstructions) !== baseline) {
+          throw new DOMException(stale, 'InvalidStateError');
+        }
+        if (instructions === current.writingInstructions) return current;
+        const next = { ...current, writingInstructions: instructions };
+        if (instructions === undefined) delete next.writingInstructions;
+        return next;
+      }, guard, true);
+    } catch (error) {
+      if (error instanceof DOMException && ['AbortError', 'InvalidStateError'].includes(error.name)) throw new Error(stale);
+      throw new Error(error instanceof Error && error.name === 'QuotaExceededError'
+        ? 'The browser reported a storage limit. Free up space and try saving again.'
+        : 'The writing instructions could not be saved. Try again.');
+    }
+  }
+
+  instructionReviewBasis(scope: string) {
+    const { source, globals: { settings }, driveConflicts } = this.state;
+    if (this.readOnly || this.closing || this.navigating || source?.id !== scope || source.kind !== 'story' || driveConflicts[sourceKey(scope)]) return;
+    return { foundation: source.foundation, partnership: source.partnership, instructions: source.writingInstructions, settings,
+      connectionIssue: this.aiConnectionIssue };
+  }
+
+  previewInstructionAnalysis(scope: string, draft: string) {
+    const basis = this.instructionReviewBasis(scope);
+    if (!basis) throw new Error('Resolve any sync conflict and open the saved story in an editable tab.');
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) throw new Error('Connect to the internet to analyze. You can still save locally.');
+    const connection = this.captureConnection('instruction-analysis', true);
+    return this.prepareInstructionAnalysis(basis, draft, connection).foundation;
+  }
+
+  private prepareInstructionAnalysis(basis: NonNullable<ReturnType<Session['instructionReviewBasis']>>, draft: string, { model, key }: CapturedConnection) {
+    const keys = [...this.providerSecrets, key];
+    return instructionAnalysisPacket(basis, resolveSystemPromptVersion(basis.settings.systemPromptVersion), draft, model,
+      content => this.diagnostics.redact(content, keys));
+  }
+
+  async analyzeWritingInstructions(scope: string, draft: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (this.busy('instruction-analysis')) throw new Error('An instructions review is already running.');
+    const basis = this.instructionReviewBasis(scope);
+    if (!basis) throw new Error('Open the saved story in an editable tab to review instructions.');
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) throw new Error('Connect to the internet to analyze. You can still save locally.');
+    const captured = this.captureConnection('instruction-analysis', true);
+    const prepared = this.prepareInstructionAnalysis(basis, draft, captured);
+    const unchanged = () => same(basis, this.instructionReviewBasis(scope));
+    const call = this.start('instruction-analysis', scope, unchanged);
+    call.custom = Boolean(captured.custom);
+    const active = AbortSignal.any([signal, call.controller.signal, this.lockSignal]);
+    const release = () => this.finish(call);
+    active.addEventListener('abort', release, { once: true });
+    const unsubscribe = this.subscribe(() => {
+      if (!call.controller.signal.aborted && !unchanged()) call.controller.abort();
+    });
+    try {
+      active.throwIfAborted();
+      const { model, key, custom } = captured;
+      custom?.check(custom.endpoint, key);
+      const response = await this.complete({ model, key, custom, task: call.name, messages: prepared.messages, signal: active });
+      active.throwIfAborted();
+      if (!call.valid()) throw new DOMException('Review superseded', 'AbortError');
+      const advice = decodeInstructionAdvice(this.diagnostics.redact(response, [...this.providerSecrets, key]));
+      return { advice, foundation: prepared.foundation };
+    } catch (error) {
+      active.throwIfAborted();
+      if (error instanceof IncompleteStructuredResponse) throw new Error('The AI could not finish the review. Try again with shorter instructions, or save your draft.');
+      if (error instanceof TypeError) throw new Error('Could not reach the AI provider. Check the connection and try again.');
+      throw new Error(error instanceof Error ? this.diagnostics.clean(error.message, this.providerSecrets) : 'The review did not finish. Try again.');
+    } finally {
+      unsubscribe();
+      active.removeEventListener('abort', release);
+      release();
     }
   }
 
@@ -1513,13 +1603,13 @@ export class Session {
     this.pendingAdaptationPlan = undefined;
   }
 
-  private async adaptationModel(captured: CapturedConnection) {
+  private async adaptationModel(captured: CapturedConnection, version: SystemPromptVersion) {
     const { model, custom } = captured;
-    const identity = JSON.stringify([model.provider, wire(model, 'background-analysis', []), custom?.endpoint]);
+    const identity = JSON.stringify([model.provider, wire(model, 'background-analysis', []), custom?.endpoint, ...(version === '2.2' ? [version] : [])]);
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity));
     return { fingerprint: Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join(''),
       label: this.diagnostics.clean(`${providers[model.provider].label} · ${model.id}`, this.providerSecrets),
-      budget: backgroundInputBudget(model, 'background-analysis') };
+      budget: backgroundInputBudget(model, 'background-analysis'), ...(version === '2.2' && { systemPromptVersion: version }) };
   }
 
   async prepareAdaptation(scope: string, options: AdaptationOptions) {
@@ -1530,7 +1620,7 @@ export class Session {
     const generation = ++this.adaptationPlanGeneration;
     this.pendingAdaptationPlan = undefined;
     const captured = this.captureConnection('background-analysis', true);
-    const model = await this.adaptationModel(captured);
+    const model = await this.adaptationModel(captured, this.systemPromptVersion);
     const snapshot = this.state.sourceCollection;
     const source = this.state.source;
     if (!snapshot || source?.id !== scope) throw new Error('Save a source collection before preparing an analysis plan.');
@@ -1561,6 +1651,7 @@ export class Session {
     }
     this.discardAdaptationPlan();
     const captured = this.captureConnection('background-analysis', true);
+    const version = this.systemPromptVersion;
     const chain = id();
     const controller = new AbortController();
     const current = () => {
@@ -1574,7 +1665,7 @@ export class Session {
     let call: Call | undefined;
     try {
       await this.settled();
-      const model = await this.adaptationModel(captured);
+      const model = await this.adaptationModel(captured, version);
       if (plan.recipe !== corpusRecipe || snapshot !== this.state.sourceCollection || snapshot.version !== plan.manifestVersion ||
           snapshot.manifest.revision !== plan.collection || model.fingerprint !== plan.model.fingerprint ||
           (this.state.adaptationDraft && !same(plan.options, { ...this.state.adaptationDraft, intent: this.state.adaptationDraft.intent.trim() })) || !current()) {
@@ -1665,7 +1756,7 @@ export class Session {
         } else {
           const stage = step.kind === 'read' ? 'Reading source passages' : 'Consolidating findings';
           this.emit({ adaptationRun: { chain, stage: step.kind === 'read' ? `Reading ${rangeLabel(manifest, step.ranges[0])}` : stage } });
-          const prepared = step.kind === 'read' ? extractionPacket(step, manifest) : reductionPacket(step, await load(step.children));
+          const prepared = step.kind === 'read' ? extractionPacket(step, manifest, version) : reductionPacket(step, await load(step.children), version);
           const { value, trace, checkpoint } = await study(prepared, step, stage);
           await checkpoint(current => {
             const evidence = current.evidence!;
@@ -1763,6 +1854,7 @@ export class Session {
     if (!scope || this.state.source?.id !== scope || this.closing || this.readOnly || this.navigating ||
         this.state.driveConflicts[sourceKey(scope)] || this.sourcePreparation) return;
     this.cancelBackground();
+    const version = this.systemPromptVersion;
     const intent = this.backgroundIntent;
     const chain = id();
     this.emit({ backgroundError: undefined, backgroundRun: { chain, stages: [] } });
@@ -1800,7 +1892,7 @@ export class Session {
           completeStage('failed');
           throw error;
         }
-      }, parallelAnalysisLimit(captured.model));
+      }, parallelAnalysisLimit(captured.model), version);
       if (running.valid()) this.emit({ backgroundCandidate: candidate });
     } catch (error) {
       if (!this.closing && this.state.source?.id === scope && this.backgroundIntent === intent && (!call || call.valid())) {
@@ -1985,10 +2077,10 @@ export class Session {
     });
   }
 
-  private start(name: Task, scope: string, sourceCheck: () => boolean, anchor?: string): Call {
+  private start(name: Task, scope: string, sourceCheck: () => boolean, anchor?: string, systemPromptVersion = this.systemPromptVersion): Call {
     this.cancel(name);
     const controller = new AbortController();
-    const call: Call = { controller, scope, name, anchor, valid: () => !this.closed && !controller.signal.aborted &&
+    const call: Call = { controller, scope, name, anchor, systemPromptVersion, valid: () => !this.closed && !controller.signal.aborted &&
       this.calls.get(name)?.controller === controller && this.state.source?.id === scope && sourceCheck() };
     this.calls.set(name, call);
     this.emit();
@@ -2028,10 +2120,12 @@ export class Session {
     const redact = (text: string) => this.diagnostics.redact(text, [...this.providerSecrets, key]);
     const candidate = this.state.backgroundCandidate;
     const context = { ...participation, backgroundBudget: backgroundInputBudget(model, task),
+      systemPromptVersion: call.systemPromptVersion,
       ...(task === 'discuss' || task === 'brainstorm' ? { currentViewpoint: this.selectedViewpoint(source),
         briefCandidate: this.discussingCandidate === candidate?.id ? candidate : undefined,
         adaptationDiscussion: call.adaptationDiscussion } : {}),
     };
+    if (task === 'instruction-analysis') throw new Error('Instruction reviews use their own request path.');
     const prepared: ReturnType<typeof packet> = background ?? packet(task, source, this.state.derived, input, current, extra, context);
     const before = { turns: source.turns.length, derivedBatches: compatibleBatches(source, this.state.derived).length, founded: Boolean(source.foundation) };
     const dispatch = async (attempt?: Trace['attempt'], prompt: Prompt = prepared.messages, onText?: (text: string) => void) => {
@@ -2292,8 +2386,9 @@ export class Session {
         this.diagnostics.observation(observation.trace, 'captured');
       }
       const related = revision && turnDiscussion(current, retained!);
-      const promptSource = related ? { ...current, turns: current.turns.slice(0, -1),
-        writing: current.writing.filter(message => message.id === revision?.discussion || !related.has(message.id)) } : current;
+      const promptSource = { ...current, writingInstructions: source.writingInstructions,
+        ...(related && { turns: current.turns.slice(0, -1),
+          writing: current.writing.filter(message => message.id === revision?.discussion || !related.has(message.id)) }) };
       const editorial: EditorialRequest | undefined = revision && (revision.action === 'edit'
         ? { action: 'edit', instructions: revision.instructions, previousReply: retained!.prose }
         : { action: 'retry', instructions: revision.instructions });
@@ -2336,7 +2431,7 @@ export class Session {
       await this.checkpointRecovery(revision ? finishRevision(this.state.drafts, revision, version) :
         { retry: undefined, partial: '', ...(clearStory ? { story: '' } : {}) }).catch(error => this.error(error));
       if (!this.navigating && !this.closing && this.state.source?.id === scope && latest(this.state.source.turns)?.version === version) {
-        void this.post(turn);
+        void this.post(turn, false, call.systemPromptVersion);
         this.schedule();
       }
     } catch (error) {
@@ -2350,7 +2445,7 @@ export class Session {
     } finally { this.finish(call); }
   }
 
-  private async post(turn: Turn, explicit = false) {
+  private async post(turn: Turn, explicit = false, version = this.systemPromptVersion) {
     const source = this.state.source;
     if (!source || this.navigating || this.closing) return;
     try { await this.settled(); } catch (error) { this.error(error, turn.operation ?? turn.version); return; }
@@ -2361,7 +2456,8 @@ export class Session {
         this.lastNarrativeRequest.version === turn.version) return;
     const current = this.state.source;
     const authority = this.postAuthorityRevision;
-    const call = this.start('post', source.id, () => this.postAuthorityRevision === authority && latest(this.state.source?.turns ?? [])?.version === turn.version, turn.version);
+    const call = this.start('post', source.id, () => this.postAuthorityRevision === authority && latest(this.state.source?.turns ?? [])?.version === turn.version,
+      turn.version, version);
     const key = turn.operation ?? turn.version;
     const author = byId(current.writing, turn.discussion ?? '');
     const gate = postGate(current, Date.now(), author);
