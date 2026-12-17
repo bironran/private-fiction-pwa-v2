@@ -1,6 +1,8 @@
 # 08 · Diagnostics and partial usage statistics
 
-Deferred, independent. Keep all new controls and measurements in Diagnostics. Ordinary writing remains clean.
+Historical design. For current behavior see the [accepted specification](../../SPEC.md).
+
+Keep all new controls and measurements in Diagnostics. Ordinary writing remains clean.
 
 ## Session detail
 

@@ -1,6 +1,8 @@
 # 05 · When an idea starts and how long it lasts
 
-Deferred until scenes are usable. Keep Now, Later and Done as the familiar lifecycle. Scheduling refines Later. The existing duration starts only when an idea becomes active.
+Historical design. For current behavior see the [accepted specification](../../SPEC.md).
+
+Keep Now, Later and Done as the familiar lifecycle. Scheduling refines Later. The existing duration starts only when an idea becomes active.
 
 ## One simple path, optional detail
 

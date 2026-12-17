@@ -50,7 +50,7 @@ async function serializedPackets(source = makeStory(), version?: SystemPromptVer
   return baseline;
 }
 
-test('v2.1 preserves serialized requests from before prompt selection and custom instructions', async () => {
+test('v2.1 preserves first Edit, Retry, and ordinary Narrative alongside the updated Coauthor and Memory contracts', async () => {
   const baseline = await serializedPackets();
   const actual = Object.fromEntries(Object.entries(baseline).map(([task, body]) => [task, digest(body)]));
   expect(actual).toMatchInlineSnapshot(`
@@ -58,15 +58,15 @@ test('v2.1 preserves serialized requests from before prompt selection and custom
       "Characters & relationships": "ae0df93ba387f7428797bca284ec0eb76dcbec525b0c3f83d355a32ebdea09bc",
       "Editorial integration": "5a07a5802e0bedd71e70b3c9d27797d02e1a26a99740fa9fa4bcdad6b4979eac",
       "Identify supplied material": "3166b9f08baa962def8e3d3caf1eaa027c842f0a1ab198f9093fffe4afdd59a8",
-      "brainstorm": "6ec15258f68770970d66c05b9fb8b9f08123f0ba525f507b09c889078b334741",
+      "brainstorm": "2b7f7428ba7e7df44789131a0c8b354dc1c6cfc4f2beaec68bacf587619e59be",
       "continue": "042d720c9395fc019bb4c4fb22bc65bef6b3570d5808c811982a003b16c47cdb",
-      "discuss": "efa06117e33e8ae06b791e16ccd944b5383c75808d4d2f48dfee61e0a9770cb1",
+      "discuss": "2895701cac74daa03a8c3aba5d1dcbfd089131d10455f818e753c4367ba5eac3",
       "edit": "9db8b1fe9b8861aaa56fa2a826bcec7682b5529a7309ce45f37bb011cd203d18",
       "generator": "341ad921f3f3f1850f2b32fa1cfa8ac33c5857efa024bfb1a32d30c8a7ef8d0f",
-      "memory": "dff226fa038f4e7102d684237d9d786477d4e023f53251d75e05206498adb500",
+      "memory": "85473efa5e14a66ea0c460005b5bc2cda9905c7dbd1c1959bf3f74577646f0ae",
       "names": "80c642ae25f35d3c6b44687a5bbe2a3da3a2e2bd03b02d65abcf191c3a2353d6",
       "narrative": "5c64584ed457666fe9c9871cb4a98d69fecfabeeb95bdaba35554302be538e3d",
-      "post": "d3878e415d2d3767f9beba87f6e06bad97aa4b2f2adfe0fc8588977393e2f870",
+      "post": "76450ef39a7d7355d8a961f0a523c54c0310f5e4956e137ea697168f3e609083",
       "retry": "7f321c0bedddfbd335523e66b88dc483d3059ef8bbcfd0d5609d8112722ff2eb",
       "summary": "da6c63ab8be4640f254169fd3be6452c0420fa7e5fba0205a6d25a27857217e2",
     }

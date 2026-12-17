@@ -127,9 +127,25 @@ If the discussion save fails, retain both drafts and do not dispatch the narrati
 
 **Write**, **Instruction** and **Revise** share the Story composer. Write, Instruct and Continue are the three forward submit labels. In Revise, the Story composer holds a separate optional instruction for the latest reply and displays that turn’s original viewpoint. **Edit** revises the reply using its full retained text as a candidate. **Retry** writes a fresh alternative from the same prefix and original contribution. Both use the same Narrative task and leave the unsent Coauthor draft available. **direct edit** opens Edit turn and **Remove** previews removal of the latest turn and its related Writing discussion (S07). The Guide covers these controls under Writing your story and explains how they interact with Coauthor drafts.
 
+Repeated **Edit** requests for the same reply can use earlier rejected alternatives and their corrections in order. The latest correction takes precedence.
+
 ### One-turn direction without OOC
 
 A direct request such as “For the next reply, slow down and stay with her reaction” belongs in Coauthor. A visible scoped receipt shows “Next reply.” It is consumed only by a successful matching narrative save—not by a failed attempt or a request that was cancelled before publication. Longer-lived guidance belongs in Memory or an active idea.
+
+### Scene boundaries
+
+An existing Post request may propose a new scene where the dramatic situation changes. It selects a request-local position in the retained contribution or reply. The divider and quiet Coauthor notice can appear as soon as compatible evidence is saved in 2.2. A cut can occur inside a turn without making a second exchange or releasing prose to automatic Memory. Coauthor actions → **Mark scene** provides manual placement. Use **Edit boundary** to move, title or remove a boundary. Removal joins the ranges and preserves all prose. A late result can affect future requests only. A superseded or cancelled Post can leave a gap.
+
+Scenes have stable IDs and half-open ranges ordered by retained prose. Author changes and suppression of earlier positions are saved in 2.1. A changed source may leave a manual position awaiting repair. Compatible historical Memory boundaries remain readable. An optional Post field can be ignored independently of conversation and ideas.
+
+### Idea timing and Director instructions
+
+**When…** records an optional start condition while keeping an idea Later. The writer can choose Later this scene, Next scene, an upcoming scene, Later in the story, or Someday / Maybe. Ask me first is the default. An explicitly approved Next scene rule can become eligible when its first resolved successor becomes current. A named occasion can receive a review suggestion based on a retained passage. Maybe stays manual. Scheduled spoilers stay outside ordinary active context. A deliberately linked discussion can include the selected item.
+
+A forward request captures the bounded effective selection. A scheduled idea starts when a reply using it is durably saved. Failures and cancellation preserve the waiting state. Three-turn duration counts retained forward turns. A revision keeps the same logical turn. Expiry leaves the idea visible for review and deliberate reactivation.
+
+A **Director instruction** guides how to tell a passage. It uses the same timing and duration controls. Coauthor suggestions require explicit review in Writing and Brainstorm. Active instructions travel in a dedicated Narrative field and do not participate in plot fulfillment. For a replacement, the earlier instruction stays active until the successor takes effect. The combined source save checks both revisions, retires the predecessor and starts the successor together. A failed or stale replacement preserves the current instructions. Undo compares both resulting revisions. Expiry does not revive an earlier instruction.
 
 ### Pacing and continuity
 
@@ -226,6 +242,8 @@ On valid structured Brainstorm idea output, create/update the corresponding save
 ### Create a story or reusable story generator
 
 The Library offers **Import**, **New story**, and **New story generator** above both shelves, including when the Library is empty. On wide layouts the heading and all three actions share one row. On narrow layouts, Import stays beside the heading and the creation actions share a second row at equal widths. **New generator** is the shorter visible label and **New story generator** remains its accessible name.
+
+Stories and generators have independent one-level folders. Items can be moved, favorited, archived, restored or deleted through their Library actions. Removing a folder puts its items in Unfiled. Sort by recent update, last written, last opened, title or creation. Counts and times are approximate where available. Word counts include retained Write contributions and original prose, with a Unicode word matcher when the browser lacks a word segmenter. Filing uses the catalog alone. Portable story and library files omit filing metadata, and imports create unfiled items.
 
 **New story** asks for a title. **Create story** opens Writing with optional setup for POV and agency, Coauthor, Foundation and existing material. The **Story setup…** menu remains available after dismissal. The saved **Show setup for new stories** setting applies to the current revision of setup. Existing stories, restores, forks and generator-created stories open directly. **New story generator** asks for a title and optional existing text for the opening. **Create generator** opens the reusable project in Brainstorm with **Prepare your story**. Both dialogs offer **From character card…**, which preserves the destination and opens the relevant setup after creation. Creation is disabled in a read-only tab.
 
@@ -338,6 +356,12 @@ Give each extraction a monotonically ordered request generation and exact founda
 
 The current extraction gathers explicitly named characters for POV suggestions. Opening **POV & agency** also looks for names in saved Background and compatible Brief sections, even with an empty Foundation. The author selects which suggestions to add and assigns ownership. The Memory pane’s **Show extracted information** displays the current suggestions. Extract stable fields once per relevant settled change, not per narrative turn. Do not convert every sentence into a permanent fact merely because a schema permits it. Author instructions such as “keep dialogue terse” remain guidance, not fictional world events.
 
+### Scenes and planning
+
+**Remembered details → Scenes** lists current and completed scenes, their retained ranges and compatible closing summaries. Start and End jump to the corresponding prose. Back returns to the source row. A completed scene may have no summary, and the author can edit, suppress or review the summary separately from its boundary. An edited summary applies to its exact range. A changed range preserves its earlier text for review.
+
+**Let’s plan** focuses Writing Coauthor and attaches the chosen scene to a later deliberate Discuss. It preserves the current draft, supports clearing the target, and can insert an opening question into an empty composer on request.
+
 ### Direct correction of derived memory
 
 Editing an extracted fact creates a durable author correction or suppression in 2.1. Rebuilding or deleting 2.2 must not lose that correction. A user may explicitly change or remove the correction later. Foundation edits that conflict with an explicit correction should show that disagreement rather than silently deciding which author instruction to forget.
@@ -364,7 +388,7 @@ An exchange consists of the authored input or instruction and its retained narra
 
 ### A single coalescing worker
 
-Batch extraction, scene changes, updates and lifecycle in one model request over eligible material and relevant existing memory. Do not create a request per fact or an independent scene-boundary call. Begin with batches of roughly two to four eligible exchanges, then adjust against measured latency and quality; this size is a diagnostic starting point, not a product setting.
+Batch extraction, eligible scene closures, updates and lifecycle in one model request over eligible material and relevant existing memory. Do not create a request per fact or an independent scene-boundary call. Begin with batches of roughly two to four eligible exchanges, then adjust against measured latency and quality; this size is a diagnostic starting point, not a product setting.
 
 Foreground requests take priority. Only the open story owns a worker. Queues, partial candidate buffers and retry timers live in session memory. Saved completed coverage lives in 2.2 so reload need not repeat successful work. An explicit rebuild can run on the selected story, still leaving its newest exchange protected by default. Save a pending rebuild identifier in stream 3 before replacing derived memory. Resume on reopening the story and use completed coverage in 2.2 to skip batches already saved. Disable the rebuild control while work is in progress. An interrupted request can be repeated and a failed rebuild can be resumed.
 
@@ -376,7 +400,9 @@ Appending newer prose does not invalidate work based on older unchanged sources.
 
 The memory worker interprets released, retained exchanges. Write input contributes to fiction. Instruct input records the direction for its own exchange. Prior prose supplied for scene comparison is outside the new coverage. The worker receives no discussion or transient Post observation. Its optional `lasting` flag expresses retrieval priority for details likely to help across scenes, such as enduring relationships, persistent world rules or unresolved commitments. Useful temporary facts are saved too. The existing selector tries lasting notes first, the first twelve retained notes next, and then the newest remaining notes within a 28,000-character estimate. It presents selected notes in their retained order. An update that omits the flag preserves its prior value. Source invalidation, author corrections, and ordinary updates and retirement apply at either priority.
 
-Memory assigns case-sensitive request-local references `Segment1`, `Segment2` and so on in batch order, with the same mapping on a second chance. The zero-based `part` describes the position within an exchange. Optional `sceneStarts` accepts up to three exact supplied references to first parts with preceding prose. A start requires a meaningful break in the dramatic situation. Missing, invalid or ineligible references leave the scene continuing. Within a bounded array, keep each valid reference once. Ignore a malformed or oversized field. Otherwise valid memory and coverage are saved without an error or extra request. Persist only resolved retained turn versions and existing source dependencies. A compatible saved boundary can end the eligibility of an idea scoped to This scene. A missed boundary can leave that idea eligible longer, and fulfillment remains the author's decision.
+Memory assigns request-local references such as `Segment1` in batch order, with the same mapping on a second chance. The zero-based `part` locates a segment within its exchange. A scene break annotation points to the portion of the current segment that actually contains the cut. An ordinary batch can also supply one completed scene for summary, using exact spans and bounded already-covered prose. The closing boundary and its included passages must be eligible. A missing or invalid summary leaves ordinary notes and coverage intact and does not schedule a separate request.
+
+Record attribution and evidence when they matter for character knowledge. A private report is evidence that it was made and who heard it. Lack of supplied evidence leaves other characters' knowledge open. Reconsider temporary states when supported by retained prose and preserve injuries, open promises and lasting consequences until evidence changes them. Character knowledge remains model guidance. Other supplied sources can independently disclose the same fact.
 
 > If 2.2 is missing, corrupt or behind: continue with author-owned material and available recent prose. Disclose a meaningful continuity gap, not every normal one-turn delay. Rebuilding must not become a mandatory full-story call on the foreground path.
 
@@ -395,6 +421,8 @@ Keep deliberate author decisions safe while removing the consequences of discard
 | Cancel a request | Stop generation where supported. Partial text is a local recoverable draft, not committed story and not a synced diagnostic record. |
 | Retry a save / action | Reuse the operation identity so the same response, accepted idea or memory delta cannot be applied twice. |
 | Fork / Save as | Copy the current story, or the selected retained prefix, into a new independent story with an editable unique title; keep the source unchanged. See below. |
+
+An Edit adds its rejected candidate and correction to the unlocked session after the replacement saves. A dispatched Retry or forward request, a changed timeline, leaving the story or locking ends the sequence. A failed Edit keeps the prior sequence. Repeating an interrupted enriched Edit uses its original operation only while the same sequence is available. After reload, an explicit Edit has a fresh operation and the retained candidate. An over-budget attempt preserves every pair and the saved story.
 
 ### Fork / Save as
 
@@ -560,7 +588,7 @@ Encryption headers, local recovery records and the durable sync outbox are infra
 
 The save error offers **Back up saved writing…** when the browser rejects a write for quota. Report that failure separately from estimated low space. The device-only encrypted backup reads the saved, readable story and memory data without flushing edits, writing to the vault or fetching uncached data from Drive. **Copy unsaved input…** makes retained text available separately and keeps the edit available for retry.
 
-A plaintext story or library export includes the selected source and one compact 2.2 snapshot. Custom writing instructions are omitted from plaintext exports and included in encrypted backups. Backups that contain these instructions use encrypted format version 3 so older readers can reject them before import. Keep memory linked to retained passage versions, including completed coverage, changes and retirements needed for source edits, scene boundaries, idea fulfillment, extracted foundation fields and saved Brainstorm summaries. Drop incompatible batches and device rebuild state. Import remaps linked identities and commits the new library entry, source and memory together. Older exports can restore the source they contain. Device drafts, credentials and diagnostics stay out of portable exports. Vault and backup creation accept any nonempty passphrase with matching confirmation.
+A plaintext story or library export includes the selected source and one compact 2.2 snapshot. Custom writing instructions are omitted from plaintext exports and included in encrypted backups. Backups that contain these instructions use encrypted format version 3. Files carrying scene or timing authority, Director instructions or new scene Memory use JSON format 2 or encrypted backup format 4. Earlier readers reject these files before import. Catalog heads with filing and story heads with the new authority fields authenticate the newer record format, so older app versions cannot silently write back a truncated reading. Upgrade other editing devices before using the new fields. Keep memory linked to retained passage versions, including completed coverage, changes and retirements needed for source edits, scene boundaries, idea fulfillment, extracted foundation fields and saved Brainstorm summaries. Drop incompatible batches and device rebuild state. Import remaps linked identities and commits the new library entry, source and memory together. Older exports can restore the source they contain. Device drafts, credentials and diagnostics stay out of portable exports. Vault and backup creation accept any nonempty passphrase with matching confirmation.
 
 The beta gate offers direct local vault copies. A copy from main to beta includes the saved main API keys under the beta passphrase. The review lists stories and generators whose source or known saved Memory is missing locally. The writer can confirm a copy of the available items. Custom endpoint approval is local to each vault. A copy from beta to main transfers the library while retaining main’s complete settings, or uses defaults for a new main vault. The back-copy verifies that the served main release can read the library. Clearing local beta requires confirmation and a writer lock. It clears the selected beta vault and its local drafts by identity.
 
@@ -625,9 +653,11 @@ Create and verify the replacement state for this stream, publish its checkpoint,
 
 ### Local drafts and interrupted generation
 
-Keep unsubmitted drafts in the unlocked session. Submitted retry captures, useful partial narrative output and removal or rollback recovery use bounded encrypted device-local records. Only deliberately retained source is synced. When a reply is retained, move it into the durable source transaction and clear the superseded draft. After reload, resubmission of an interrupted request requires an explicit retry.
+Write, Instruction, both Coauthor composers and revision text have independent buffers. By default, unsent text stays in the unlocked session. **Settings → This device** offers encrypted recovery for up to 20 recently edited items and an independent option to resume the last open item. A writer lease is required. Recovery is local and excludes the private Edit sequence. Stale forward or revision text requires review before reuse. Turning recovery off clears its encrypted copies and preserves ordinary submitted recovery. The resume hint uses opaque identity and workspace, and only opens locally available compatible material without pending submitted recovery. Choosing Library clears the hint.
 
-The Revise selection, last forward mode and revision instructions are local to the story. Revision instructions target an exact logical turn and version. Review is required before reusing instructions on a different version. Forward and revision retry captures are independent. Repeating the same failed revision intent reuses its operation ID. Durable replacement clears its captured instructions and preserves newer text. Recovery for Remove is device-local and excluded from transfers, as are the revision draft and its retry capture.
+Submitted retry captures, useful partial narrative output and removal or rollback recovery use bounded encrypted device-local records. Only deliberately retained source is synced. When a reply is retained, move it into the durable source transaction and clear the superseded draft. After reload, resubmission of an interrupted request requires an explicit retry.
+
+The Revise selection, last forward mode and revision instructions are local to the story. Revision instructions target an exact logical turn and version. Review is required before reusing instructions on a different version. Forward and revision retry captures are independent. Repeating the same failed revision intent reuses its operation ID while the captured request remains applicable (S07). Durable replacement clears its captured instructions and preserves newer text. Recovery for Remove is device-local and excluded from transfers, as are the revision draft and its retry capture.
 
 > No-change activity should be nearly silent: reading, opening a panel, an idle worker and viewing diagnostics do not create author revisions or remote writes. Opening a story may change stream 3 and resume pending 2.2 work, not 2.1. Stable packs should remain byte-identical across unrelated edits.
 
@@ -765,6 +795,14 @@ Explain the smallest causal chain needed to understand what happened. Do not tur
 
 “Copy with content” includes the selected ordinary action’s material request/response and source excerpts, with a clear privacy warning. It still excludes passwords, keys, tokens, authorization headers and hidden reasoning. The same action can offer a file export for long chains. Copy/export requires an explicit user action and works from session observations.
 
+Edits with earlier alternatives keep timings, usage and outcome in Diagnostics. Their request, response and provider error content are omitted from diagnostic details and exports, and their incomplete prose stays out of encrypted device recovery.
+
+### Request estimate and observed usage
+
+**Preview estimate** uses current context selection and shows categories, approximate sizes and omissions. It does not dispatch, save, or use up a pending direction or schedule. **Sent request** retains the ordinary captured action detail. Provider elapsed is measured from dispatch through the transport result or cancellation. For visible narrative, first text uses the same start. Action elapsed includes the local result for instrumented actions. Throughput uses reported output tokens per provider second with positive elapsed time.
+
+Usage totals count observed provider attempts and show reported sample coverage, including actual reported zeros. The device may keep compact per-task numeric totals when the same item's ordinary encrypted recovery record already needs a save. Pending observations can be lost on lock. Counts never schedule a write, sync, or enter a story export. Direct connection tests and instruction reviews are outside the measured dispatch path.
+
 ### Integrated entry points
 
 Turn actions open the relevant narrative/Coauthor chain. An accepted card links to its proposal and saved delta. Display “not captured / evicted” when original evidence is unavailable.
@@ -799,7 +837,7 @@ Test the behavior a writer experiences, and distinguish mechanical correctness f
 | A03 | Rapid foundation edits, out-of-order calls | Debounce edits; cancel/fence old extraction; newest raw document reaches the next request; earlier result cannot overwrite later admission. |
 | A04 | Revise / edit / remove / rollback / fork | Edit and Retry replace one exact version and preserve its input, viewpoint and independent drafts. Remove and local restore carry exact related discussion alongside the turn. Accepted decisions survive. Forks are independent. Turn 12 stays protected until forward turn 13 is admitted and locally saved. |
 | A05 | Delete or corrupt 2.2 | Writing and source save still work; continuity limitation is honest; rebuild respects corrections. |
-| A06 | Navigate, then reload or lock with a draft | Drafts survive navigation within the unlocked session. Reload and lock clear session text. Submitted recovery remains device-local and unknown AI sends require explicit retry. |
+| A06 | Navigate, then reload or lock with a draft | Drafts survive navigation within the unlocked session. Lock clears plaintext session text. Opt-in recovery restores applicable encrypted device drafts after unlock. Unknown sends require explicit retry. |
 | A07 | Clean and dirty unlock / open one of many stories | Clean reconnect produces zero remote mutations. Dirty reconnect drains existing obligations, verifies exact receipts and preserves divergence without opening unrelated bodies. Opening one story reads its 2.1 and may update 3 and eligible 2.2. |
 | A08 | Two devices / stale phone | Colliding author versions preserved; no resurrection after tombstone retirement; cosmetic loss stays cosmetic. |
 | A09 | Pack and stream isolation | Unchanged sealed packs remain unchanged; silent nonblocking 2.2 consolidation; rare 2.1 switch has momentary status. |

@@ -1,6 +1,8 @@
 # 06 · Director instructions as Ideas
 
-Deferred. Reuse [idea timing](05-idea-timing.md), existing Coauthor conversation and the Ideas editor. The feature gives direction about how to tell a scene without asserting that an event happened.
+Historical design. For current behavior see the [accepted specification](../../SPEC.md).
+
+Reuse [idea timing](05-idea-timing.md), existing Coauthor conversation and the Ideas editor. The feature gives direction about how to tell a scene without asserting that an event happened.
 
 ## Examples
 

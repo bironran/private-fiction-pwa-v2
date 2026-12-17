@@ -1,5 +1,7 @@
 # Engineering status
 
+- The ordered writing improvements add session-only Edit history, Library filing and opt-in device continuity, editable scenes and closing summaries, scheduled ideas and Director instructions, attributed automatic Memory and request estimates with partial usage. Scene detection reuses Post and closing summaries reuse delayed Memory. Story Parts remains deferred. Dialogue coloring remains an offline study.
+
 - Discover and the Guide link to two standalone interactive demos. Each production build copies the static demo directory, and the app worker leaves demo requests to the network. [Implementation and local verification](DEMOS.md).
 - Writing and Brainstorm share Coauthor and one model setting. Settings and the offline Guide share the AI connection form. It offers Venice, OpenRouter, Hugging Face, NanoGPT and a Custom HTTPS endpoint, with optional generation parameters and a deliberate connection test. Story POV settings use the same examples as the Guide.
 - Unsubmitted composer text and editor changes stay in the unlocked session. Foundation and generator Opening have separate saves. Brainstorm suggests a summary and generates it on request. Mode switches, POV selection and opening library items perform no saves on their own. The next story save carries the selected POV and the next catalog save carries any recent edit times.
@@ -16,6 +18,8 @@
 - Settings keeps v2.1 as the app default and offers v2.2 Beta across stories and generators. Each saved story can have custom prose instructions and an optional, cancellable AI review. Encrypted backups preserve the story instructions, and plain exports omit them. The storage contract advances so older stable readers cannot receive an incompatible direct copy from beta.
 
 ## Verification
+
+The writing improvements passed 231 offline unit and integration tests. The opt-in outbox benchmark passed separately. All 67 Chromium journeys and three local paired main/beta isolation journeys passed with intercepted provider and Drive traffic. The brass-ticket rehearsal checked the serialized Edit, scene closing evidence, a cancelled scheduled send, remapped authority and unchanged copied prose. Desktop and emulated phone screenshots were inspected in both themes. The study used synthetic stories. Live literary quality and physical-device behavior remain unmeasured.
 
 The main-to-beta copy change passed `npm run build` and `npm test` on Node 24, with 217 tests passed and one opt-in benchmark skipped. All three paired-vault Chromium journeys passed against matching builds with synthetic release metadata. A main catalog with an uncached generator and an available story verified the skipped-title warning, recovery backup before replacement, and reopen with the story’s saved Memory and update time. The main vault’s encrypted records were unchanged.
 

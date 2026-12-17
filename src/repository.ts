@@ -1,8 +1,9 @@
+import { continuityKey } from './continuity';
 import { environment } from './environment';
 import { customAuthorizationStorageKey } from './providerConfig';
 import { appendPublication, publicationKey, summarizePublication, syncKey, syncStream, type Publication, type PublicationWrites, type Snapshot, type SyncState, type PackRef, type Stream } from './syncState';
 import { makeVault, unlockVault, VaultCipher, type Envelope, type Header } from './crypto';
-import { emptyDerived, emptyDrafts, initialGlobals, same, type Activity, type Derived, type Drafts, type Globals, type Source } from './domain';
+import { emptyDerived, emptyDrafts, initialGlobals, same, usesSceneAuthority, type Activity, type Derived, type Drafts, type Globals, type Source } from './domain';
 import { SyncDiagnostics, syncFailure, type PendingStream, type SyncContext } from './syncDiagnostics';
 import { decodeRecord, encodeRecord } from './recordWire';
 import { corpusRecordKeys, restoreAdaptationOptions, type CorpusManifest, type CorpusRecord, type CorpusSnapshot } from './sourceAdaptation';
@@ -721,6 +722,7 @@ export class Repository {
     const envelope = await this.local.get<Envelope>(key);
     if (!envelope) {
       if (key.startsWith('2.2/')) return { revision: 0, value: emptyDerived() };
+      if (key === continuityKey) return { revision: 0, value: {} };
       if (key.startsWith('device/')) return { revision: 0, value: emptyDrafts() };
       throw new MissingSavedRecord('Saved record is missing');
     }
@@ -817,7 +819,10 @@ export class Repository {
       packs = [...(compact ? [] : current.packs ?? []), reference];
       records.push([packKey, await this.cipher.seal(packKey, revision, pack)]);
     }
-    records.push([key, await this.cipher.seal(key, revision, packs ? { packs } : value)]);
+    const protectedCatalog = key === globalsKey && ((value as Globals).folders !== undefined ||
+      (value as Globals).entries.some(entry => entry.folderId !== undefined || entry.favorite !== undefined || entry.archived !== undefined));
+    const protectedSource = Boolean(packs && usesSceneAuthority(value as Source));
+    records.push([key, await this.cipher.seal(key, revision, packs ? { packs } : value, protectedCatalog || protectedSource ? 2 : undefined)]);
     return { records, next: { revision, value, packs } };
   }
 

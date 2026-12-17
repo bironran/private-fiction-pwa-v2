@@ -349,7 +349,7 @@ test('desktop and phone profile restore selectively, keep both versions, and ope
   await phone.getByRole('button', { name: 'Choose Google account' }).click();
   await phone.getByLabel('Vault passphrase').fill(password);
   await phone.getByRole('button', { name: 'Unlock Drive vault' }).click();
-  await expect(phone.getByRole('button', { name: 'A lighthouse' })).toBeVisible();
+  await expect(phone.getByRole('button', { name: 'A lighthouse', exact: true })).toBeVisible();
   const phoneSynced = phone.getByRole('status', { name: 'Synced', exact: true });
   await expect(phoneSynced).toBeVisible();
   expect(fixture.events.filter(event => event.method === 'media').map(event => event.slot)).toEqual(['header', '1', '3']);
@@ -379,7 +379,7 @@ test('desktop and phone profile restore selectively, keep both versions, and ope
   const beforeDownload = await library.boundingBox();
   const request = phone.waitForRequest(req => sourceMedia(new URL(req.url())));
   try {
-    await phone.getByRole('button', { name: 'A lighthouse' }).click();
+    await phone.getByRole('button', { name: 'A lighthouse', exact: true }).click();
     await request;
     await expect(downloading).toBeVisible();
     await expect(downloading.locator('.mobile-status')).toHaveText('Downloading story…');

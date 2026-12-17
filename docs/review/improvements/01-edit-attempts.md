@@ -1,6 +1,8 @@
 # 01 · Edit across attempts
 
-Deferred. [Revise → Edit](../../SPEC.md#revise-the-latest-turn) already sends the current reply as its candidate. Extend repeated Edits to carry earlier attempts within the same revision sequence. The writer keeps typing ordinary corrections in the existing composer. No toggle, count, hint, notification, draft browser, extra button or variant selector.
+Historical design. For current behavior see the [accepted specification](../../SPEC.md).
+
+[Revise → Edit](../../SPEC.md#revise-the-latest-turn) already sends the current reply as its candidate. Extend repeated Edits to carry earlier attempts within the same revision sequence. The writer keeps typing ordinary corrections in the existing composer. No toggle, count, hint, notification, draft browser, extra button or variant selector.
 
 ## User experience
 

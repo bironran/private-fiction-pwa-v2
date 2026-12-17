@@ -90,7 +90,7 @@ function VaultGate() {
       const repository = existing ? await Repository.unlock(local, password) : await Repository.create(local, password);
       if (!existing) setVaultId((await local.header())?.vault ?? null);
       repository.observeSync();
-      const session = new Session(repository, await repository.globals(), await repository.read<Activity>(activityKey), undefined, lease.readOnly);
+      const session = new Session(repository, await repository.globals(), await repository.read<Activity>(activityKey), undefined, lease.readOnly, undefined, Boolean(navigator.locks));
       setPassword(''); setConfirmation('');
       setActive({ session, release, newVault: !existing });
       release = undefined;

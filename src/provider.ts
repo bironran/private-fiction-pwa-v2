@@ -51,9 +51,11 @@ function completionBody(model: Model, messages: Prompt, stream: boolean, maxToke
 export type Usage = { input?: number; output?: number; costUsd?: number };
 export type CustomDispatch = { endpoint: string; check: (endpoint: string, key: string) => void };
 type Options = { custom?: CustomDispatch; model: Model; task: Task; key: string; messages: Prompt; signal: AbortSignal;
-  onText?: (text: string) => void; onUsage?: (usage: Usage) => void };
+  onText?: (text: string) => void; onUsage?: (usage: Usage) => void; onDispatch?: () => void };
 
 export type Completion = (options: Options) => Promise<string>;
+const trackedCompletions = new WeakSet<Completion>();
+export const tracksProviderDispatch = (complete: Completion) => trackedCompletions.has(complete);
 export class IncompleteStructuredResponse extends Error {}
 export class MissingAIConnection extends Error {
   constructor(message = 'Add an API key in Settings to use Coauthor') { super(message); }
@@ -68,7 +70,7 @@ export const visibleText = (text: string) => text.replace(/<(?:think|thinking|re
 const customNetworkFailure = 'Could not reach the Custom provider. Check the endpoint URL, browser Network/Console and the provider’s CORS policy.';
 export const customAuthorizationRequired = 'Authorize the Custom endpoint in AI connection settings before using it.';
 
-async function requestCompletion(fetcher: typeof fetch, model: Model, key: string, body: ReturnType<typeof wire>, signal: AbortSignal, custom?: CustomDispatch) {
+async function requestCompletion(fetcher: typeof fetch, model: Model, key: string, body: ReturnType<typeof wire>, signal: AbortSignal, custom?: CustomDispatch, onDispatch?: () => void) {
   signal.throwIfAborted();
   if (!validApiKey(key)) throw new MissingAIConnection('Enter a valid API key in Settings.');
   let endpoint = providers[model.provider].baseUrl + '/chat/completions';
@@ -78,6 +80,7 @@ async function requestCompletion(fetcher: typeof fetch, model: Model, key: strin
     custom.check(endpoint, key);
   }
   try {
+    onDispatch?.();
     return await fetcher(endpoint, {
       method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(body), signal, redirect: 'error', cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer',
@@ -154,10 +157,10 @@ function reportedUsage(response: WireResponse, model: Model, capture?: (usage: U
 }
 
 export function createCompletion(fetcher: typeof fetch = fetch): Completion {
-  return async ({ model, task, key, messages, signal, onText, onUsage, custom }) => {
+  const complete: Completion = async ({ model, task, key, messages, signal, onText, onUsage, custom, onDispatch }) => {
     if (!key.trim()) throw new MissingAIConnection();
     const response = await requestCompletion(fetcher, model, key, wire(model, task, messages),
-      AbortSignal.any([signal, AbortSignal.timeout(150_000)]), custom);
+      AbortSignal.any([signal, AbortSignal.timeout(150_000)]), custom, onDispatch);
     signal.throwIfAborted();
     if (!response.ok) {
       void response.body?.cancel().catch(() => {});
@@ -215,4 +218,6 @@ export function createCompletion(fetcher: typeof fetch = fetch): Completion {
       await reader.cancel().catch(() => {});
     }
   };
+  trackedCompletions.add(complete);
+  return complete;
 }

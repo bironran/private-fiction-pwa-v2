@@ -1,0 +1,214 @@
+import { compatibleBatches, id, memoryPartOffset, memoryParts, same, type Derived, type Source, type Turn } from './domain';
+
+export type ScenePosition = { turnId: string; version: string; field: 'input' | 'prose'; at: number };
+export type SceneCut = { id: string; position: ScenePosition; title?: string };
+export type SceneMark = SceneCut & { revision: string; removed?: true; suppresses?: ScenePosition[]; preview?: string };
+export type SceneObservation = { id: string; version: string; predecessor?: string; cuts: SceneCut[] };
+export type SceneRange = SceneCut & { end?: ScenePosition; closing?: string; aliases: string[]; spans: SceneSpan[]; automatic: boolean };
+export type SceneSpan = { position: ScenePosition; end: number; text: string };
+export type SceneBasis = { start: ScenePosition; end: ScenePosition; versions: string[] };
+export type SceneSummary = { id: string; basis: SceneBasis; text: string };
+export type ResolvedScenes = ReturnType<typeof resolveScenes>;
+export const sceneRoot = '@root';
+
+const positionKey = ({ turnId, version, field, at }: ScenePosition) => JSON.stringify([turnId, version, field, at]);
+const surfaceKey = (position: ScenePosition) => positionKey({ ...position, at: 0 });
+const firstContent = (text: string) => text.search(/\S/u);
+const at = (position: ScenePosition, offset: number): ScenePosition => ({ ...position, at: offset });
+const opening = (turn: Turn, field: ScenePosition['field']): ScenePosition => ({ turnId: turn.id, version: turn.version, field, at: 0 });
+export const sceneElementId = (position: ScenePosition) => `scene-${encodeURIComponent(positionKey(position))}`;
+
+export function retainedProse(source: Source): SceneSpan[] {
+  return source.turns.flatMap(turn => (['input', 'prose'] as const).flatMap(field => {
+    const text = turn[field];
+    return (field === 'input' && turn.mode !== 'write') || !text ? [] : [{ position: opening(turn, field), text, end: text.length }];
+  }));
+}
+
+function characterBoundary(text: string, offset: number) {
+  if (offset === 0) return true;
+  if (typeof Intl.Segmenter === 'function') return new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text).containing(offset)?.index === offset;
+  return !/^[\uDC00-\uDFFF\p{M}\u200d]/u.test(text.slice(offset)) && text[offset - 1] !== '\u200d';
+}
+
+export function candidateOffsets(text: string) {
+  const paragraphs = [...text.matchAll(/(^|\n)[\t ]*([^\s])/gu)].map(match => match.index + match[0].length - match[2].length);
+  const sentences = typeof Intl.Segmenter === 'function'
+    ? [...new Intl.Segmenter(undefined, { granularity: 'sentence' }).segment(text)].flatMap(item => {
+      const first = firstContent(item.segment);
+      return first < 0 ? [] : [item.index + first];
+    }) : [...text.matchAll(/[.!?]\s+(?=\S)/gu)].map(item => item.index + item[0].length);
+  return [...new Set([...paragraphs, ...sentences])].sort((a, b) => a - b);
+}
+
+const sceneViews = new WeakMap<Source, { derived: Derived; view: ReturnType<typeof buildScenes> }>();
+export function resolveScenes(source: Source, derived: Derived) {
+  const cached = sceneViews.get(source);
+  if (cached?.derived === derived) return cached.view;
+  const view = buildScenes(source, derived);
+  sceneViews.set(source, { derived, view });
+  return view;
+}
+
+function buildScenes(source: Source, derived: Derived) {
+  const surfaces = retainedProse(source);
+  const index = new Map(surfaces.map((item, order) => [surfaceKey(item.position), order]));
+  const locate = (position: ScenePosition) => index.get(surfaceKey(position));
+  const first = surfaces.findIndex(item => firstContent(item.text) >= 0);
+  const start = first < 0 ? undefined : at(surfaces[first].position, firstContent(surfaces[first].text));
+  const compare = (a: ScenePosition, b: ScenePosition) => (locate(a) ?? -1) - (locate(b) ?? -1) || a.at - b.at;
+  const valid = (position: ScenePosition) => {
+    const surface = surfaces[locate(position) ?? -1];
+    return Boolean(start && surface && Number.isInteger(position.at) && position.at >= 0 && position.at < surface.end &&
+      /\S/u.test(surface.text[position.at]) && compare(start, position) < 0 && characterBoundary(surface.text, position.at));
+  };
+  const marks = source.sceneMarks ?? [];
+  const suppressed = new Set(marks.flatMap(mark => [
+    ...(mark.removed ? [positionKey(mark.position)] : []),
+    ...(mark.suppresses ?? []).map(positionKey),
+  ]));
+  const automatic: SceneCut[] = [];
+  const turns = new Map(source.turns.map((turn, index) => [turn.version, index]));
+  for (const result of derived.sceneObservations ?? []) {
+    const i = turns.get(result.version);
+    if (i !== undefined && result.predecessor === source.turns[i - 1]?.version) automatic.push(...result.cuts.filter(cut => cut.position.version === result.version));
+  }
+  const legacy = new Set(compatibleBatches(source, derived).flatMap(batch => batch.dependencies ? batch.sceneStarts ?? [] : []));
+  for (const version of legacy) {
+    const surface = surfaces.find(item => item.position.version === version && firstContent(item.text) >= 0);
+    if (surface) automatic.push({ id: `legacy:${version}`, position: at(surface.position, firstContent(surface.text)) });
+  }
+  const sorted = new Map<string, { cut: SceneCut; aliases: string[]; automatic: boolean }>();
+  const insert = (cut: SceneCut, automatic: boolean) => {
+    if (!valid(cut.position)) return;
+    const key = positionKey(cut.position);
+    const exists = sorted.get(key);
+    if (exists) {
+      if (exists.cut.id !== cut.id && !exists.aliases.includes(cut.id)) exists.aliases.push(cut.id);
+    } else sorted.set(key, { cut, aliases: [], automatic });
+  };
+  for (const mark of marks) if (!mark.removed) insert(mark, false);
+  for (const cut of automatic) {
+    if (marks.some(mark => mark.id === cut.id)) continue;
+    if (!suppressed.has(positionKey(cut.position))) insert(cut, true);
+  }
+  const cuts = [...sorted.values()].sort((a, b) => compare(a.cut.position, b.cut.position));
+  if (start) cuts.unshift({ cut: { id: sceneRoot, position: start }, aliases: [], automatic: false });
+  const ranges = cuts.map(({ cut, aliases, automatic }, i): SceneRange => {
+    const next = cuts[i + 1]?.cut;
+    const from = i === 0 ? 0 : locate(cut.position)!;
+    const to = next ? locate(next.position)! : surfaces.length - 1;
+    const spans = surfaces.slice(from, to + 1).flatMap(({ position, text }, index) => {
+      // Preserve leading whitespace on the implicit root and place separators in the earlier interval.
+      const start = index === 0 && i > 0 ? cut.position.at : 0;
+      const end = next && index + from === to ? next.position.at : text.length;
+      return end > start ? [{ position: at(position, start), end, text: text.slice(start, end) }] : [];
+    });
+    return { ...cut, aliases, automatic, end: next?.position, closing: next?.id, spans };
+  });
+  return { ranges, current: ranges.at(-1), unresolved: marks.filter(mark => !mark.removed && !valid(mark.position)),
+    find: (id: string) => ranges.find(range => range.id === id || range.aliases.includes(id)),
+    locate, compare, valid, surfaces };
+}
+
+export function postSceneReferences(source: Source, derived: Derived, turn: Turn) {
+  const scenes = resolveScenes(source, derived);
+  const positions = scenes.surfaces.filter(item => item.position.version === turn.version).flatMap(({ position, text }) =>
+    candidateOffsets(text).flatMap(offset => {
+      const candidate = at(position, offset);
+      if (!scenes.valid(candidate)) return [];
+      const left = text.slice(Math.max(0, offset - 64), offset);
+      const right = text.slice(offset, offset + 96);
+      const priority = /^(?:(?:at dawn|later|the next|the following|by morning|meanwhile)\b)/iu.test(right) ? 2 :
+        !left.trim() || /\n\s*$/u.test(left) ? 1 : 0;
+      return [{ position: candidate, left, right, priority }];
+    })).sort((a, b) => b.priority - a.priority).slice(0, 14);
+  return positions.map(({ priority: _priority, ...candidate }, index) => ({ ...candidate, ref: `p${index + 1}` }));
+}
+
+export function readSceneCuts(value: unknown, references: ReturnType<typeof postSceneReferences>, previous?: SceneObservation) {
+  if (!Array.isArray(value) || value.length > 14) return undefined;
+  const counts = new Map<string, number>();
+  for (const item of value) if (typeof item?.ref === 'string') counts.set(item.ref, (counts.get(item.ref) ?? 0) + 1);
+  return value.flatMap(item => {
+    const position = counts.get(item?.ref) === 1 ? references.find(ref => ref.ref === item.ref)?.position : undefined;
+    if (!position) return [];
+    const title = typeof item.title === 'string' && item.title.trim().length <= 100 ? item.title.trim() : undefined;
+    return [{ id: previous?.cuts.find(cut => same(cut.position, position))?.id ?? id(), position, title: title || undefined }];
+  });
+}
+
+export function sceneBasis(range: SceneRange): SceneBasis | undefined {
+  if (range.end) return { start: range.position, end: range.end, versions: [...new Set(range.spans.map(span => span.position.version))] };
+}
+
+export const remapPosition = (position: ScenePosition, assign: (key: string) => string): ScenePosition =>
+  ({ ...position, turnId: assign(position.turnId), version: assign(position.version) });
+export const remapSceneId = (key: string, assign: (key: string) => string) =>
+  key === sceneRoot ? key : key.startsWith('legacy:') ? `legacy:${assign(key.slice(7))}` : assign(key);
+export const remapSceneObservation = (observation: SceneObservation, assign: (key: string) => string): SceneObservation => ({
+  id: assign(observation.id), version: assign(observation.version), predecessor: observation.predecessor && assign(observation.predecessor),
+  cuts: observation.cuts.map(cut => ({ ...cut, id: remapSceneId(cut.id, assign), position: remapPosition(cut.position, assign) })),
+});
+export const remapSceneMark = (mark: SceneMark, assign: (key: string) => string): SceneMark => ({
+  ...mark, id: remapSceneId(mark.id, assign), revision: assign(mark.revision), position: remapPosition(mark.position, assign),
+  suppresses: mark.suppresses?.map(position => remapPosition(position, assign)),
+});
+
+export function remapSceneSummary(summary: SceneSummary, assign: (key: string) => string): SceneSummary {
+  return { ...summary, id: remapSceneId(summary.id, assign), basis: {
+    start: remapPosition(summary.basis.start, assign), end: remapPosition(summary.basis.end, assign),
+    versions: summary.basis.versions.map(assign),
+  } };
+}
+
+export function summaryForScene(source: Source, derived: Derived, range: SceneRange) {
+  const basis = sceneBasis(range);
+  const edited = source.sceneSummaryEdits?.find(item => item.id === range.id || range.aliases.includes(item.id));
+  const generated = derived.sceneSummaries?.find(item => (item.id === range.id || range.aliases.includes(item.id)) && same(item.basis, basis));
+  if (edited) return same(edited.basis, basis) ? { text: edited.text, state: edited.text ? 'Edited by you' : 'Summary removed' } :
+    { state: 'Summary needs review', stale: edited.text };
+  if (generated) return { text: generated.text, state: 'From the story' };
+  return { state: range.end ? 'Summary unavailable' : 'Current scene' };
+}
+
+type SegmentRef = { version: string; part: number; segmentId: string };
+export type ClosingEvidence = { segment: string; field: ScenePosition['field']; from: number; to: number } | { earlier: string };
+
+export function closingScene(source: Source, derived: Derived, eligible: Set<string>, exchanges: SegmentRef[],
+  covered: Set<string>, attempted: ReadonlySet<string>) {
+  const collecting = new Set(exchanges.map(exchange => exchange.version));
+  const segments = new Map(exchanges.map(exchange => [`${exchange.version}/${exchange.part}`, exchange.segmentId]));
+  const turns = new Map(source.turns.map(turn => [turn.version, turn]));
+  const inBatch = (range: SceneRange) => Boolean(range.end && (collecting.has(range.end.version) ||
+    range.spans.some(span => collecting.has(span.position.version))));
+  const ranges = resolveScenes(source, derived).ranges.slice().sort((a, b) => Number(inBatch(b)) - Number(inBatch(a)));
+  for (const range of ranges) {
+    const basis = sceneBasis(range);
+    if (!basis || !eligible.has(basis.end.version) || basis.versions.some(version => !eligible.has(version))) continue;
+    const key = JSON.stringify([range.id, basis]);
+    if (attempted.has(key)) continue;
+    if (source.sceneSummaryEdits?.some(item => item.id === range.id && same(item.basis, basis))) continue;
+    if (derived.sceneSummaries?.some(item => item.id === range.id && same(item.basis, basis))) continue;
+    const evidence: ClosingEvidence[] = [];
+    let earlier = 0;
+    let complete = true;
+    for (const span of range.spans) {
+      const { version, field, at } = span.position;
+      const turn = turns.get(version)!;
+      for (const part of memoryParts(turn)) {
+        const base = memoryPartOffset(turn, part.part, field);
+        const from = Math.max(0, at - base);
+        const to = Math.min(part[field].length, span.end - base);
+        if (from >= to) continue;
+        const segment = segments.get(part.key);
+        if (segment) evidence.push({ segment, field, from, to });
+        else if (covered.has(part.key) && earlier + to - from <= 1200) {
+          earlier += to - from;
+          evidence.push({ earlier: part[field].slice(from, to) });
+        } else complete = false;
+      }
+    }
+    if (complete && evidence.length && evidence.length <= 16) return { id: range.id, basis, evidence, key };
+  }
+}

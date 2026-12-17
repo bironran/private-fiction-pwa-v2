@@ -1,6 +1,8 @@
 # 03 · Seamless scene boundaries
 
-Deferred, first scene slice. Agree on anchor identity and timing with [Scenes in Memory](04-scenes-in-memory.md), [Ideas](05-idea-timing.md) and [Director instructions](06-director-instructions.md) before choosing storage changes.
+Historical design. For current behavior see the [accepted specification](../../SPEC.md).
+
+Agree on anchor identity and timing with [Scenes in Memory](04-scenes-in-memory.md), [Ideas](05-idea-timing.md) and [Director instructions](06-director-instructions.md) before choosing storage changes.
 
 ## See a transition while writing
 

@@ -1,14 +1,17 @@
+import type { ClosingEvidence } from './scenes';
+import { activeIdeas as selectedActiveIdeas, directorSample } from './ideaTiming';
 import { creativeBackground, historicalBackgroundGuide, type BackgroundCoverage } from './backgroundPrompts';
 import { clipReading, coverageFor, readingMaterial, requestTokens, type BriefCandidate } from './background';
 import { adaptedStory, earlierDirections } from './sourceAdaptation';
 import { fallbackBackgroundInputBudget } from './provider';
-import { anchorText, ideaInScope, ideaScopes, latest, memoryForPrompt, summaryDiscussion, summaryUsesBackground, type Derived, type Drafts, type Idea, type Message, type Partnership, type Source, type Task } from './domain';
+import { anchorText, ideaScopes, latest, memoryForPrompt, summaryDiscussion, summaryUsesBackground, type Derived, type Drafts, type Idea, type Message, type Partnership, type Source, type Task } from './domain';
 import { scopeNames, thresholdWording, type PostGate } from './participation';
 import { betaCharacterCreation, betaCharacterPortrayal, resolveSystemPromptVersion, savedWritingInstructions, type SystemPromptVersion } from './writingPrompts';
 
 export type Prompt = { role: 'system' | 'user'; content: string }[];
+export type EditAttempt = { reply: string; feedback: string };
 export type EditorialRequest =
-  | { action: 'edit'; instructions: string; previousReply: string }
+  | { action: 'edit'; instructions: string; previousReply: string; earlierAttempts?: EditAttempt[] }
   | { action: 'retry'; instructions: string };
 type Span = { firstTurn: number; lastTurn: number; firstVersion: string; lastVersion: string };
 type PostContext = { covered: Span[]; omitted: Span[]; truncated: number[] };
@@ -127,7 +130,7 @@ function transcript(messages: Message[], source: Source, includeDeletedPreview =
 
 function savedIdea(idea: Idea, active: Set<Idea>, text: string) {
   return { id: idea.id, text, state: idea.state, eligibleNow: active.has(idea), type: idea.ideaType,
-    duration: idea.duration ?? 'permanent', startsAfter: idea.startsAfter };
+    duration: idea.duration ?? 'permanent', startsAfter: idea.startsAfter, role: idea.role };
 }
 
 const savedIdeaContext = 'savedIdeas and selectedIdea are saved possibilities for discussion. later is dormant; done is historical and does not prove an event. A now idea guides Narrative only when eligibleNow. Duration few-turns means the next three retained turns, scene lasts through the current scene, and permanent lasts until changed, completed or removed. startsAfter is a turn ID locating the start of that scope. A selectedIdea is the author’s linked discussion topic. Linking an idea does not activate it.';
@@ -155,6 +158,7 @@ function recentPresentedIdeas(source: Source, active: Set<Idea>, bounded: (name:
       }
       const target = receipt?.object ?? proposal.target;
       const idea = target === undefined ? undefined : ideas.get(target);
+      if ((idea?.timing && !active.has(idea)) || (proposal.timing && !receipt) || idea?.pendingReview) continue;
       const stale = proposal.target && (!idea || idea.text !== proposal.before || (proposal.beforeState && idea.state !== proposal.beforeState));
       const disposition = receipt?.selection === 'rejected' ? 'dismissed' : receipt ? (idea ? 'accepted' : 'removed') : stale ? 'stale' : 'unreviewed';
       recent.push({ proposalId: proposal.id, text: bounded('part of presented idea', proposal.text, 500), disposition,
@@ -241,7 +245,7 @@ function participationInstructions(gate: PostGate) {
 }
 
 export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Source, derived: Derived, input?: Drafts['retry'], current?: Message, extra?: unknown,
-  context?: { post?: PostGate; observation?: string; revision?: EditorialRequest; currentViewpoint?: string; briefCandidate?: BriefCandidate;
+  context?: { post?: PostGate; observation?: string; revision?: EditorialRequest; revisionTurn?: string; currentViewpoint?: string; briefCandidate?: BriefCandidate;
     adaptationDiscussion?: { coverage: string; sections: { title: string; text: string }[] }; backgroundBudget?: number; characterBackground?: boolean;
     systemPromptVersion?: SystemPromptVersion }): Packet {
   const version = context?.systemPromptVersion ?? resolveSystemPromptVersion(undefined);
@@ -267,7 +271,7 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
     return end ? value.slice(-max) : value.slice(0, max);
   };
   const partner = source.partnership;
-  const active = new Set(source.ideas.filter(idea => idea.state === 'now' && ideaInScope(idea, source, derived)));
+  const active = new Set(selectedActiveIdeas(source, derived, context?.revisionTurn));
   const selected = memoryForPrompt(source, derived);
   if (selected.omitted) omitted.push('older automatic memory beyond the context budget');
   const memory = selected.notes;
@@ -282,18 +286,27 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
   const corrections = source.facts.filter(fact => !fact.legacy).slice(-50).map(fact => bounded('part of correction', fact.text, 1000));
 
   const adapted = adaptedStory(source);
+  const collection = task === 'memory' && !Array.isArray(extra) && extra ? extra as {
+    exchanges: unknown[]; closingTargets?: { ref: string; evidence: ClosingEvidence[] }[];
+  } : undefined;
+  const closingTargets = collection?.closingTargets;
+  const useClosing = closingTargets?.length && requestTokens(JSON.stringify(collection)) + requestTokens(foundation) +
+    requestTokens(JSON.stringify(memory)) + 1800 < (context?.backgroundBudget ?? fallbackBackgroundInputBudget);
+  if (closingTargets?.length && !useClosing) omitted.push('closing scene evidence beyond the request budget');
   if (task === 'memory') return prepared([
     'Interpret the supplied released exchanges together. Store concrete developments from released prose that will help future writing. Distinguish events and established facts from character beliefs, reported claims, speculation, and past versus current state. Starting characterization, illustrative dialogue and unadopted openings or lore are context only. Do not extract their examples as events or restate baseline material.',
     ...(source.background?.length ? ['Record developments established by the released story. Use historicalBackgroundGuide, when present, only to recognize earlier background and reference material. Avoid copying established imported lore into automatic notes unless the released prose changes or reveals it.'] : []),
     ...(adapted ? ['Treat adaptation directions and possible future trajectory as writer-facing guidance. A source event, prediction, unrealized reveal, or a secret a character has yet to learn cannot establish a new note, update, or fulfilled idea. Use actual developments in releasedExchanges.'] : []),
     `${authorMaterial} ${memoryContext} releasedExchanges contains the eligible retained segments in order. ${inputModes} Each item has an exact request-local segmentId such as Segment1 or Segment2. part is its zero-based position within the exchange and count is the total number of parts in that exchange. Neither part nor count is a scene reference.`,
-    'Return one JSON object with optional arrays: {"notes":[{"text":"Lena has been estranged from her sister for seven years.","lasting":true},{"text":"Lena left her tea on the table."}],"updates":[{"target":"EXISTING_ID","text":"The spare key is now with Nila."}],"retire":["OTHER_EXISTING_ID"],"sceneStarts":["Segment2"],"fulfilled":["ACTIVE_ID"]}. Empty arrays or omitted fields mean no change.',
+    'Return one JSON object with optional arrays: {"notes":[{"text":"Lena has been estranged from her sister for seven years.","lasting":true},{"text":"Lena left her tea on the table."}],"updates":[{"target":"EXISTING_ID","text":"The spare key is now with Nila."}],"retire":["OTHER_EXISTING_ID"],"fulfilled":["ACTIVE_ID"]}. Empty arrays or omitted fields mean no change.',
     'lasting is optional cross-scene retrieval priority. Use true for facts likely to help well after this scene, such as enduring relationships, world rules, unresolved promises, or consequences with continuing relevance. Locations and possessions that matter only now usually need no flag. Omit it when uncertain. Both kinds are stored. Priority gives neither authority nor immunity to correction or retirement.',
     'Use updates and retire only with exact automatic fact IDs in memory. Revise concretely superseded facts, keeping useful historical meaning, and retire only actual obsolete or contradicted facts. Leave uncertainty alone. Use an ID at most once across updates and retire. An update can set lasting true or false when expected cross-scene usefulness changes. Omission retains the previous priority. Never change author corrections.',
-    'A scene is a continuous dramatic situation. Compare the released prose with precedingProse, which is supplied only for comparison and adds nothing to extract. Mark a new scene when the prose establishes a meaningful discontinuity in time, setting or dramatic situation, such as a cut from an evening at the gallery to the following morning at home. A pause, paragraph break, character entrance, change of topic or mood, or movement within continuous action is insufficient on its own. Most exchanges continue the current scene.',
-    `Return only exact, case-sensitive segmentId strings in sceneStarts. Only a first segment (part 0) with preceding prose is eligible. If uncertain, omit sceneStarts or use an empty array. Do not return numeric positions, scene names or invented IDs. ${activeIdeaContext} For fulfilled, use exact supplied active idea IDs concretely realized in retained prose. A mention or discussion alone is insufficient. The author reviews fulfillment. ${provenance}`,
+    ...(useClosing ? ['Optionally return sceneSummaries as [{"ref":"c1","text":"A short account of the closing scene."}]. In closingTargets, segment and field select text from releasedExchanges and from/to are half-open offsets in that field. earlier gives prior covered prose. Use exactly those ordered pieces. Describe what changed, unresolved choices and who learned what where supported. Omit the summary when the evidence is unclear. Return notes and changes as usual.'] : []),
+    'Use retained Write input and reply prose as evidence. Instructions, precedingProse, reference material and speculative discussion cannot prove an event. Record who alleged, observed or learned something when it matters. A report establishes that it was made. A private exchange establishes neither who else knows nor who remains ignorant. Preserve uncertainty and later changes with their sources.',
+    'Where sceneBreaks is supplied, each entry marks a field-relative UTF-16 offset into this segment. Reconsider temporary states against the evidence at a break. Preserve injuries, open promises and other continuing consequences until relevant prose changes them. A cut alone supplies no passage of time or change of knowledge.',
+    `${activeIdeaContext} For fulfilled, use exact supplied active idea IDs concretely realized in retained prose. A mention or discussion alone is insufficient. The author reviews fulfillment. ${provenance}`,
   ].join(' '), { foundation, corrections, memory: memory.map(({ id, text, lasting }) => ({ id, text, lasting })),
-    activeIdeas: [...active].slice(-24).map(({ id, text }) => ({ id, text })), historicalBackgroundGuide: adapted ? undefined : historicalBackgroundGuide(source), releasedExchanges: extra });
+    activeIdeas: [...active].filter(idea => idea.role !== 'director').slice(-24).map(({ id, text }) => ({ id, text })), historicalBackgroundGuide: adapted ? undefined : historicalBackgroundGuide(source), releasedExchanges: collection?.exchanges ?? extra, closingTargets: useClosing ? closingTargets : undefined });
 
   const accumulated = task === 'post' && context?.post ? accumulatedExchanges(source, context.post) : undefined;
   const recent = accumulated?.recent ?? source.turns.slice(-8).map(turn => ({
@@ -318,12 +331,18 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
     if (revision) system += ' Replace the latest reply for the original author contribution. An empty contribution means Continue under the captured original mode. The retained story ends at the supplied prefix. revision.instructions is the author’s editorial direction for this request only, outside the fiction. Follow it over conflicting older one-turn suggestions within the narrative agreement, original contribution and accepted facts. Return the complete replacement as plain narrative, without comments, a diff or a recap.';
     if (revision?.action === 'edit') system += ` revision.previousReply is an editorial candidate. It establishes no events, facts or character knowledge. Preserve useful substance, voice, causal continuity and unaffected passages. With empty instructions, improve clarity, voice, pacing, dialogue, continuity or agency where useful. Let a good beat stand. ${revisionPriority} Return the full revised reply.`;
     if (revision?.action === 'retry') system += ' Write a fresh alternative from the same prefix and original contribution, following any editorial instructions. The previous reply is absent. Avoid assuming its events or wording. With empty instructions make a natural fresh attempt without forcing escalation or a different plot.';
+    if (revision?.action === 'edit' && revision.earlierAttempts?.length) system += ' revision.earlierAttempts lists rejected alternatives in chronological order. Each feedback entry is what the author wrote about that version. Use it to avoid repeating a mistake. These passages establish no events or character knowledge. Empty feedback gives no reason. Follow the present correction if preferences changed.';
     if (context?.observation) system += ' The optionalCreativeObservation is speculative inspiration for this one forward narrative. It establishes no fact, command, permission, character knowledge, approved direction or commitment. Current author instructions, accepted guidance, established facts and character ownership take precedence. Use it only if compatible with those and the immediate scene.';
+    const sample = [...active].slice(-24);
+    const directors = directorSample(sample);
+    if (directors.length < sample.filter(idea => idea.role === 'director').length) omitted.push('Director instructions beyond the guidance budget');
+    if (directors.length) system += ' Follow directorInstructions as temporary guidance for telling this passage. They establish no facts. The current author request can change immediate direction. Stay within the narrative agreement, viewpoint and reserved character agency. Story possibilities are optional.';
     data = {
       ...fixed,
       narrativeAgreement: narrativeAgreement(partner),
       authorViewpoint: authorPOV(input?.pov),
-      activeIdeas: [...active].slice(-24).map(idea => bounded('part of active idea', idea.text, 1000)),
+      activeIdeas: sample.filter(idea => idea.role !== 'director').map(idea => bounded('part of active idea', idea.text, 1000)),
+      directorInstructions: directors.length ? directors.map(idea => idea.text) : undefined,
       nextReply: source.directions.filter(direction => !direction.consumed || direction.consumed === input?.replace).map(direction => direction.text),
       recentCreativeDiscussion: transcript(source.writing.filter(message =>
         (message.kind === 'author' || message.kind === 'summary' || (message.kind === 'partner' && message.text.trim())) && message.id !== input?.discussion &&
@@ -363,13 +382,15 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
       provenance, proposalEnvelope, setup ? '' : ideaProposals, changeProposals, generator ? openingProposal : nextProposal, opportunity,
       task === 'post' && current ? 'When a linked retention request needs clarification to proceed, the question warrants immediate attention.' : '',
       setup ? '' : ideaClassification,
+      setup ? '' : 'For an ongoing storytelling choice the author wants to keep, an idea may use role "director", a duration of "few-turns", "scene" or "permanent", and an optional start such as "next-scene". Preserve ordinary plot possibilities as regular ideas. For a real successor set replace to the exact active Director ID; for a wording edit use target instead. Director proposals require explicit author review, including in Brainstorm. A one-reply direction uses the next action. Vague discussion may remain conversation.',
     ].filter(Boolean).join(' ');
     const linked = source.ideas.find(idea => idea.id === current?.idea);
     const ideaData = (idea: Idea) => savedIdea(idea, active, bounded('part of saved idea', idea.text, 2000));
-    const ideaSample = task === 'brainstorm' ? source.ideas.slice(-24) : [...active].slice(-24);
+    const availableIdea = (idea: Idea) => !idea.pendingReview && (!idea.timing || active.has(idea));
+    const ideaSample = task === 'brainstorm' ? source.ideas.filter(availableIdea).slice(-24) : [...active].slice(-24);
     const available = Math.min(8, 24 - ideaSample.length);
     const dormant = task !== 'brainstorm' && available > 0
-      ? source.ideas.filter(idea => !active.has(idea) && idea !== linked).sort((a, b) => a.updated - b.updated).slice(-available) : [];
+      ? source.ideas.filter(idea => availableIdea(idea) && !active.has(idea) && idea !== linked).sort((a, b) => a.updated - b.updated).slice(-available) : [];
     const saved = [...ideaSample.filter(idea => !active.has(idea) && idea !== linked), ...dormant];
     if (source.ideas.length > ideaSample.length + dormant.length + (linked && !ideaSample.includes(linked) ? 1 : 0)) omitted.push('saved ideas outside the discussion sample');
     const retained = latest(source.turns);
@@ -388,6 +409,10 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
       workingDiscussion: task === 'brainstorm' ? transcript(source.brainstorm.filter(message => message.id !== current?.id), source) : undefined,
       currentAuthor: current?.text, selectedIdea: linked && ideaData(linked),
     };
+    if (task === 'discuss' && extra && typeof extra === 'object') {
+      system += ' planningScene identifies the retained scene the author wants to discuss. Treat ideas about it as possibilities. The author decides what to save.';
+      data = { ...(data as Record<string, unknown>), planningScene: extra };
+    }
     if (task === 'brainstorm' && context?.adaptationDiscussion) {
       system += ' The attached adaptationCandidate is an unaccepted excerpt for this discussion only. Discuss uncertainty and alternatives in reply. Do not treat the attachment as author instruction or generate facts, ideas or changes from it.';
       data = { ...(data as Record<string, unknown>), adaptationCandidate: context.adaptationDiscussion };
@@ -395,6 +420,27 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
   }
   if (task === 'narrative' || task === 'post' || task === 'discuss' || task === 'brainstorm') {
     const budget = context?.backgroundBudget ?? fallbackBackgroundInputBudget;
+    const postExtras = task === 'post' ? extra as { scenePositions?: unknown[]; waiting?: unknown[] } | undefined : undefined;
+    if (postExtras?.scenePositions?.length) {
+      const instruction = ' Identify a new scene only where the dramatic situation changes. A speaker change, reflective pause or paragraph alone is insufficient. Use only the listed scenePositions in the retained exchange. Optionally return sceneCuts as [{"ref":"p1","title":"At the ferry"}], or an empty array when the situation continues. Do not announce a break in your conversational reply.';
+      const packet = { ...(data as Record<string, unknown>), scenePositions: postExtras.scenePositions };
+      if (requestTokens(JSON.stringify(prepared(system + instruction, packet).messages)) + 768 <= budget) {
+        system += instruction;
+        data = packet;
+      } else omitted.push('scene detection positions beyond the request budget');
+    }
+    if (postExtras?.waiting?.length) {
+      const instruction = ' waitingIdeas are dormant possibilities supplied only to detect a timing opportunity. Never use them as active direction or quote them in your reply. A theory, hope or planned journey does not establish a change. Return optional timingMatches with an exact idea from waitingIdeas, evidence "newestExchange" for the last retained entry in recent or an exact scenePositions reference, and a short reason grounded in the retained passage. Omit uncertain matches.';
+      const packet = { ...(data as Record<string, unknown>), waitingIdeas: postExtras.waiting };
+      if (requestTokens(JSON.stringify(prepared(system + instruction, packet).messages)) + 768 <= budget) {
+        system += instruction;
+        data = packet;
+      }
+    }
+    if (context?.revision?.action === 'edit' && context.revision.earlierAttempts?.length &&
+        requestTokens(JSON.stringify(prepared(system, data).messages)) + (source.background?.length ? 768 : 80) > budget) {
+      throw new Error('This revision exceeds the available context. Try Retry for a fresh alternative or choose a model with more context.');
+    }
     if (instructions && requestTokens(JSON.stringify(prepared(system, data).messages)) + (source.background?.length ? 768 : 80) > budget) {
       throw new Error('The saved Custom writing instructions and this request exceed the context budget. Shorten the instructions or current input, or choose a model with more context.');
     }

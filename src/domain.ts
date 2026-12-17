@@ -1,3 +1,7 @@
+import type { UsageSummary } from './usageSummary';
+import { remapIdeaTiming, resolveSceneLink, type IdeaActivation, type IdeaSwap, type IdeaTiming, type Replacement, type TimingChoice, type TimingMatch } from './ideaTiming';
+import { remapSceneMark, remapSceneSummary, resolveScenes, type SceneMark, type SceneObservation, type SceneSummary } from './scenes';
+import type { Folder } from './library';
 import { backgroundBasis, remapBackground, remapBackgroundProposal, type BackgroundBrief, type BackgroundPart, type BackgroundProposal, type BriefBasis, type BriefSection } from './background';
 
 import { providers, type CustomConnection, type GenerationParameters, type Provider } from './providerConfig';
@@ -38,6 +42,7 @@ export const ideaScopes = {
 export type IdeaType = keyof typeof ideaScopes;
 
 export const id = () => crypto.randomUUID();
+export const oneTurnDirection = (text: string) => text.match(/^(?:for|on) (?:the )?next (?:reply|turn)[,:]\s+(.+)$/is)?.[1]?.trim();
 export const latest = <T>(items: T[]) => items.at(-1);
 export const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
 
@@ -58,9 +63,15 @@ export interface Entry {
   kind: 'story' | 'project';
   updated: number;
   deleted?: boolean;
+  folderId?: string;
+  favorite?: boolean;
+  archived?: boolean;
+  createdAt?: number;
+  lastWrittenAt?: number;
+  counts?: { words: number; turns: number; scenes?: number };
   drivePurge?: 'pending' | 'complete';
 }
-export interface Globals { settings: Settings; entries: Entry[] }
+export interface Globals { settings: Settings; entries: Entry[]; folders?: Folder[] }
 export interface Activity {
   opened: Record<string, { time: number; stamp: string }>;
   memoryRebuilds?: Record<string, string>;
@@ -115,11 +126,14 @@ export interface Turn {
   generated?: true;
 }
 export const generatedReply = (turn: Turn) => Boolean(turn.generated || turn.operation);
-export interface Idea { id: string; text: string; state: IdeaState; duration?: IdeaDuration; startsAfter?: string | null; proposal?: string; source?: string; updated: number; ideaType?: IdeaType }
+export interface Idea { id: string; text: string; state: IdeaState; duration?: IdeaDuration; startsAfter?: string | null; proposal?: string; source?: string; updated: number; ideaType?: IdeaType;
+  revision?: string; timing?: IdeaTiming; activation?: IdeaActivation; role?: 'director'; pendingReview?: true;
+  replaces?: Replacement; replacedBy?: string; swap?: IdeaSwap }
 export const proposalIdeaDuration = (target?: Idea): IdeaDuration => target ? target.duration ?? 'permanent' : 'few-turns';
 export interface Fact { id: string; text: string; suppresses?: string; suppressesId?: string; legacy?: boolean }
 export type Proposal =
-  | { id: string; kind: 'idea'; text: string; target?: string; before?: string; beforeState?: IdeaState; state: IdeaState; ideaType?: IdeaType }
+  | { id: string; kind: 'idea'; text: string; target?: string; before?: string; beforeState?: IdeaState; state: IdeaState; ideaType?: IdeaType; beforeRevision?: string;
+      timing?: TimingChoice; duration?: IdeaDuration; role?: 'director'; replaces?: Replacement }
   | { id: string; kind: 'foundation' | 'opening'; before: string; text: string }
   | { id: string; kind: 'fact' | 'next'; text: string }
   | BackgroundProposal;
@@ -166,8 +180,19 @@ export interface Source {
   directions: Direction[];
   opening: string;
   released: string[];
+  sceneMarks?: SceneMark[];
+  sceneSummaryEdits?: SceneSummary[];
   legacy?: string[];
 }
+export function usesSceneAuthority(source: Source) {
+  const extended = (proposal: Proposal) => proposal.kind === 'idea' && (proposal.role || proposal.timing);
+  return source.sceneMarks !== undefined || source.sceneSummaryEdits !== undefined ||
+    source.ideas.some(idea => idea.timing || idea.role || (idea.duration === 'scene' && idea.activation?.scene)) ||
+    source.writing.some(message => message.proposals?.some(extended)) ||
+    source.brainstorm.some(message => message.proposals?.some(extended)) ||
+    source.receipts.some(receipt => extended(receipt.proposal));
+}
+
 export type MemoryChange = { target: string; previous: string; text?: string; lasting?: boolean };
 export interface Batch {
   sources: string[];
@@ -182,14 +207,23 @@ export interface Batch {
 }
 export type MemoryNote = { id: string; text: string; event: string; sources: string[]; lasting?: boolean };
 export interface Derived {
+  timingMatches?: TimingMatch[];
+  sceneObservations?: SceneObservation[];
+  sceneSummaries?: SceneSummary[];
   batches: Batch[];
   rebuilding?: true; // An unfinished rebuild saved by an earlier version.
   rebuildId?: string; // Identifies the rebuild that initialized this coverage.
   fields?: { foundation: string; characters: string[]; background?: CharacterBackground };
   summary?: { id: string; revision: string; text: string; anchor: Anchor };
 }
+export type ComposerSlot = Mode | Workspace | 'revision';
+export type DraftStamps = Partial<Record<ComposerSlot, string>>;
 export interface Drafts {
+  draftStamps?: DraftStamps;
+  retiredDraftStamps?: DraftStamps;
+  usageStats?: UsageSummary;
   story: string;
+  otherStory?: string;
   writing: string;
   brainstorm: string;
   mode: Mode;
@@ -197,7 +231,7 @@ export interface Drafts {
   recent: string[];
   partial: string;
   summary?: { id: string; text: string };
-  retry?: { operation: string; input: string; discussion?: string; combined?: string; mode: Mode; pov: string; after?: string | null; replace?: string };
+  retry?: { operation: string; input: string; discussion?: string; combined?: string; mode: Mode; pov: string; after?: string | null; replace?: string; draftStamp?: string; combinedDraftStamp?: string };
   revising?: boolean;
   revision?: { turnId: string; version: string; text: string; stamp: string };
   revisionRetry?: RevisionCapture;
@@ -208,7 +242,7 @@ export interface Drafts {
 }
 export type RevisionCapture = {
   storyId: string; turnId: string; replace: string; operation: string; input: string; mode: Mode; pov: string; discussion?: string;
-  action: RevisionAction; instructions: string; draftStamp?: string;
+  action: RevisionAction; instructions: string; draftStamp?: string; enriched?: true;
 };
 export const emptyDerived = (): Derived => ({ batches: [] });
 type CharacterBackground = { parts: BriefBasis['parts']; brief?: string };
@@ -305,14 +339,18 @@ export function currentSummaryRevision(source: Pick<Source, 'turns' | 'brainstor
       source.background?.map(part => [part.id, part.revision])]] : []),
   ]);
 }
-export function ideaInScope(idea: Idea, source: Source, derived: Derived) {
+export function ideaInScope(idea: Idea, source: Source, derived: Derived, revisingTurn?: string) {
+  const first = idea.activation?.firstUsed;
+  if (first && first !== revisingTurn && !source.turns.some(turn => turn.id === first)) return false;
   if (!idea.duration || idea.duration === 'permanent') return true;
   const start = idea.startsAfter ? source.turns.findIndex(turn => turn.id === idea.startsAfter) : -1;
   if (idea.startsAfter && start === -1) return false;
   const future = source.turns.slice(start + 1);
   if (idea.duration === 'few-turns') return future.length < 3;
-  const sceneStarts = new Set(compatibleBatches(source, derived).flatMap(batch => batch.dependencies ? batch.sceneStarts ?? [] : []));
-  return !future.some(turn => sceneStarts.has(turn.version));
+  const scenes = resolveScenes(source, derived);
+  if (idea.activation?.scene) return Boolean(scenes.current && resolveSceneLink(scenes, idea.activation.scene)?.id === scenes.current.id);
+  const futureVersions = new Set(future.map(turn => turn.version));
+  return !scenes.ranges.slice(1).some(scene => futureVersions.has(scene.position.version));
 }
 export function limitedContinuity(source: Source, derived: Derived): boolean {
   const older = source.turns.slice(0, -8);
@@ -321,6 +359,9 @@ export function limitedContinuity(source: Source, derived: Derived): boolean {
   return older.some(turn => memoryParts(turn).some(part => !covered.has(part.key)));
 }
 const exchangeLimit = 18_000;
+export function memoryPartOffset(turn: Turn, part: number, field: 'input' | 'prose') {
+  return field === 'input' ? part * exchangeLimit : Math.max(0, part * exchangeLimit - turn.input.length);
+}
 export function memoryParts(turn: Turn) {
   // The concatenated character ranges are disjoint. Preserve the input/prose
   // boundary in each request, including when a long input spans several parts.
@@ -373,10 +414,11 @@ export function storyIdRemapper() {
 
 export function remapSourceIds(source: Omit<Source, 'id'>, assign = storyIdRemapper()): Omit<Source, 'id'> {
   const optional = (key?: string) => key ? assign(key) : undefined;
-  const remapIdea = (idea: Idea) => ({ ...idea, id: assign(idea.id), proposal: optional(idea.proposal), source: optional(idea.source),
+  const remapIdea = (idea: Idea) => ({ ...remapIdeaTiming(idea, assign), id: assign(idea.id), proposal: optional(idea.proposal), source: optional(idea.source),
     startsAfter: idea.startsAfter ? assign(idea.startsAfter) : idea.startsAfter });
   const remapProposal = (item: Proposal) => item.kind === 'idea'
-    ? { ...item, id: assign(item.id), target: optional(item.target) }
+    ? { ...item, id: assign(item.id), target: optional(item.target), beforeRevision: optional(item.beforeRevision),
+        replaces: item.replaces && { id: assign(item.replaces.id), expectedRevision: assign(item.replaces.expectedRevision) } }
     : item.kind === 'background-brief' || item.kind === 'background-supplement' || item.kind === 'background-replace'
       ? remapBackgroundProposal(item, assign) : { ...item, id: assign(item.id) };
   const remapMessage = (message: Message) => ({
@@ -395,6 +437,8 @@ export function remapSourceIds(source: Omit<Source, 'id'>, assign = storyIdRemap
     facts: source.facts.map(fact => ({ ...fact, id: assign(fact.id), suppressesId: optional(fact.suppressesId) })),
     directions: source.directions.map(direction => ({ ...direction, id: assign(direction.id), consumed: optional(direction.consumed) })),
     released: source.released.map(assign),
+    sceneMarks: source.sceneMarks?.map(mark => remapSceneMark(mark, assign)),
+    sceneSummaryEdits: source.sceneSummaryEdits?.map(summary => remapSceneSummary(summary, assign)),
     ideas: source.ideas.map(remapIdea),
     writing: source.writing.map(remapMessage), brainstorm: source.brainstorm.map(remapMessage),
     receipts: source.receipts.map(receipt => ({ ...receipt, id: assign(receipt.id), object: optional(receipt.object),

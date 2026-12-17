@@ -128,9 +128,8 @@ test('each wire task defines the supplied material and retains its authority bou
   const memory = request('memory');
   expect(memory.system).toContain('cross-scene retrieval priority');
   expect(memory.system).toContain('Omission retains the previous priority');
-  expect(memory.system).toContain('exact, case-sensitive segmentId strings');
-  expect(memory.system).toContain('"sceneStarts":["Segment2"]');
-  expect(memory.system).not.toMatch(/1-based|"sceneStarts":\[\d/u);
+  expect(memory.system).toContain('exact request-local segmentId such as Segment1');
+  expect(memory.system).not.toContain('sceneStarts');
   expect(memory.user).toMatchObject({ memory: [{ id: 'auto', lasting: true }], releasedExchanges: segments });
   expect(JSON.stringify(memory.user)).not.toMatch(/Keep the key hidden|Raw brainstorm|soft echo|Use a short pause/);
 });

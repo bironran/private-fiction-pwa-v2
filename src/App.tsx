@@ -1,3 +1,5 @@
+import type { ScenePosition } from './scenes';
+import { LibraryShelf } from './LibraryShelf';
 import { BackgroundSheet } from './BackgroundGuide';
 import type { SourceReviewDraft } from './SourceAdaptationDialog';
 import { environment } from './environment';
@@ -29,6 +31,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
   const [split, setSplit] = useState<Partial<Record<Workspace, number>>>({});
   const [seen, setSeen] = useState<string>();
   const [dismissedPressure, setDismissedPressure] = useState<typeof storagePressure>();
+  const [sceneReturn, setSceneReturn] = useState<{ scope: string; trigger: string; top: number }>();
   const shell = useRef<HTMLDivElement>(null);
   const lastEntry = source && globals.entries.find(entry => entry.id === source.id);
   const title = lastEntry?.title ?? source?.title;
@@ -37,6 +40,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
     (mobile === 'ideas' || mobile === 'memory' ? mobile : 'coauthor');
   const latestReply = source?.writing.findLast(message => message.kind === 'partner');
   const unread = Boolean(latestReply && latestReply.id !== seen && (mobile !== 'coauthor' || work !== 'writing'));
+  const lastComposer = useRef<{ scope: string; workspace: Workspace | undefined } | undefined>(undefined);
   const menus = useRef<HTMLDetailsElement>(null);
   const newStory = useRef<HTMLButtonElement>(null);
   const newGenerator = useRef<HTMLButtonElement>(null);
@@ -44,10 +48,23 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
   useViewport();
 
   useEffect(() => {
+    let current = true;
+    void session.resumeDevice().then(next => {
+      if (next && current) {
+        setWorkspace(next);
+        setMobile(next === 'writing' ? 'story' : 'coauthor');
+      }
+    });
+    return () => { current = false; };
+  }, [session]);
+
+  useEffect(() => {
     const clearPanel = () => { setOverlay({ parents: [] }); setReviewDraft(undefined); };
     session.lockSignal.addEventListener('abort', clearPanel, { once: true });
     return () => session.lockSignal.removeEventListener('abort', clearPanel);
   }, [session]);
+
+  useEffect(() => { setSceneReturn(undefined); }, [source?.id]);
 
   useEffect(() => { if (!storagePressure) setDismissedPressure(undefined); }, [storagePressure]);
 
@@ -94,8 +111,61 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
   function switchWorkspace(next: Workspace) {
     if (next !== work) session.leaveBackground();
     setWorkspace(next);
+    session.rememberWorkspace(next);
     setMobile(next === 'writing' ? 'story' : 'coauthor');
     session.checkpoint();
+  }
+
+  function plan(id: string) {
+    session.planScene(id);
+    switchWorkspace('writing');
+    setMobile('coauthor');
+    requestAnimationFrame(() => shell.current?.querySelector<HTMLTextAreaElement>('[name="writing-coauthor-draft"]')?.focus({ preventScroll: true }));
+  }
+
+  function jumpScene(position: ScenePosition, trigger: HTMLElement) {
+    if (!source) return;
+    setSceneReturn({ scope: source.id, trigger: trigger.dataset.sceneJump ?? '', top: session.readingPosition('memory') });
+    switchWorkspace('writing');
+    requestAnimationFrame(() => {
+      const story = shell.current?.querySelector<HTMLElement>('.story-reading');
+      const target = document.getElementById(`turn-${position.version}`)?.querySelector<HTMLElement>(`[data-story-field="${position.field}"]`);
+      if (!story || !target) return;
+      const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+      let remaining = position.at;
+      let node = walker.nextNode();
+      while (node && remaining >= (node.textContent?.length ?? 0)) {
+        remaining -= node.textContent?.length ?? 0;
+        node = walker.nextNode();
+      }
+      if (node) {
+        const range = document.createRange();
+        range.setStart(node, remaining);
+        range.setEnd(node, remaining + 1);
+        story.scrollTop += range.getBoundingClientRect().top - story.getBoundingClientRect().top - 18;
+      }
+      target.classList.add('scene-jump-highlight');
+      target.addEventListener('animationend', () => target.classList.remove('scene-jump-highlight'), { once: true });
+    });
+  }
+
+  function returnToScenes() {
+    if (!sceneReturn || sceneReturn.scope !== source?.id) return;
+    const { trigger, top } = sceneReturn;
+    setSceneReturn(undefined);
+    switchWorkspace('brainstorm');
+    choose('memory');
+    requestAnimationFrame(() => {
+      const reading = shell.current?.querySelector<HTMLElement>('.material-reading');
+      const button = reading?.querySelector<HTMLElement>(`[data-scene-jump="${CSS.escape(trigger)}"]`);
+      if (button) {
+        button.closest('details.scene-row')?.setAttribute('open', '');
+        button.closest('details.scene-list')?.setAttribute('open', '');
+        button.closest('details.memory-disclosure')?.setAttribute('open', '');
+        button.focus({ preventScroll: true });
+      }
+      if (reading) reading.scrollTop = top;
+    });
   }
 
   function jump(version: string) {
@@ -235,7 +305,13 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
   const menuItem = (icon: IconName, label: string, action: () => unknown, disabled = false) =>
     <button type="button" onClick={action} disabled={disabled}><Icon name={icon} /><span>{label}</span></button>;
 
-  return <main className="app">
+  return <main className="app" onFocusCapture={event => {
+    if (!source || !(event.target instanceof HTMLTextAreaElement)) return;
+    const name = event.target.name;
+    if (name === 'story-draft' || name === 'revision-draft' || name === 'writing-coauthor-draft' || name === 'brainstorm-draft') {
+      lastComposer.current = { scope: source.id, workspace: name === 'writing-coauthor-draft' ? 'writing' : name === 'brainstorm-draft' ? 'brainstorm' : undefined };
+    }
+  }}>
     <header className="app-header" data-generator={source?.kind === 'project' || undefined}>
       <button type="button" className="wordmark" aria-label="Open library" onClick={() => void openSource()}>{environment.beta ? 'Beta' : 'pf.'}</button>
       {title && <span className="app-title truncate">{title}</span>}
@@ -315,23 +391,23 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
           </button>
         </div>
       </div>
-      {(['story', 'project'] as const).map(kind => {
-        const entries = globals.entries.filter(entry => entry.kind === kind && !entry.deleted)
-          .sort((a, b) => session.storyUpdatedAt(b) - session.storyUpdatedAt(a));
-        return <section className="shelf" key={kind}><h2>{kind === 'story' ? 'Stories' : 'Reusable story generators'}</h2>
-          {entries.length ? <div className="books">{entries.map((entry, index) => <button type="button" className="book" key={entry.id} onClick={() => void openSource(entry)}>
-            <span aria-hidden="true" className={`book-mark tone-${index % 3}`}>{entry.title.slice(0, 1)}</span><span>{entry.title}</span>
-          </button>)}</div> : <p>{kind === 'story' ? 'Your library is empty.' : 'Save a starting point to develop and reuse.'}</p>}
-        </section>;
-      })}
+      {(['story', 'project'] as const).map(kind => <LibraryShelf key={kind} session={session} globals={globals} kind={kind}
+        open={entry => void openSource(entry)} remove={entry => openPanel({ kind: 'remove-source', entry })} />)}
     </section> : <>
+      {state.staleForwardDraft && <div className="error-toast recovery-toast" role="status">
+        <span>The story changed since these drafts were saved.</span>
+        <details><summary>Review recovered text</summary>{Object.entries(state.staleForwardDraft).map(([name, text]) =>
+          text && <p key={name}><strong>{name === 'write' ? 'Write' : 'Instruction'}</strong> {text}</p>)}</details>
+        <button type="button" onClick={() => session.reviewForwardDraft(true)}>Use drafts</button>
+        <button type="button" onClick={() => session.reviewForwardDraft(false)}>Discard recovered drafts</button>
+      </div>}
       <nav className="mobile-panes" aria-label="Panes">
         {panes.map(name => <button key={name} type="button" aria-pressed={name === pane} onClick={() => name === 'ideas' || name === 'memory' ? choose(name) : setMobile(name)}>
           {name === 'coauthor' ? 'Coauthor' : name[0].toUpperCase() + name.slice(1)}{name === 'coauthor' && work === 'writing' && unread && <span className="unread" aria-label="Unread reply" />}
         </button>)}
       </nav>
       <div className={`workspace ${work}`} ref={shell} key={source.id} style={{ '--left': `${width}%` } as CSSProperties}>
-        {work === 'writing' ? <StoryPane session={session} source={source} active={pane === 'story'} open={openPanel} /> :
+        {work === 'writing' ? <StoryPane session={session} source={source} active={pane === 'story'} open={openPanel} sceneBack={sceneReturn?.scope === source.id ? returnToScenes : undefined} /> :
           <ConversationPane key="brainstorm" session={session} source={source} active={pane === 'coauthor'} open={openPanel} workspace="brainstorm" jump={jump}
             discuss={goToDiscussion} suggest={suggestProject} />}
         <div role="separator" aria-label="Resize panes" aria-orientation="vertical" aria-valuemin={35} aria-valuemax={66} aria-valuenow={Math.round(width)} tabIndex={0}
@@ -345,9 +421,9 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
               setSplit(value => ({ ...value, [work]: Math.max(35, Math.min(66, width + (event.key === 'ArrowLeft' ? -2 : 2))) }));
             }
           }} />
-        {work === 'writing' ? <ConversationPane key="writing" session={session} source={source} active={pane === 'coauthor'} open={openPanel} workspace="writing" jump={jump} /> :
+        {work === 'writing' ? <ConversationPane key="writing" session={session} source={source} active={pane === 'coauthor'} open={openPanel} workspace="writing" jump={jump} plan={plan} /> :
           <DevelopmentPane key={view} session={session} source={source} active={pane === 'ideas' || pane === 'memory'} open={openPanel} view={view} choose={choose}
-            foundationView={foundationView} selectFoundation={selectFoundation} />}
+            foundationView={foundationView} selectFoundation={selectFoundation} sceneJump={jumpScene} plan={plan} />}
       </div>
     </>}
     {source && state.driveConflicts[`2.1/${source.id}`] && !state.error && !state.syncNotice && !session.draftSaveFailed && !session.editSaveFailed && <div className="error-toast" role="status">
@@ -370,6 +446,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
         <button type="button" onClick={() => openPanel({ kind: 'settings', driveData: true })}>Drive &amp; data</button>
         <button type="button" aria-label="Dismiss storage warning" onClick={() => setDismissedPressure(storagePressure)}>×</button>
       </div>}
+    {state.continuityWarning && <div className="error-toast" role="status"><span>{state.continuityWarning}</span></div>}
     {(state.error || session.draftSaveFailed || session.editSaveFailed) && <div className="error-toast recovery-toast" role="alert">
       <span>{state.error || (session.editSaveFailed ? 'An edit still needs a local save.' : 'Recovery information still needs a local save.')}</span>
       {state.needsAIConnection && <button type="button" onClick={() => openPanel({ kind: 'guide', entry: 'ai' })}>Guide</button>}
@@ -409,6 +486,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
       createGenerator={(scope, seed) => onCreated(scope, { kind: 'background', panel: { view: 'add', seed, scope } })}
       diagnostics={chain => drillPanel({ kind: 'diagnostics', chain })} />}
     {panel && <Panels key={panel.kind} panel={panel} open={overlay.parents.length ? replacePanel : openPanel} drill={drillPanel} close={closePanel}
-      session={session} title={title} lock={lock} switchWorkspace={switchWorkspace} onCreated={onCreated} />}
+      session={session} title={title} lock={lock} switchWorkspace={switchWorkspace} onCreated={onCreated}
+      currentWorkspace={work} previewWorkspace={work === 'brainstorm' ? 'brainstorm' : lastComposer.current?.scope === source?.id ? lastComposer.current?.workspace : undefined} />}
   </main>;
 }

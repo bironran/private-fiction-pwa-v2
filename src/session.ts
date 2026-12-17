@@ -1,3 +1,9 @@
+import { previewRequest } from './requestPreview';
+import { mergeUsage } from './usageSummary';
+import { activeIdeas, commitActivations, directorSample, ideaTimingStatus, manualIdea, projectActivations, readTimingChoice, remapIdeaTiming, validDirectorDuration, type TimingChoice, type TimingMatch } from './ideaTiming';
+import { closingScene, postSceneReferences, readSceneCuts, resolveScenes, remapSceneMark, remapSceneObservation, remapSceneSummary, sceneBasis, type SceneMark, type ScenePosition, type SceneSummary } from './scenes';
+import { Continuity } from './continuity';
+import { fileLibrary, wordCount, type Filing } from './library';
 import { backgroundBasis, backgroundPassages, backgroundProposalCurrent, newBackgroundPart, readingMaterial, readReferences, remapBackground, requestTokens,
   reviseCorrections, type BackgroundPart, type BackgroundProposal, type BriefBasis,
   type BriefCandidate, type BriefSection } from './background';
@@ -9,18 +15,18 @@ import type { DriveSync, DriveConflict, Refresh } from './driveSync';
 import type { Stream } from './syncState';
 import { syncFailure, type SyncContext } from './syncDiagnostics';
 import {
-  anchorOf, authoredOpening, characterBackground, compatibleBatches, coveredMemory, currentSummaryRevision, eligibleVersions, emptyDerived, emptyDrafts, foundationFields, generatedReply, id, ideaInScope, latest, limitedContinuity, memoryForPrompt, memoryParts, protectedVersion, summaryDiscussion, newSource, proposalIdeaDuration, remapSourceIds, replaceUnique, same, storyIdRemapper, uniqueTitle, viewpoints,
-  type Activity, type Batch, type Model, type MemoryChange, type Derived, type Drafts, type Entry, type Globals, type Idea, type IdeaDuration, type IdeaState, type Message, type Proposal, type Receipt, type RemovedTurn, type RevisionAction, type RevisionCapture, type Settings, type Source, type Task, type Turn, type Workspace,
+  anchorOf, authoredOpening, characterBackground, compatibleBatches, coveredMemory, currentSummaryRevision, eligibleVersions, emptyDerived, emptyDrafts, foundationFields, generatedReply, id, latest, limitedContinuity, memoryForPrompt, memoryPartOffset, memoryParts, protectedVersion, summaryDiscussion, newSource, oneTurnDirection, proposalIdeaDuration, remapSourceIds, replaceUnique, same, storyIdRemapper, uniqueTitle, viewpoints,
+  type Activity, type Batch, type ComposerSlot, type Model, type MemoryChange, type Derived, type Drafts, type Entry, type Globals, type Idea, type IdeaDuration, type IdeaState, type Message, type Proposal, type Receipt, type RemovedTurn, type RevisionAction, type RevisionCapture, type Settings, type Source, type Task, type Turn, type Workspace,
 } from './domain';
 import { Diagnostics, type ObservationStatus, type Trace } from './diagnostics';
 import { classifyIdea, postGate, routeReply, type PostGate } from './participation';
 import { backgroundInputBudget, createCompletion, customAuthorizationRequired, IncompleteStructuredResponse, MissingAIConnection,
-  resolveModel, testAIConnection, wire, type Completion, type CustomDispatch } from './provider';
+  resolveModel, testAIConnection, tracksProviderDispatch, wire, type Completion, type CustomDispatch } from './provider';
 import { customAddress, customAuthorizationStorageKey, mergeAISelection, parallelAnalysisLimit, providerIds, providerKey, providers,
   providerSecrets, validApiKey, validBinding, validatedModel } from './providerConfig';
 import { CustomAuthorization } from './customAuthorization';
 import { completeClosingDelimiters, decodeObject, formattingRepairSystem, formattingTokens, preservesFormatting, ResponseValidationError, type ValidationIssue } from './responseJson';
-import { packet, projectSuggestionRequest, type EditorialRequest, type Prompt } from './prompts';
+import { packet, projectSuggestionRequest, type EditAttempt, type EditorialRequest, type Prompt } from './prompts';
 import { decodeInstructionAdvice, instructionAnalysisPacket } from './instructionAnalysis';
 import { resolveSystemPromptVersion, savedWritingInstructions, type SystemPromptVersion } from './writingPrompts';
 import { activityKey, activityRebuildLimit, derivedKey, draftKey, globalsKey, sourceKey, type Mutation, Repository } from './repository';
@@ -38,9 +44,12 @@ type MaterialField = 'foundation' | 'opening';
 type CapturedConnection = { model: Model; key: string; custom?: CustomDispatch };
 type AdaptationDiscussion = { coverage: string; sections: { title: string; text: string }[] };
 type PreparationDispatch = { stage: string; kind: AdaptationStep['kind']; fits: (messages: Prompt) => boolean; reserve: (messages: Prompt) => Promise<void> };
-type Call = { custom?: boolean; controller: AbortController; scope: string; name: Task; valid: () => boolean; anchor?: string;
+type Call = { started: number; traces: Trace[]; custom?: boolean; controller: AbortController; scope: string; name: Task; valid: () => boolean; anchor?: string;
   systemPromptVersion: SystemPromptVersion; adaptationDiscussion?: AdaptationDiscussion };
 type State = {
+  continuityWarning?: string;
+  planningScene?: { id: string; position: ScenePosition };
+  staleForwardDraft?: { write?: string; instruct?: string };
   globals: Globals; activity: Activity; source?: Source; derived: Derived; drafts: Drafts;
   driveStatus?: string;
   driveError?: string;
@@ -106,8 +115,15 @@ function replyFor(object: Record<string, unknown>, key: string, stage: Task, sta
     const targetId = entry?.target;
     const target = typeof targetId === 'string' ? byId(state.ideas, targetId) : undefined;
     if (targetId != null && (!target || ideas.filter(item => item?.target === targetId).length > 1)) continue;
+    const role = entry?.role === 'director' ? 'director' as const : undefined;
+    if ((entry?.role != null && !role) || (target && target.role !== role)) continue;
+    const replaces = typeof entry?.replace === 'string' && entry.replace
+      ? byId(state.ideas, entry.replace) : undefined;
+    if (entry?.replace != null && (!role || target || !replaces?.revision || replaces.role !== 'director' || replaces.state !== 'now')) continue;
+    const duration = entry?.duration === 'few-turns' || entry?.duration === 'scene' || entry?.duration === 'permanent' ? entry.duration : undefined;
+    if (role && entry.duration != null && !duration) continue;
     if (entry?.state === 'done') {
-      if (target?.state === 'now') proposals.push({ id: `${key}/idea/${proposals.length}`, kind: 'idea', text: target.text,
+      if (!role && target?.state === 'now') proposals.push({ id: `${key}/idea/${proposals.length}`, kind: 'idea', text: target.text,
         state: 'done', target: target.id, before: target.text, beforeState: target.state });
       continue;
     }
@@ -115,8 +131,10 @@ function replyFor(object: Record<string, unknown>, key: string, stage: Task, sta
     if (!text) continue;
     const explicitNow = author?.text.match(/^\s*(?:use|activate)\s+(?:this|that|the linked idea)\s+now[.!]?\s*$/i) && target?.id === author.idea;
     const classification = classifyIdea(entry.type);
+    const timing = typeof entry.start === 'string' ? readTimingChoice(entry.start, plain(entry.description, 300) ?? '', false) : undefined;
     ideaTypes.push(classification);
-    proposals.push({ id: `${key}/idea/${proposals.length}`, kind: 'idea', text, state: explicitNow ? 'now' : target?.state ?? 'later', target: target?.id, before: target?.text, beforeState: target?.state, ideaType: classification.type });
+    proposals.push({ id: `${key}/idea/${proposals.length}`, kind: 'idea', text, state: explicitNow ? 'now' : target?.state ?? 'later', target: target?.id, before: target?.text, beforeState: target?.state, beforeRevision: target?.revision, ideaType: classification.type, timing, role, duration,
+      replaces: replaces?.revision ? { id: replaces.id, expectedRevision: replaces.revision } : undefined });
   }
   if (typeof reply === 'string' && !reply.trim() && stage !== 'post' && (projectSetup || !ideaTypes.length)) {
     issues.unshift({ field: 'reply', problem: 'Reply is blank.',
@@ -173,6 +191,7 @@ export class Session {
   private readonly openDrafts = new Map<string, Drafts>();
   private readonly materialInputs = new Map<string, string>();
   private readonly pendingViewpoints = new Map<string, string>();
+  private readonly writtenChanges = new Map<string, Pick<Entry, 'lastWrittenAt' | 'counts'>>();
   private readonly storyChanges = new Map<string, number>();
   readonly diagnostics = new Diagnostics();
   private drive?: DriveSync;
@@ -194,11 +213,15 @@ export class Session {
   private startingRebuild?: string;
   private pausedRebuild?: string;
   private navigating = false;
+  private navigationIntent = 0;
+  private openingResume = false;
+  private pendingOpen?: { entry?: Entry };
+  readonly continuity: Continuity;
   private closing = false;
   private closed = false;
   private readonly lifetime = new AbortController();
   get lockSignal() { return this.lifetime.signal; }
-  private draftVersions = { story: 0, writing: 0, brainstorm: 0 };
+  private draftVersions = { write: 0, instruct: 0, writing: 0, brainstorm: 0 };
   private pendingSaves = new Map<Promise<void>, string>();
   private unsavedDraft?: string;
   private unsavedEdit?: { stream: Stream; retry: () => Promise<unknown>; input?: string };
@@ -206,6 +229,11 @@ export class Session {
   private observation?: Observation;
   private lastNarrativeRequest?: { scope: string; version: string | undefined; replacing: boolean };
   private terminalPost?: string;
+  private readonly attemptedClosures = new Set<string>();
+  private editEpoch = 0;
+  private editAttempts: EditAttempt[] = [];
+  private editRetry?: { operation: string; epoch: number };
+  private admittingEdit?: { epoch: number; scope: string; turn: Turn; attempt: EditAttempt };
   private discussingCandidate?: string;
   private discussingAdaptation?: { id: string; attachment: AdaptationDiscussion };
   private backgroundIntent = 0;
@@ -213,8 +241,9 @@ export class Session {
   private customActivity = new AbortController();
   private readonly secrets = new Set<string>();
 
-  constructor(readonly repo: Repository, globals: Globals, activity: Activity, private readonly complete: Completion = createCompletion(), readonly readOnly = false, drive?: DriveSync) {
+  constructor(readonly repo: Repository, globals: Globals, activity: Activity, private readonly complete: Completion = createCompletion(), readonly readOnly = false, drive?: DriveSync, deviceWriter = !readOnly) {
     this.state = { globals, activity, derived: emptyDerived(), drafts: emptyDrafts(), damaged: false, error: '', saving: false, optimize: false, driveConflicts: {}, driveStatus: drive ? 'Connected' : undefined };
+    this.continuity = new Continuity(repo, message => this.emit({ continuityWarning: message }), deviceWriter && !readOnly);
     this.drive = drive;
     this.customAuthorization = new CustomAuthorization(customAuthorizationStorageKey(repo.local.db.name, repo.vaultId));
     providerSecrets(globals.settings).forEach(secret => this.secrets.add(secret));
@@ -241,6 +270,9 @@ export class Session {
             if (this.materialInputs.get(input) === durable[field]) this.materialInputs.delete(input);
           }
           if (this.state.source?.foundation !== durable.foundation) this.deferFoundation();
+          if (changed && this.state.source && (!this.sameEditTimeline(this.state.source, durable) || this.state.source.opening !== durable.opening)) {
+            this.writtenChanges.set(active, { lastWrittenAt: Date.now(), counts: { words: wordCount(durable), turns: durable.turns.length } });
+          }
           this.emit({ source: durable });
         }
         if (key === derivedKey(active)) this.emit({ derived: (await repo.derived(active)).value, damaged: false });
@@ -351,6 +383,20 @@ export class Session {
   get rebuildCanResume() { return this.rebuildPaused && this.hasProvider() && !this.readOnly; }
   private emit(patch: Partial<State> = {}) {
     if (this.closed) return;
+    if ('source' in patch) {
+      const before = this.state.source;
+      const after = patch.source;
+      if (before?.id !== after?.id || (before && after && !this.sameEditTimeline(before, after))) {
+        const edit = this.admittingEdit;
+        if (edit && edit.epoch === this.editEpoch && before?.id === edit.scope && after?.id === edit.scope &&
+            same(latest(after.turns), edit.turn) && same(before.turns.slice(0, -1).map(turn => turn.version),
+              after.turns.slice(0, -1).map(turn => turn.version))) {
+          this.editAttempts = [...this.editAttempts, edit.attempt];
+          this.editEpoch++;
+          this.editRetry = undefined;
+        } else this.clearEditAttempts();
+      }
+    }
     if (patch.source && (this.busy('post') || this.observation)) {
       const before = this.state.source;
       const sameAuthority = before && samePostAuthority(before, patch.source);
@@ -396,6 +442,16 @@ export class Session {
   private clearObservation(status: 'consumed' | 'expired') {
     if (this.observation) this.diagnostics.observation(this.observation.trace, status);
     this.observation = undefined;
+  }
+  private sameEditTimeline(before: Source, after: Source) {
+    return before.turns === after.turns || (before.turns.length === after.turns.length &&
+      before.turns.every((turn, index) => turn.version === after.turns[index].version) &&
+      same(latest(before.turns), latest(after.turns)));
+  }
+  private clearEditAttempts() {
+    this.editEpoch++;
+    this.editAttempts = [];
+    this.editRetry = undefined;
   }
   private error(error: unknown, errorChain?: string) {
     const quota = error instanceof Error && error.name === 'QuotaExceededError';
@@ -487,39 +543,62 @@ export class Session {
     const snapshot = { ...this.state.drafts, ...patch };
     this.openDrafts.set(scope, snapshot);
     this.emit({ drafts: snapshot });
+    if ('story' in patch || 'otherStory' in patch || 'writing' in patch || 'brainstorm' in patch || 'revision' in patch) {
+      this.continuity.queue(this.state.source!, snapshot, patch.story === '' || patch.otherStory === '' || patch.writing === '' || patch.brainstorm === '' ||
+        ('revision' in patch && !patch.revision));
+    }
   }
 
   private checkpointRecovery(patch: Partial<Drafts>, immediate = true) {
     const scope = this.state.source?.id;
     if (!scope || this.readOnly) return Promise.resolve();
     this.patchDraft(patch);
-    const { retry, partial, revisionRetry, revisionPartial, alternate, removed } = this.state.drafts;
-    return this.queueChange<Drafts>(draftKey(scope), saved => ({
-      ...saved, retry, partial, revisionRetry, revisionPartial, alternate, removed,
-      ...(patch.story === '' && { story: '' }),
-      ...(patch.writing === '' && { writing: '' }),
-      ...(patch.brainstorm === '' && { brainstorm: '' }),
-      ...('revision' in patch && !patch.revision && { revision: undefined }),
-      ...('summary' in patch && !patch.summary && { summary: undefined }),
-    }), undefined, immediate).then(() => {
+    const { retry, partial, revisionRetry, revisionPartial, alternate, removed, retiredDraftStamps } = this.state.drafts;
+    const fold = this.diagnostics.beginFold(scope);
+    let folded: Drafts['usageStats'];
+    return this.queueChange<Drafts>(draftKey(scope), saved => {
+      const next = {
+        ...saved, retry, partial, revisionRetry, revisionPartial, alternate, removed, retiredDraftStamps,
+        ...(patch.story === '' && { story: '' }),
+        ...(patch.writing === '' && { writing: '' }),
+        ...(patch.brainstorm === '' && { brainstorm: '' }),
+        ...('revision' in patch && !patch.revision && { revision: undefined }),
+        ...('summary' in patch && !patch.summary && { summary: undefined }),
+      };
+      folded = fold && !same(saved, next) ? mergeUsage(saved.usageStats, fold.delta) : undefined;
+      return folded ? { ...next, usageStats: folded } : next;
+    }, undefined, immediate).then(() => {
+      fold?.settle(Boolean(folded));
+      if (folded && this.state.source?.id === scope && !this.closing) this.patchDraft({ usageStats: folded });
       if (this.unsavedDraft === scope) {
         this.unsavedDraft = undefined;
         this.emit();
       }
     }, error => {
+      fold?.settle(false);
       this.unsavedDraft = scope;
       throw error;
     });
   }
 
   draft(field: 'story' | Workspace, value: string) {
-    this.draftVersions[field]++;
-    this.patchDraft({ [field]: limitDraft(value) });
+    const drafts = this.state.drafts;
+    const slot = field === 'story' ? drafts.mode : field;
+    this.draftVersions[slot]++;
+    this.patchDraft({ [field]: limitDraft(value),
+      ...(this.continuity.value.recovery && { draftStamps: { ...drafts.draftStamps, [slot]: value ? id() : undefined } }) });
+  }
+
+  private retireDraft(slot: ComposerSlot, stamp?: string) {
+    return stamp ? { retiredDraftStamps: { ...this.state.drafts.retiredDraftStamps, [slot]: stamp } } : {};
   }
 
   mode(mode: Drafts['mode'] | 'revise') {
     if (mode === 'revise' && !this.state.source?.turns.length) return;
-    this.patchDraft(mode === 'revise' ? { revising: true } : { mode, revising: undefined });
+    const drafts = this.state.drafts;
+    this.patchDraft(mode === 'revise' ? { revising: true } : {
+      mode, revising: undefined, ...(mode !== drafts.mode && { story: drafts.otherStory ?? '', otherStory: drafts.story }),
+    });
   }
 
   draftRevision(text: string) {
@@ -864,7 +943,10 @@ export class Session {
     if (patch.source && this.state.source?.id !== patch.source.id) delete patch.source;
     if (patch.derived && this.state.source?.id !== scope) { delete patch.derived; delete patch.damaged; }
     if (this.drive === drive && !this.closing) {
-      if (patch.source) this.clearObservation('expired');
+      if (patch.source) {
+        this.writtenChanges.delete(patch.source.id);
+        this.clearObservation('expired');
+      }
       this.emit({ ...patch, driveConflicts: { ...this.state.driveConflicts, [stream]: result.conflict } });
       if (result.changed) this.schedule();
     }
@@ -935,27 +1017,92 @@ export class Session {
   private async settled() {
     await this.saveBarrier();
   }
-  async open(entry?: Entry) {
-    if (this.navigating || this.closing) return;
+  lastOpenedAt(id: string) { return this.continuity.openedAt(id); }
+
+  rememberWorkspace(workspace: Workspace) {
+    const source = this.state.source;
+    if (source) this.continuity.workspace(source.id, workspace);
+  }
+
+  async setDeviceContinuity(resume: boolean, recovery: boolean, workspace?: Workspace) {
+    const source = this.state.source;
+    const saved = await this.continuity.change(value => ({ ...value, resume, recovery,
+      target: resume ? source && workspace ? { id: source.id, workspace } : value.target : undefined,
+      drafts: recovery ? value.drafts : undefined }));
+    if (saved) {
+      if (source && recovery) {
+        const { drafts } = this.state;
+        const values = { [drafts.mode]: drafts.story, [drafts.mode === 'write' ? 'instruct' : 'write']: drafts.otherStory,
+          writing: drafts.writing, brainstorm: drafts.brainstorm };
+        this.patchDraft({ draftStamps: { ...drafts.draftStamps,
+          ...Object.fromEntries(Object.entries(values).filter(([slot, text]) => text && !drafts.draftStamps?.[slot as ComposerSlot]).map(([slot]) => [slot, id()])) } });
+        this.continuity.queue(source, this.state.drafts, false);
+      }
+      this.emit();
+    }
+    return saved;
+  }
+
+  async resumeDevice(): Promise<Workspace | undefined> {
+    const intent = this.navigationIntent;
+    await this.continuity.load().catch(() => this.emit({ continuityWarning: 'Saved device continuity could not be opened.' }));
+    const { resume, target } = this.continuity.value;
+    if (!this.continuity.enabled || !resume || !target || this.state.source || this.navigating || this.closing ||
+        intent !== this.navigationIntent || this.state.driveConflicts[globalsKey]) return;
+    const entry = this.state.globals.entries.find(item => item.id === target.id && !item.deleted && !item.archived);
+    if (!entry || this.state.driveConflicts[sourceKey(entry.id)] || !await this.repo.local.get(sourceKey(entry.id))) return;
+    const drafts = await this.repo.drafts(entry.id).catch(() => undefined);
+    if (!drafts || drafts.retry || drafts.revisionRetry || drafts.removed || drafts.alternate || intent !== this.navigationIntent ||
+        this.state.source || this.navigating || this.closing) return;
+    await this.open(entry, true);
+    if (this.snapshot.source?.id === entry.id) return entry.kind === 'project' ? 'brainstorm' :
+      target.workspace === 'brainstorm' ? 'brainstorm' : 'writing';
+  }
+
+  reviewForwardDraft(use: boolean) {
+    const stale = this.state.staleForwardDraft;
+    if (!stale || this.readOnly) return;
+    const drafts = this.state.drafts;
+    if (use) {
+      const other = drafts.mode === 'write' ? 'instruct' : 'write';
+      this.patchDraft({ story: drafts.story || stale[drafts.mode] || '', otherStory: drafts.otherStory || stale[other] });
+    } else if (this.state.source) this.continuity.queue(this.state.source, drafts, true);
+    this.emit({ staleForwardDraft: undefined });
+  }
+
+  async open(entry?: Entry, cacheOnly = false) {
+    const intent = ++this.navigationIntent;
+    if (this.closing) return;
+    if (this.navigating) {
+      if (this.openingResume && !cacheOnly) this.pendingOpen = { entry };
+      return;
+    }
     this.navigating = true;
+    this.openingResume = cacheOnly;
+    const interrupted = () => this.closing || (cacheOnly && intent !== this.navigationIntent);
     try {
+      if (this.state.source) this.continuity.flush(this.state.source.id);
+      this.clearEditAttempts();
+      this.attemptedClosures.clear();
       this.leaveBackground();
-      this.emit({ backgroundCandidate: undefined, backgroundError: undefined, backgroundNotice: undefined, summaryFailed: undefined, sourceCollection: undefined,
+      this.emit({ planningScene: undefined, backgroundCandidate: undefined, backgroundError: undefined, backgroundNotice: undefined, summaryFailed: undefined, sourceCollection: undefined,
         sourceCollectionIssue: undefined, adaptationRun: undefined, adaptationDraft: undefined });
       this.cancelAll();
       this.foundationDebounce = 0;
       await this.settled();
-      if (this.closing) return;
+      if (interrupted()) return;
       if (!entry) {
+        void this.continuity.change(value => value.target ? { ...value, target: undefined } : value);
         this.loadingDerived = undefined;
-        this.emit({ source: undefined, drafts: emptyDrafts(), derived: emptyDerived(), damaged: false, stream: undefined, error: '', needsAIConnection: false, quotaSaveFailed: false });
+        this.emit({ source: undefined, staleForwardDraft: undefined, drafts: emptyDrafts(), derived: emptyDerived(), damaged: false, stream: undefined, error: '', needsAIConnection: false, quotaSaveFailed: false });
         return;
       }
       const stream = sourceKey(entry.id);
       const hadSource = Boolean(await this.repo.local.get(stream));
       const item = entry.kind === 'project' ? 'generator' : 'story';
+      if (!hadSource && cacheOnly) return;
       if (!hadSource && !this.drive) await this.driveOnOpen;
-      if (this.closing) return;
+      if (interrupted()) return;
       const drive = this.drive;
       if (!hadSource) {
         const context = this.syncDiagnostics.begin('open', stream);
@@ -967,7 +1114,7 @@ export class Session {
         this.emit({ downloadingSource: entry.kind });
         try {
           await this.refreshDrive(stream, drive, undefined, context, () => !this.closing);
-          if (this.closing) return;
+          if (interrupted()) return;
           if (!await this.repo.local.get(stream)) {
             this.emit({ syncNotice: { text: `This ${item} is listed in the library, but its saved content isn’t available on this device yet.`, stream: context.stream } });
             return;
@@ -981,26 +1128,29 @@ export class Session {
         }
       }
       const source = await this.repo.source(entry.id);
-      if (this.closing) return;
+      if (interrupted()) return;
       let sourceCollection: CorpusSnapshot | undefined, sourceCollectionIssue: string | undefined;
       if (source.kind === 'project') {
         try { sourceCollection = await this.repo.sourceCollection(source.id); }
         catch { sourceCollectionIssue = 'The local source collection could not be opened.'; }
       }
-      if (this.closing) return;
+      if (interrupted()) return;
       const drafts = this.openDrafts.get(entry.id) ?? await this.repo.drafts(entry.id).catch(() => emptyDrafts());
+      if (interrupted()) return;
       const retry = drafts.retry;
       const retained = retry && source.turns.some(turn => turn.operation === retry.operation);
       const discussionSaved = retry?.discussion && byId(source.writing, retry.discussion);
       const revision = drafts.revisionRetry;
       const revised = revision && source.turns.find(turn => turn.operation === revision.operation);
       const target = latest(source.turns);
-      const recovered: Drafts = {
+      let recovered: Drafts = {
         ...drafts,
         ...(!target && { revising: undefined }),
+        ...(retry && retained && retry.draftStamp && { retiredDraftStamps: { ...drafts.retiredDraftStamps, [retry.mode]: retry.draftStamp } }),
         ...(retained && !retry?.replace ? { retry: undefined, partial: '', ...(drafts.story.trim() === retry.input ? { story: '' } : {}) } : {}),
         ...(discussionSaved && !retry?.replace && drafts.writing.trim() === retry?.combined ? { writing: '' } : {}),
-        ...(revised && finishRevision(drafts, revision, revised.version)),
+        ...(revised && { ...finishRevision(drafts, revision, revised.version),
+          ...(revision.draftStamp && { retiredDraftStamps: { ...drafts.retiredDraftStamps, revision: revision.draftStamp } }) }),
         ...(retry?.replace && {
           retry: undefined, partial: '',
           ...(!revision && !retained && target?.version === retry.replace && {
@@ -1012,11 +1162,13 @@ export class Session {
         }),
         ...(drafts.removed && !source.turns.some(turn => turn.id === drafts.removed!.turn.id) && forgetRemovedCaptures(drafts, drafts.removed)),
       };
+      const unsent = this.openDrafts.has(entry.id) ? undefined : this.continuity.recover(entry, source, recovered);
+      if (unsent) recovered = unsent.drafts;
       this.pausedRebuild = undefined;
       const scope = entry.id;
       const loading = this.loadingDerived = this.repo.derived(scope);
       this.emit({ source, sourceCollection, sourceCollectionIssue, adaptationDraft: sourceCollection?.manifest.job?.options ?? sourceCollection?.manifest.initialOptions,
-        drafts: recovered, derived: emptyDerived(), damaged: false, stream: undefined, error: '', needsAIConnection: false, quotaSaveFailed: false,
+        drafts: recovered, staleForwardDraft: unsent?.stale?.slots, derived: emptyDerived(), damaged: false, stream: undefined, error: '', needsAIConnection: false, quotaSaveFailed: false,
         ...(this.state.syncNotice?.stream === this.syncDiagnostics.streamAlias(stream) && { syncNotice: undefined }) });
       this.openDrafts.set(scope, recovered);
       void loading.then(({ value, damaged }) => {
@@ -1029,12 +1181,20 @@ export class Session {
         this.loadingDerived = undefined;
         this.error(error);
       });
-      if (drive) setTimeout(() => {
+      void this.continuity.visit(scope, cacheOnly ? this.continuity.value.target?.workspace ?? 'writing' : entry.kind === 'project' ? 'brainstorm' : 'writing');
+      if (drive && !cacheOnly) setTimeout(() => {
         if (this.state.source?.id !== scope || this.drive !== drive) return;
         const streams = new Set<Stream>([...(hadSource ? [sourceKey(scope)] : []), derivedKey(scope)]);
         void this.runDrive(undefined, this.syncDiagnostics.begin('open', sourceKey(scope)), streams);
       }, 0);
-    } catch (error) { this.error(error); } finally { this.navigating = false; this.resumeDriveRefresh(); }
+    } catch (error) { if (!interrupted()) this.error(error); } finally {
+      this.navigating = false;
+      this.openingResume = false;
+      const pending = this.pendingOpen;
+      this.pendingOpen = undefined;
+      if (pending && !this.closing) await this.open(pending.entry);
+      this.resumeDriveRefresh();
+    }
   }
 
   async create(title: string, kind: Entry['kind'], prepare?: (source: Source) => Source,
@@ -1060,7 +1220,9 @@ export class Session {
       const globals = await this.repo.globals();
       const source = newSource(uniqueTitle(title, globals.entries, kind), kind, globals.settings);
       const result = prepare ? prepare(source) : source;
-      entry = { id: source.id, title: result.title, kind, updated: Date.now() };
+      const createdAt = Date.now();
+      entry = { id: source.id, title: result.title, kind, updated: createdAt, createdAt,
+        counts: { words: wordCount(result), turns: result.turns.length } };
       const activity = await this.repo.read<Activity>(activityKey);
       await this.repo.createSource(result, this.foldActivity({ ...globals, entries: [...globals.entries, entry] }, activity),
         () => !this.closing && reviewMatches(this.state.source), kept, syncContext, derived, reviewed);
@@ -1101,11 +1263,31 @@ export class Session {
     const stop = through ? original.turns.findIndex(turn => turn.version === through) + 1 : original.turns.length;
     if (through && !stop) return;
     const oldVersions = kind === 'story' ? original.turns.slice(0, stop) : [];
+    const versions = new Map(oldVersions.map(turn => [turn.version, id()]));
+    const turnIds = new Map(original.turns.map(turn => [turn.id, id()]));
+    const ideaIds = new Map(original.ideas.map(idea => [idea.id, id()]));
+    const extraIds = new Map<string, string>();
+    const assign = (key: string) => {
+      const known = versions.get(key) ?? turnIds.get(key) ?? ideaIds.get(key) ?? extraIds.get(key);
+      if (known) return known;
+      const replacement = id();
+      extraIds.set(key, replacement);
+      return replacement;
+    };
+    const { derived } = this.state;
+    const observations = derived.sceneObservations?.filter(item => {
+      const index = oldVersions.findIndex(turn => turn.version === item.version);
+      return index >= 0 && item.predecessor === oldVersions[index - 1]?.version;
+    }).map(observation => remapSceneObservation(observation, assign));
+    const retainedScenes = resolveScenes(original, derived);
+    const summaries = derived.sceneSummaries?.filter(item => {
+      const range = retainedScenes.find(item.id);
+      return range && same(sceneBasis(range), item.basis) && versions.has(item.basis.end.version) &&
+        item.basis.versions.every(version => versions.has(version));
+    }).map(summary => remapSceneSummary(summary, assign));
+    const annotations = observations?.length || summaries?.length ? { batches: [], sceneObservations: observations, sceneSummaries: summaries } : undefined;
     return this.create(title, kind, fresh => {
-      const versions = new Map(oldVersions.map(turn => [turn.version, id()]));
-      const turnIds = new Map(original.turns.map(turn => [turn.id, id()]));
       const discussionTurns = new Map(original.turns.flatMap(turn => turn.discussion ? [[turn.discussion, turn.id] as const] : []));
-      const ideaIds = new Map(original.ideas.map(idea => [idea.id, id()]));
       const messages = kind === 'story' ? original.writing.filter(message => (!message.post || versions.has(message.post)) && (original.kind !== 'project' || (options.summaries && message.kind === 'summary'))) : [];
       const messageIds = new Map(messages.map(message => [message.id, id()]));
       const copyAnchor = (anchor: NonNullable<Message['anchor']>) => ({ ...anchor, version: anchor.version ? versions.get(anchor.version) ?? id() : null });
@@ -1121,7 +1303,7 @@ export class Session {
       if (original.kind === 'project' && kind === 'story' && options.opening && original.opening.trim()) {
         turns.push(authoredOpening(original.opening));
       }
-      const ideas = options.ideas ? original.ideas.map(idea => ({ ...idea, id: ideaIds.get(idea.id)!, proposal: undefined,
+      const ideas = options.ideas ? original.ideas.map(idea => ({ ...remapIdeaTiming(idea, assign), id: ideaIds.get(idea.id)!, proposal: undefined,
         source: idea.source ? versions.get(idea.source) ?? id() : undefined,
         startsAfter: oldVersions.length ? (idea.startsAfter ? turnIds.get(idea.startsAfter) ?? id() : null) : latest(turns)?.id ?? null })) : [];
       const writing = messages.map(message => ({
@@ -1130,12 +1312,14 @@ export class Session {
         replyTo: message.replyTo ? messageIds.get(message.replyTo) : undefined,
         proposals: undefined, anchor: message.anchor ? copyAnchor(message.anchor) : undefined, idea: message.idea ? ideaIds.get(message.idea) : undefined,
       }));
+      const sceneMarks = original.sceneMarks?.filter(mark => versions.has(mark.position.version)).map(mark => remapSceneMark(mark, assign));
       return { ...fresh, ...(options.background !== false && remapBackground(original, storyIdRemapper())), foundation: original.foundation, partnership: structuredClone(original.partnership), facts: original.facts.map(fact => ({ ...fact, id: id() })),
         ...(kind === 'story' && original.kind === 'story' && original.writingInstructions !== undefined && { writingInstructions: original.writingInstructions }),
-        ideas, turns, writing, directions: kind === 'story' ? original.directions.filter(direction => !direction.consumed)
+        ideas, turns, writing, sceneMarks, sceneSummaryEdits: original.sceneSummaryEdits?.filter(item => versions.has(item.basis.end.version) &&
+          item.basis.versions.every(version => versions.has(version))).map(item => remapSceneSummary(item, assign)), directions: kind === 'story' ? original.directions.filter(direction => !direction.consumed)
           .map(direction => ({ ...direction, id: messageIds.get(direction.id) ?? id() })) : [],
         released: turns.slice(0, -1).map(turn => turn.version) };
-    }, { review: review && { source: review, options } });
+    }, { review: review && { source: review, options }, derived: annotations });
   }
 
   async remove(entry: Entry) {
@@ -1144,6 +1328,7 @@ export class Session {
       if (this.state.source?.id === entry.id) return false;
     }
     const removed = await this.changeGlobals(globals => ({ ...globals, entries: globals.entries.map(item => item.id === entry.id ? { ...item, deleted: true } : item) }));
+    if (removed) void this.continuity.forget(entry.id);
     if (removed && this.state.activity.memoryRebuilds?.[entry.id]) {
       await this.clearRebuild(entry.id).catch(error => this.error(error));
     }
@@ -1199,9 +1384,21 @@ export class Session {
     return Math.max(entry.updated, activity.opened[entry.id]?.time ?? 0, this.storyChanges.get(entry.id) ?? 0);
   }
 
+  fileLibrary(change: Filing, onFailure: (message: string) => void) {
+    if (this.readOnly) return Promise.resolve(false);
+    return this.changeGlobals(globals => fileLibrary(globals, change), undefined,
+      error => onFailure(error instanceof Error ? error.message : 'The library change could not be saved.'));
+  }
+
+  libraryEntry(entry: Entry): Entry {
+    const next = { ...entry, ...this.writtenChanges.get(entry.id) };
+    const source = this.state.source?.id === entry.id ? this.state.source : undefined;
+    return source && next.counts ? { ...next, counts: { ...next.counts, scenes: resolveScenes(source, this.state.derived).ranges.length } } : next;
+  }
+
   private foldActivity(globals: Globals, activity: Activity): Globals {
     return { ...globals, entries: globals.entries.map(entry => ({
-      ...entry, updated: this.storyUpdatedAt(entry, activity),
+      ...this.libraryEntry(entry), updated: this.storyUpdatedAt(entry, activity),
     })) };
   }
 
@@ -1338,13 +1535,62 @@ export class Session {
       this.schedule();
       return true;
     } catch (error) {
-      if (!this.closing && !this.closed && !this.readOnly && this.state.source) {
+      if (!(error instanceof DOMException && error.name === 'InvalidStateError') && !this.closing && !this.closed && !this.readOnly && this.state.source) {
         const stream = sourceKey(this.state.source.id);
         this.unsavedEdit = { stream, input, retry: () => this.changeSource(apply, immediate, input) };
       }
       this.error(error);
       return false;
     }
+  }
+
+  planScene(scene?: string) {
+    const source = this.state.source;
+    const range = source && scene && resolveScenes(source, this.state.derived).find(scene);
+    this.emit({ planningScene: range ? { id: range.id, position: range.position } : undefined });
+  }
+
+  async saveSceneSummary(scene: string, text: string | undefined, expected?: SceneSummary['basis']) {
+    const scope = this.state.source?.id;
+    if (!scope || this.readOnly || this.navigating) return false;
+    return this.changeSource(source => {
+      const range = resolveScenes(source, this.state.derived).find(scene);
+      const basis = range && sceneBasis(range);
+      const current = source.sceneSummaryEdits?.find(item => item.id === scene);
+      if (source.id !== scope || (text !== undefined && (!basis || !same(basis, expected))) || (text === undefined && !current)) {
+        throw new Error('The scene changed. Open its summary again.');
+      }
+      const edits = (source.sceneSummaryEdits ?? []).filter(item => item.id !== scene);
+      return { ...source, sceneSummaryEdits: text !== undefined && basis ? [...edits, { id: scene, basis, text: text.trim().slice(0, 1200) }] : edits };
+    });
+  }
+
+  async saveScene(position: ScenePosition | undefined, title: string, prior?: SceneMark) {
+    const scope = this.state.source?.id;
+    if (!scope || this.readOnly || this.navigating) return false;
+    return this.changeSource(source => {
+      if (source.id !== scope) throw new Error('The story changed.');
+      const scenes = resolveScenes(source, this.state.derived);
+      const existing = prior && source.sceneMarks?.find(mark => mark.id === prior.id);
+      const observed = prior && scenes.find(prior.id);
+      if (prior && (existing ? existing.revision !== prior.revision : !observed || !same(observed.position, prior.position))) {
+        throw new DOMException('The boundary changed. Open it again to review.', 'InvalidStateError');
+      }
+      if (position && !scenes.valid(position)) throw new DOMException('The passage changed. Choose a new start.', 'InvalidStateError');
+      if (!position && !prior) return source;
+      const duplicate = position && scenes.ranges.find(range => same(range.position, position));
+      if (duplicate && prior && duplicate.id !== prior.id && !duplicate.aliases.includes(prior.id)) {
+        throw new DOMException('A scene already starts there.', 'InvalidStateError');
+      }
+      const evidence = (position ?? prior!.position);
+      const entry: SceneMark = {
+        id: prior?.id ?? duplicate?.id ?? id(), revision: id(), position: evidence, title: title.trim().slice(0, 100) || undefined,
+        ...(!position && { removed: true as const }),
+        preview: scenes.surfaces.find(surface => surface.position.version === evidence.version && surface.position.field === evidence.field)?.text.slice(evidence.at, evidence.at + 95) ?? prior?.preview,
+        suppresses: prior && (!position || !same(position, prior.position)) ? [...prior.suppresses ?? [], prior.position] : prior?.suppresses,
+      };
+      return { ...source, sceneMarks: [...(source.sceneMarks ?? []).filter(mark => mark.id !== entry.id), entry] };
+    });
   }
 
   async saveWritingInstructions(scope: string, baseline: string | undefined, draft: string) {
@@ -1953,17 +2199,18 @@ export class Session {
     });
   }
 
-  async updateIdea(idea: Idea, renew = false) {
-    if (!idea.text.trim()) return;
-    await this.changeSource(value => {
+  async updateIdea(idea: Idea, renew = false, timing?: TimingChoice | null) {
+    if (!idea.text.trim()) return false;
+    return this.changeSource(value => {
       const previous = byId(value.ideas, idea.id);
-      const restart = renew || !previous || previous.state !== idea.state || (previous.duration ?? 'permanent') !== (idea.duration ?? 'permanent');
-      const startsAfter = restart ? latest(value.turns)?.id ?? null : previous.startsAfter;
-      return { ...value, ideas: replaceItem(value.ideas, { ...idea, startsAfter, proposal: undefined, text: idea.text.trim(), updated: Date.now() }) };
+      if (previous?.revision !== idea.revision) throw new DOMException('This idea changed. Review the saved wording and timing.', 'InvalidStateError');
+      return manualIdea(value, this.state.derived, { ...idea, proposal: undefined,
+        duration: idea.role === 'director' ? validDirectorDuration(idea.duration ?? 'few-turns', value) : idea.duration,
+        text: idea.text.trim().slice(0, idea.role === 'director' ? 2000 : 8000) }, previous, renew, timing);
     }, true, `Idea\n${idea.text}`);
   }
 
-  private receipt(source: Source, proposal: Proposal, selection: Receipt['selection'], state?: IdeaState, replacement?: string, origin?: string, duration?: IdeaDuration): Source {
+  private receipt(source: Source, proposal: Proposal, selection: Receipt['selection'], state?: IdeaState, replacement?: string, origin?: string, duration?: IdeaDuration, timing?: TimingChoice | null): Source {
     if (byId(source.receipts, proposal.id)) return source;
     const receipt: Receipt = { id: proposal.id, proposal, selection, source: origin };
     if (selection === 'rejected') return { ...source, receipts: [...source.receipts, receipt] };
@@ -1978,15 +2225,18 @@ export class Session {
       receipt.document = { before, after };
     } else if (proposal.kind === 'idea') {
       const previous = proposal.target ? byId(source.ideas, proposal.target) : undefined;
-      if (proposal.target && (!previous || previous.text !== proposal.before || (proposal.beforeState && previous.state !== proposal.beforeState))) throw new Error('This idea changed. Review the current idea before applying.');
-      const nextState = state ?? proposal.state;
-      const nextDuration = duration ?? proposalIdeaDuration(previous);
+      if (proposal.target && (!previous || previous.text !== proposal.before || (proposal.beforeState && previous.state !== proposal.beforeState) || (proposal.beforeRevision && previous.revision !== proposal.beforeRevision))) throw new Error('This idea changed. Review the current idea before applying.');
+      const nextState = state ?? (proposal.role === 'director' && !proposal.timing ? 'now' : proposal.state);
+      const chosenDuration = duration ?? proposal.duration ?? proposalIdeaDuration(previous);
+      const nextDuration = (proposal.role ? validDirectorDuration(chosenDuration, source) : chosenDuration)!;
       const startsAfter = previous?.state === nextState && (previous.duration ?? 'permanent') === nextDuration ? previous.startsAfter : latest(source.turns)?.id ?? null;
-      const idea: Idea = { id: previous?.id ?? id(), text, state: nextState, duration: nextDuration, startsAfter, proposal: proposal.id, updated: Date.now(), source: origin,
-        ideaType: proposal.state === 'done' ? previous?.ideaType : proposal.ideaType };
+      const idea: Idea = { ...previous, id: previous?.id ?? id(), text, state: nextState, duration: nextDuration, startsAfter, proposal: proposal.id, updated: Date.now(), source: origin,
+        ideaType: proposal.state === 'done' ? previous?.ideaType : proposal.ideaType,
+        role: proposal.role ?? previous?.role, replaces: proposal.replaces ?? previous?.replaces };
       receipt.object = idea.id;
       receipt.previous = previous;
-      next.ideas = replaceItem(source.ideas, idea);
+      const choice = timing === undefined && nextState === 'later' ? proposal.timing : timing;
+      next.ideas = manualIdea(source, this.state.derived, idea, previous, false, choice).ideas;
     } else if (proposal.kind === 'background-brief' || proposal.kind === 'background-supplement' || proposal.kind === 'background-replace') {
       if (!backgroundProposalCurrent(source, proposal) || this.state.driveConflicts[sourceKey(source.id)]) throw new Error('The background or brief changed. Ask Coauthor for a fresh proposal.');
       const revision = id();
@@ -2019,18 +2269,37 @@ export class Session {
     return next;
   }
 
-  async decide(proposal: Proposal, selection: Receipt['selection'], state?: IdeaState, replacement?: string, duration?: IdeaDuration) {
+  async decide(proposal: Proposal, selection: Receipt['selection'], state?: IdeaState, replacement?: string, duration?: IdeaDuration, timing?: TimingChoice | null) {
     if (proposal.kind === 'foundation' && selection === 'accepted') {
       this.cancel('foundation');
       this.cancel('narrative');
       this.cancel('post');
       this.cancel('summary');
     }
-    await this.changeSource(value => {
+    return this.changeSource(value => {
       const origin = [...value.writing, ...value.brainstorm].find(message => message.proposals?.some(item => item.id === proposal.id));
       if (!origin || (origin.post && !value.turns.some(turn => turn.version === origin.post))) throw new Error('This proposal belongs to an earlier version');
-      return this.receipt(value, proposal, selection, state, replacement, origin.post ?? origin.anchor?.version ?? undefined, duration);
+      return this.receipt(value, proposal, selection, state, replacement, origin.post ?? origin.anchor?.version ?? undefined, duration, timing);
     }, true, replacement ? `Proposed wording\n${replacement}` : undefined);
+  }
+
+  private undoDirectorSwap(source: Source, idea: Idea): Source {
+    const swap = idea.swap;
+    const retired = swap && byId(source.ideas, swap.predecessor.id);
+    if (!swap || idea.revision !== swap.successorRevision || retired?.revision !== swap.retiredRevision || retired.replacedBy !== idea.id) {
+      throw new Error('One of the Director instructions changed. Review their current wording.');
+    }
+    return { ...source, ideas: replaceItem(source.ideas, { ...swap.predecessor, revision: id() }) };
+  }
+
+  async undoDirectorReplacement(idea: Idea) {
+    return this.changeSource(source => {
+      const current = byId(source.ideas, idea.id);
+      if (!current || !same(current, idea)) throw new Error('This Director instruction changed.');
+      const restored = this.undoDirectorSwap(source, current);
+      return { ...restored, ideas: replaceItem(restored.ideas, { ...current, state: 'later', revision: id(),
+        swap: undefined, replaces: undefined, timing: current.timing && { ...current.timing, automatic: false } }) };
+    });
   }
 
   async undo(receipt: Receipt) {
@@ -2041,7 +2310,8 @@ export class Session {
       if (proposal.kind === 'idea') {
         const idea = source.ideas.find(idea => idea.id === receipt.object);
         if (!idea || idea.proposal !== proposal.id || idea.text !== receipt.text) throw new Error('This idea changed after acceptance');
-        next.ideas = receipt.previous ? replaceItem(source.ideas, receipt.previous) : source.ideas.filter(idea => idea.id !== receipt.object);
+        const restored = idea.swap ? this.undoDirectorSwap(source, idea) : source;
+        next.ideas = receipt.previous ? replaceItem(restored.ideas, receipt.previous) : restored.ideas.filter(idea => idea.id !== receipt.object);
       } else if (proposal.kind === 'foundation' || proposal.kind === 'opening') {
         const document = receipt.document;
         if (!document || source[proposal.kind] !== document.after) throw new Error('The wording changed after acceptance');
@@ -2080,7 +2350,7 @@ export class Session {
   private start(name: Task, scope: string, sourceCheck: () => boolean, anchor?: string, systemPromptVersion = this.systemPromptVersion): Call {
     this.cancel(name);
     const controller = new AbortController();
-    const call: Call = { controller, scope, name, anchor, systemPromptVersion, valid: () => !this.closed && !controller.signal.aborted &&
+    const call: Call = { started: performance.now(), traces: [], controller, scope, name, anchor, systemPromptVersion, valid: () => !this.closed && !controller.signal.aborted &&
       this.calls.get(name)?.controller === controller && this.state.source?.id === scope && sourceCheck() };
     this.calls.set(name, call);
     this.emit();
@@ -2091,6 +2361,10 @@ export class Session {
     const call = this.calls.get(name);
     if (!call) return;
     call.controller.abort();
+    for (const trace of call.traces) {
+      trace.actionMs ??= Math.round(performance.now() - call.started);
+      if (trace.providerStarted !== undefined) this.diagnostics.observed(call.scope, trace, 'cancelled', performance.now() - trace.providerStarted);
+    }
     this.calls.delete(name);
     if (name === 'background-analysis') this.emit({ backgroundRun: undefined });
     else if (name === 'narrative') {
@@ -2102,6 +2376,7 @@ export class Session {
   private finish(call: Call) {
     if (this.calls.get(call.name) !== call) return;
     this.calls.delete(call.name);
+    for (const trace of call.traces) trace.actionMs ??= Math.round(performance.now() - call.started);
     this.emit();
     this.resumeDriveRefresh();
   }
@@ -2111,8 +2386,19 @@ export class Session {
     for (const task of this.calls.keys()) this.cancel(task);
   }
 
+  requestEstimate(workspace?: Workspace) {
+    const { source, derived, drafts, globals, planningScene } = this.state;
+    if (!source || (!workspace && this.state.staleForwardDraft)) return undefined;
+    const current = latest(source.turns);
+    const observation = this.observation?.scope === source.id && this.observation.version === current?.version ? this.observation.text : undefined;
+    const plan = workspace === 'writing' && planningScene ? resolveScenes(source, derived).find(planningScene.id) : undefined;
+    return previewRequest({ source, derived, drafts, settings: globals.settings, workspace, observation,
+      viewpoint: this.currentViewpoint, privateRevision: this.editAttempts.length > 0,
+      planning: plan ? { title: plan.title, retainedExcerpt: plan.spans.map(span => span.text).join('').slice(-2500) } : undefined });
+  }
+
   private prepareRequest(call: Call, chain: string, source: Source, input?: Retry, current?: Message, extra?: unknown,
-    participation?: { post?: PostGate; observation?: string; revision?: EditorialRequest }, background?: BackgroundPacket,
+    participation?: { post?: PostGate; observation?: string; revision?: EditorialRequest; revisionTurn?: string }, background?: BackgroundPacket,
     captured?: CapturedConnection, preparation?: PreparationDispatch) {
     const task = call.name;
     const { model, key, custom } = captured ?? this.captureConnection(task);
@@ -2127,8 +2413,9 @@ export class Session {
     };
     if (task === 'instruction-analysis') throw new Error('Instruction reviews use their own request path.');
     const prepared: ReturnType<typeof packet> = background ?? packet(task, source, this.state.derived, input, current, extra, context);
+    const privateEdit = participation?.revision?.action === 'edit' && Boolean(participation.revision.earlierAttempts?.length);
     const before = { turns: source.turns.length, derivedBatches: compatibleBatches(source, this.state.derived).length, founded: Boolean(source.foundation) };
-    const dispatch = async (attempt?: Trace['attempt'], prompt: Prompt = prepared.messages, onText?: (text: string) => void) => {
+    const dispatch = async (attempt?: Trace['attempt'], prompt: Prompt = prepared.messages, onText?: (text: string) => void, onDispatch?: () => void) => {
       if (!call.valid()) throw new Error('Operation superseded');
       custom?.check(custom.endpoint, key);
       const messages = prompt.map(message => ({ ...message, content: redact(message.content) }));
@@ -2140,39 +2427,55 @@ export class Session {
       }
       const trace: Trace = { id: id(), chain, task, attempt, model: { provider: model.provider, id: this.diagnostics.clean(model.id, keys) },
         started: performance.now(), outcome: 'requested', writingAnchor: task === 'post' ? latest(source.writing)?.id : undefined, omitted: attempt === 'format repair' ? [] : prepared.omitted,
-        before, request: wire(model, task, messages), stage: preparation?.stage,
+        before, request: privateEdit ? 'Content unavailable for this revision.' : wire(model, task, messages), stage: preparation?.stage,
         response: '', background: attempt === 'format repair' ? undefined : prepared.background,
 
         post: participation?.post && { gate: participation.post, exchanges: attempt === 'format repair' || !('postContext' in prepared) ? undefined : prepared.postContext } };
+      call.traces.push(trace);
       this.diagnostics.start(trace, keys);
       if (task !== 'background-analysis' && prepared.background && (!prepared.background.complete || prepared.background.omittedBriefSections)) {
         this.emit({ backgroundNotice: { chain, missing: prepared.background.total - prepared.background.supplied,
           briefSections: prepared.background.omittedBriefSections ?? 0 } });
       }
       try {
-        const complete = () => {
+        const complete = async () => {
           custom?.check(custom.endpoint, key);
-          return this.complete({
-            model, task, key, custom, messages, signal: call.controller.signal,
-            onUsage: usage => { if (call.valid()) trace.usage = { ...trace.usage, ...usage }; },
-            onText: text => {
-              if (!call.valid()) return;
-              if (text && trace.first === undefined) trace.first = Math.round(performance.now() - trace.started);
-              const visible = redact(text);
-              trace.response = visible.slice(0, 65_536);
-              onText?.(visible);
-            },
-          });
-        };
-        const response = task === 'narrative' ? await this.queue.duringStream(call.controller.signal, async () => {
-          await this.optimizing?.catch(() => {});
           call.controller.signal.throwIfAborted();
           if (!call.valid()) throw new Error('Operation superseded');
-          return complete();
-        }) : await complete();
+          onDispatch?.();
+          const begin = () => { trace.providerStarted ??= performance.now(); };
+          if (!tracksProviderDispatch(this.complete)) begin();
+          const observe = (result: 'received' | 'failed' | 'cancelled') => {
+            if (trace.providerStarted !== undefined && !this.closed) {
+              this.diagnostics.observed(call.scope, trace, result, performance.now() - trace.providerStarted);
+            }
+          };
+          try {
+            const response = await this.complete({
+              model, task, key, custom, messages, signal: call.controller.signal, onDispatch: begin,
+              onUsage: usage => { if (call.valid()) trace.usage = { ...trace.usage, ...usage }; },
+              onText: text => {
+                if (!call.valid()) return;
+                if (task === 'narrative' && text && trace.first === undefined && trace.providerStarted !== undefined) {
+                  trace.first = Math.round(performance.now() - trace.providerStarted);
+                }
+                const visible = redact(text);
+                if (!privateEdit) trace.response = visible.slice(0, 65_536);
+                onText?.(visible);
+              },
+            });
+            observe(call.valid() ? 'received' : 'cancelled');
+            return response;
+          } catch (error) {
+            observe(call.valid() ? 'failed' : 'cancelled');
+            if (privateEdit && !(error instanceof MissingAIConnection)) throw new Error('The provider could not complete this revision.');
+            throw error;
+          }
+        };
+        const response = await complete();
         if (!call.valid()) throw new Error('Operation superseded');
         const visible = redact(response);
-        trace.response = visible.slice(0, 65_536);
+        if (!privateEdit) trace.response = visible.slice(0, 65_536);
         trace.outcome = 'received';
         return { response: visible, trace, incomplete: false };
       } catch (error) {
@@ -2281,6 +2584,7 @@ export class Session {
 
   private checkpointPartial() {
     const stream = this.state.stream;
+    if (stream?.replace && this.state.drafts.revisionRetry?.enriched) return;
     if (stream?.text) void this.checkpointRecovery({ [stream.replace ? 'revisionPartial' : 'partial']: limitDraft(stream.text) }, false).catch(error => this.error(error));
   }
 
@@ -2288,7 +2592,7 @@ export class Session {
     const source = this.state.source;
     if (!source || source.kind !== 'story' || this.readOnly || this.navigating || this.busy('narrative')) return;
     const drafts = this.state.drafts;
-    if (drafts.revising && source.turns.length) return;
+    if ((drafts.revising && source.turns.length) || this.state.staleForwardDraft) return;
     const available = drafts.retry;
     const pov = this.currentViewpoint;
     const after = latest(source.turns)?.version ?? null;
@@ -2300,7 +2604,8 @@ export class Session {
     const useRetry = compatible && (retry || (available.input === drafts.story.trim() &&
       available.mode === drafts.mode && available.pov === pov && !drafts.writing.trim()));
     const combined = useRetry ? available.combined ?? '' : drafts.writing.trim();
-    const input = useRetry ? available : { operation: id(), input: drafts.story.trim(), mode: drafts.mode, pov, after };
+    const input = useRetry ? available : { operation: id(), input: drafts.story.trim(), mode: drafts.mode, pov, after,
+      draftStamp: drafts.draftStamps?.[drafts.mode], combinedDraftStamp: combined ? drafts.draftStamps?.writing : undefined };
     await this.runNarrative(source, input, combined, Boolean(useRetry));
   }
 
@@ -2315,20 +2620,26 @@ export class Session {
     }
     const instructions = draft?.text.trim() ?? '';
     const previous = drafts.revisionRetry;
+    const enriched = action === 'edit' && this.editAttempts.length > 0;
     const resume = previous?.storyId === source.id && previous.turnId === turn.id && previous.replace === turn.version &&
       previous.action === action && previous.instructions === instructions && previous.input === turn.input &&
-      previous.mode === turn.mode && previous.pov === turn.pov && previous.discussion === turn.discussion;
+      previous.mode === turn.mode && previous.pov === turn.pov && previous.discussion === turn.discussion &&
+      Boolean(previous.enriched) === enriched && (!enriched ||
+        (this.editRetry?.operation === previous.operation && this.editRetry.epoch === this.editEpoch));
     const revision: RevisionCapture = {
       storyId: source.id, turnId: turn.id, replace: turn.version, operation: resume ? previous.operation : id(),
       input: turn.input, mode: turn.mode, pov: turn.pov, discussion: turn.discussion, action, instructions, draftStamp: draft?.stamp,
+      ...(enriched && { enriched: true as const }),
     };
     await this.runNarrative(source, revision, '', false);
   }
 
   private async runNarrative(source: Source, input: Retry | RevisionCapture, combined: string, useRetry: boolean) {
     const revision = 'action' in input ? input : undefined;
+    const editEpoch = this.editEpoch;
+    let admittingEdit: typeof this.admittingEdit;
     const scope = source.id;
-    const generation = this.draftVersions.story;
+    const generation = this.draftVersions[input.mode];
     const discussionGeneration = this.draftVersions.writing;
     let trace: Trace | undefined;
     let requested = false;
@@ -2339,7 +2650,7 @@ export class Session {
     let observation: Observation | undefined;
     const call = this.start('narrative', scope, () => {
       const current = latest(this.state.source?.turns ?? []);
-      return committed || (current?.version === expected && (!revision || current?.id === revision.turnId) &&
+      return committed || (current?.version === expected && (!revision || (current?.id === revision.turnId && (revision.action !== 'edit' || editEpoch === this.editEpoch))) &&
         (!observation || this.observation === observation));
     });
     this.dismiss();
@@ -2353,6 +2664,7 @@ export class Session {
       }
       if (revision) {
         await this.checkpointRecovery({ revisionRetry: revision, revisionPartial: undefined });
+        if (revision.enriched && call.valid()) this.editRetry = { operation: revision.operation, epoch: editEpoch };
       } else if (combined) {
         const previous = this.state.source!.writing.find(message => message.kind === 'author' && message.operation === input.operation);
         const saved: Message = previous ?? { id: input.discussion ?? id(), kind: 'author', text: combined, at: Date.now(), operation: input.operation };
@@ -2360,7 +2672,7 @@ export class Session {
         await this.checkpointRecovery({ retry: input, partial: '' });
         if (!previous) await this.saveSource(value => byId(value.writing, saved.id) ? value : this.applyAuthorMessage(value, saved, 'writing'), { guard: call.valid, scope });
         ready = true;
-        if (this.draftVersions.writing === discussionGeneration && this.state.drafts.writing.trim() === combined) await this.checkpointRecovery({ writing: '' });
+        if (this.draftVersions.writing === discussionGeneration && this.state.drafts.writing.trim() === combined) await this.checkpointRecovery({ writing: '', ...this.retireDraft('writing', input.combinedDraftStamp) });
       } else {
         await this.checkpointRecovery({ retry: input, partial: '' });
         ready = true;
@@ -2375,38 +2687,59 @@ export class Session {
       if (revision && (!retained || !same(retained, target) || retained.id !== revision.turnId || retained.version !== revision.replace)) {
         throw new Error('The turn selected for revision changed.');
       }
-      this.lastNarrativeRequest = { scope, version: expected, replacing: Boolean(revision) };
       if (revision) {
         this.clearObservation('expired');
         this.cancel('post');
-      }
-      else if (this.observation?.scope === scope && this.observation.version === expected) {
-        observation = this.observation;
-        observation.operation = writtenInput.operation;
-        this.diagnostics.observation(observation.trace, 'captured');
       }
       const related = revision && turnDiscussion(current, retained!);
       const promptSource = { ...current, writingInstructions: source.writingInstructions,
         ...(related && { turns: current.turns.slice(0, -1),
           writing: current.writing.filter(message => message.id === revision?.discussion || !related.has(message.id)) }) };
       const editorial: EditorialRequest | undefined = revision && (revision.action === 'edit'
-        ? { action: 'edit', instructions: revision.instructions, previousReply: retained!.prose }
+        ? { action: 'edit', instructions: revision.instructions, previousReply: retained!.prose,
+          ...(revision.enriched && { earlierAttempts: this.editAttempts }) }
         : { action: 'retry', instructions: revision.instructions });
       const inProgress = { id: turnId, replace: writtenInput.replace, input: writtenInput.input, mode: writtenInput.mode, pov: writtenInput.pov };
       this.emit({ stream: { ...inProgress, text: '' } });
-      const { dispatch } = this.prepareRequest(call, writtenInput.operation, promptSource, writtenInput, undefined, undefined,
-        { observation: observation?.text, revision: editorial });
-      requested = true;
-      const result = await dispatch(undefined, undefined, text => {
-        this.emit({ stream: { ...inProgress, text } });
+      let selected: ReturnType<typeof projectActivations>['selected'] = [];
+      let directorBasis: { id: string; revision?: string }[] = [];
+      const result = await this.queue.duringStream(call.controller.signal, async () => {
+        await this.optimizing?.catch(() => {});
+        call.controller.signal.throwIfAborted();
+        if (!call.valid()) throw new Error('Operation superseded');
+        if (!revision && this.observation?.scope === scope && this.observation.version === expected) {
+          observation = this.observation;
+        }
+        const projection = revision ? undefined : projectActivations(this.state.source!, this.state.derived);
+        const preparedSource = projection ? { ...promptSource, ideas: projection.ideas } : promptSource;
+        directorBasis = directorSample(activeIdeas(preparedSource, this.state.derived, revision?.turnId).slice(-24))
+          .map(idea => ({ id: idea.id, revision: idea.revision }));
+        selected = projection?.selected ?? [];
+        const { dispatch } = this.prepareRequest(call, writtenInput.operation, preparedSource, writtenInput, undefined, undefined,
+          { observation: observation?.text, revision: editorial, revisionTurn: revision?.turnId });
+        return dispatch(undefined, undefined, text => this.emit({ stream: { ...inProgress, text } }), () => {
+          requested = true;
+          this.lastNarrativeRequest = { scope, version: expected, replacing: Boolean(revision) };
+          if (observation) {
+            observation.operation = writtenInput.operation;
+            this.diagnostics.observation(observation.trace, 'captured');
+          }
+          if (revision?.action !== 'edit') this.clearEditAttempts();
+        });
       });
       trace = result.trace;
       const prose = plain(result.response, 100_000);
       if (!prose || /^(?:STATE|BEATS|RISK|STOP):/m.test(prose)) throw new Error('The provider did not return a complete narrative reply');
       const turn: Turn = { id: turnId, version, input: writtenInput.input, mode: writtenInput.mode, pov: writtenInput.pov,
         discussion: writtenInput.discussion, operation: writtenInput.operation, generated: true, prose };
+      if (revision?.action === 'edit') {
+        admittingEdit = this.admittingEdit = { epoch: editEpoch, scope, turn, attempt: { reply: retained!.prose, feedback: revision.instructions } };
+      }
       await this.saveSource(value => {
         if (value.turns.some(existing => existing.operation === writtenInput.operation)) return value;
+        if (directorBasis.some(item => !value.ideas.some(idea => idea.id === item.id && idea.revision === item.revision))) {
+          throw new Error('A Director instruction changed while this passage was being written. Review it before retrying.');
+        }
         if (observation && !samePostAuthority(current, value)) throw new DOMException('Operation superseded', 'AbortError');
         const previous = latest(value.turns);
         if (revision && (!same(previous, target) || value.turns.length !== current.turns.length ||
@@ -2417,7 +2750,8 @@ export class Session {
         const released = revision ? value.released.filter(item => item !== revision.replace)
           : previous ? [...new Set([...value.released, ...value.turns.map(turn => turn.version)])] : value.released;
         const captured = new Set(current.directions.filter(direction => !direction.consumed || direction.consumed === writtenInput.replace).map(direction => direction.id));
-        return { ...value, turns: revision ? [...value.turns.slice(0, -1), turn] : [...value.turns, turn], released,
+        const scheduled = commitActivations(value, selected, previous?.id ?? null, turn.id);
+        return { ...scheduled, turns: revision ? [...value.turns.slice(0, -1), turn] : [...value.turns, turn], released,
           ...(revision && { writing: preserveTurnDiscussion(value, previous!) }),
           directions: value.directions.map(direction => captured.has(direction.id) ? { ...direction, consumed: version } : direction) };
       }, { guard: call.valid, scope });
@@ -2426,10 +2760,13 @@ export class Session {
       trace.after = 'narrative admitted';
       if (this.state.source?.id !== scope || this.closing) return;
       this.emit({ stream: undefined });
-      const clearStory = this.draftVersions.story === generation &&
-        (!useRetry || this.state.drafts.story.trim() === writtenInput.input);
-      await this.checkpointRecovery(revision ? finishRevision(this.state.drafts, revision, version) :
-        { retry: undefined, partial: '', ...(clearStory ? { story: '' } : {}) }).catch(error => this.error(error));
+      const slot = this.state.drafts.mode === writtenInput.mode ? 'story' : 'otherStory';
+      const clearStory = this.draftVersions[writtenInput.mode] === generation &&
+        (!useRetry || this.state.drafts[slot]?.trim() === writtenInput.input);
+      await this.checkpointRecovery(revision ? { ...finishRevision(this.state.drafts, revision, version),
+        ...(this.continuity.value.recovery && this.retireDraft('revision', revision.draftStamp)) } :
+        { retry: undefined, partial: '', ...this.retireDraft(writtenInput.mode, 'draftStamp' in writtenInput ? writtenInput.draftStamp : undefined),
+          ...(clearStory ? { [slot]: '' } : {}) }).catch(error => this.error(error));
       if (!this.navigating && !this.closing && this.state.source?.id === scope && latest(this.state.source.turns)?.version === version) {
         void this.post(turn, false, call.systemPromptVersion);
         this.schedule();
@@ -2442,7 +2779,10 @@ export class Session {
         this.error(error, requested ? input.operation : undefined);
       }
       if (this.calls.get('narrative') === call) this.emit({ stream: undefined });
-    } finally { this.finish(call); }
+    } finally {
+      if (this.admittingEdit === admittingEdit) this.admittingEdit = undefined;
+      this.finish(call);
+    }
   }
 
   private async post(turn: Turn, explicit = false, version = this.systemPromptVersion) {
@@ -2463,9 +2803,32 @@ export class Session {
     const gate = postGate(current, Date.now(), author);
     let trace: Trace | undefined;
     let validated = false;
+    const references = postSceneReferences(current, this.state.derived, turn);
+    const waiting = current.ideas.filter(idea => idea.state === 'later' && idea.revision && !idea.pendingReview && idea.timing &&
+      ['this-scene', 'upcoming', 'later-story'].includes(idea.timing.kind) && !idea.timing.target &&
+      ideaTimingStatus(idea, current, this.state.derived).state === 'wait').slice(-3);
+    const previousObservation = this.state.derived.sceneObservations?.find(item => item.version === turn.version);
     try {
-      const { value: decoded, trace: accepted } = await this.invokeStructured(call, key, current,
-        (response, key) => replyFor(response, key, 'post', current), author, undefined, gate);
+      const { value: result, trace: accepted } = await this.invokeStructured(call, key, current,
+        (response, key, prompt) => {
+          const packet = JSON.parse(prompt[1].content);
+          const sent = packet.scenePositions as { ref: string }[] | undefined;
+          const timing: TimingMatch[] = [];
+          if (packet.waitingIdeas && Array.isArray(response.timingMatches) && response.timingMatches.length <= 3) {
+            for (const item of response.timingMatches) {
+              const idea = waiting.find(idea => idea.id === item?.idea);
+              const reason = plain(item?.reason, 300);
+              if (idea?.revision && reason && (item.evidence === 'newestExchange' || sent?.some(ref => ref.ref === item.evidence)) &&
+                  response.timingMatches.filter(other => other?.idea === idea.id).length === 1) {
+                timing.push({ id: idea.id, revision: idea.revision, version: turn.version, reason });
+              }
+            }
+          }
+          return { decoded: replyFor(response, key, 'post', current), timing, usedWaiting: Boolean(packet.waitingIdeas),
+            cuts: sent && readSceneCuts(response.sceneCuts, references.filter(item => sent.some(ref => ref.ref === item.ref)), previousObservation) };
+        }, author, { scenePositions: references.map(({ ref, position, left, right }) => ({ ref, field: position.field, left, right })),
+          waiting: waiting.map(idea => ({ idea: idea.id, text: idea.text.slice(0, 1000), occasion: idea.timing?.description, start: idea.timing?.kind })) }, gate);
+      const { decoded, cuts, timing, usedWaiting } = result;
       trace = accepted;
       if (!call.valid()) throw new DOMException('Operation superseded', 'AbortError');
       validated = true;
@@ -2481,7 +2844,7 @@ export class Session {
       participation.ideas = decoded.ideaTypes;
       if (decision.route === 'unshown') {
         const late = this.lastNarrativeRequest?.scope === source.id && this.lastNarrativeRequest.version === turn.version;
-        if (!call.valid() || late) {
+        if (!call.valid() || late || usedWaiting) {
           participation.reply = { ...decision, route: 'discarded', reason: late ? 'next narrative already captured' : 'source or authority changed' };
           participation.observation = 'expired';
         } else {
@@ -2493,6 +2856,19 @@ export class Session {
       this.terminalPost = turn.version;
       trace.outcome = 'admitted';
       trace.after = text || decoded.proposals.length ? 'post saved' : 'no source save';
+      if (cuts || timing.length) {
+        const predecessor = current.turns.at(-2)?.version;
+        const observation = cuts && { id: turn.version, version: turn.version, predecessor, cuts };
+        await this.saveDerived(current.id, value => {
+          const retained = this.state.source!;
+          const compatible = (value.sceneObservations ?? []).filter(item => {
+            const index = retained.turns.findIndex(turn => turn.version === item.version);
+            return index >= 0 && item.predecessor === retained.turns[index - 1]?.version && item.version !== turn.version;
+          });
+          return { ...value, ...(observation && { sceneObservations: [...compatible, observation] }),
+            ...(timing.length && { timingMatches: timing.filter(match => retained.ideas.some(idea => idea.id === match.id && idea.revision === match.revision)) }) };
+        }, call.valid).catch(() => { trace!.after += '; optional scene observation unavailable'; });
+      }
     } catch (error) {
       const current = call.valid() && !(error instanceof DOMException && error.name === 'AbortError');
       if (trace) this.recordReplyFailure(trace, current, validated, error);
@@ -2518,8 +2894,8 @@ export class Session {
 
   private applyAuthorMessage(source: Source, message: Message, workspace: Workspace): Source {
     const last = latest(source[workspace].filter(item => item.kind === 'partner'));
-    const candidates = (last?.proposals ?? []).filter(proposal => (proposal.kind === 'idea' || proposal.kind === 'foundation' || proposal.kind === 'fact') && !byId(source.receipts, proposal.id));
-    const nextDirection = message.text.match(/^(?:for|on) (?:the )?next (?:reply|turn)[,:]\s+(.+)$/is)?.[1]?.trim();
+    const candidates = (last?.proposals ?? []).filter(proposal => ((proposal.kind === 'idea' && !proposal.role) || proposal.kind === 'foundation' || proposal.kind === 'fact') && !byId(source.receipts, proposal.id));
+    const nextDirection = oneTurnDirection(message.text);
     let result = source;
     const explicitIdea = message.text.match(/^(save (?:that|the linked idea) for later|use (?:that|the linked idea) now)[.!]?$/i);
     const explicitChange = /^(accept|apply) (?:that|the proposed) (?:memory|foundation) change[.!]?$/i.test(message.text);
@@ -2549,7 +2925,14 @@ export class Session {
       if (this.state.summaryFailed) this.emit({ summaryFailed: undefined });
     }
     const scope = source.id;
+    const target = workspace === 'writing' && !retryMessage && !linkedText ? this.state.planningScene : undefined;
+    const planning = target && resolveScenes(source, this.state.derived).find(target.id);
+    if (target && (!planning || !same(target.position, planning.position))) {
+      this.error(new Error('The scene changed. Choose it again or clear the planning target.'));
+      return;
+    }
     const generation = this.draftVersions[workspace];
+    const draftStamp = this.state.drafts.draftStamps?.[workspace];
     const author: Message = retryMessage ?? { id: id(), kind: 'author', text, at: Date.now(), idea: linkedIdea, operation: id() };
     const version = latest(source.turns)?.version;
     const call = this.start(task, scope, () => latest(this.state.source?.turns ?? [])?.version === version);
@@ -2566,21 +2949,29 @@ export class Session {
     this.dismiss();
     try {
       await this.settled();
+      if (target) {
+        const now = resolveScenes(this.state.source!, this.state.derived).find(target.id);
+        if (!now || !same(now.position, target.position) || !same(now.spans, planning?.spans)) {
+          throw new Error('The scene changed. Choose it again or clear the planning target.');
+        }
+      }
       if (!retryMessage) {
         await this.saveSource(value => this.applyAuthorMessage(value, author, workspace), { guard: call.valid });
-        if (!linkedText && this.draftVersions[workspace] === generation) await this.checkpointRecovery({ [workspace]: '' });
+        if (!linkedText && this.draftVersions[workspace] === generation) await this.checkpointRecovery({ [workspace]: '', ...this.retireDraft(workspace, draftStamp) });
+        if (target && this.state.planningScene === target) this.planScene();
       }
       if (!call.valid()) return;
       const current = this.state.source!;
       const { value: decoded, trace: accepted } = await this.invokeStructured(call, author.operation ?? author.id, current,
-        (response, key, prompt) => replyFor(call.adaptationDiscussion ? { ...response, ideas: [], changes: [] } : response, key, task, current, author, prompt), author);
+        (response, key, prompt) => replyFor(call.adaptationDiscussion ? { ...response, ideas: [], changes: [] } : response, key, task, current, author, prompt), author,
+        planning ? { title: planning.title, retainedExcerpt: planning.spans.map(span => span.text).join('').slice(-2500) } : undefined);
       trace = accepted;
       validated = true;
       await this.saveSource(value => {
         if (!byId(value[workspace], author.id) || value[workspace].some(message => message.replyTo === author.id)) return value;
         let next = value;
         if (workspace === 'brainstorm') {
-          for (const idea of decoded.proposals.filter(proposal => proposal.kind === 'idea' && proposal.state !== 'done')) {
+          for (const idea of decoded.proposals.filter(proposal => proposal.kind === 'idea' && proposal.state !== 'done' && !proposal.role)) {
             try { next = this.receipt(next, idea, 'accepted', undefined, undefined, version); }
             catch { /* A stale target cannot overwrite newer author edits. */ }
           }
@@ -2715,7 +3106,7 @@ export class Session {
         // The intent is durable first. A reopen can finish this reset, or use
         // existing coverage if this rebuild already initialized it.
         await this.saveDerived(source.id, value => value.rebuilding ? { ...value, rebuilding: undefined, rebuildId } :
-          { batches: [], summary: value.summary, rebuildId }, currentRebuild);
+          { batches: [], summary: value.summary, sceneObservations: value.sceneObservations, sceneSummaries: value.sceneSummaries, rebuildId }, currentRebuild);
         this.schedule();
       } catch (error) { if (currentRebuild()) this.pauseRebuild(source.id, error); }
       return;
@@ -2731,7 +3122,13 @@ export class Session {
     const covered = coveredMemory(source, derived);
     const eligible = new Set(eligibleVersions(source, rebuilding));
     const exchanges: { segmentId: string; version: string; part: number; count: number; input: string; prose: string;
-      mode: Turn['mode']; precedingProse?: string; predecessor?: string }[] = [];
+      mode: Turn['mode']; precedingProse?: string; predecessor?: string;
+      sceneBreaks?: { field: 'input' | 'prose'; at: number }[] }[] = [];
+    const cuts = new Map<string, ScenePosition[]>();
+    for (const scene of resolveScenes(source, derived).ranges.slice(1)) {
+      const { version } = scene.position;
+      cuts.set(version, [...cuts.get(version) ?? [], scene.position]);
+    }
     let characters = 0;
     const protectedTurn = protectedVersion(source, rebuilding);
     collect: for (const [index, turn] of source.turns.entries()) {
@@ -2744,15 +3141,19 @@ export class Session {
         const size = part.input.length + part.prose.length + (precedingProse?.length ?? 0);
         if (exchanges.length && characters + size > 19_500) break collect;
         const { key: _key, ...material } = part;
-        exchanges.push({ ...material, segmentId: `Segment${exchanges.length + 1}`, precedingProse, predecessor: previous?.version });
+        const sceneBreaks = cuts.get(turn.version)?.flatMap(cut => {
+          const at = cut.at - memoryPartOffset(turn, part.part, cut.field);
+          return at >= 0 && at < part[cut.field].length ? [{ field: cut.field, at }] : [];
+        });
+        exchanges.push({ ...material, segmentId: `Segment${exchanges.length + 1}`, precedingProse, predecessor: previous?.version,
+          ...(sceneBreaks?.length && { sceneBreaks }) });
         characters += size;
         if (exchanges.length === 3) break collect;
       }
     }
     const versions = [...new Set(exchanges.map(exchange => exchange.version))];
+    const closing = exchanges.length ? closingScene(source, derived, eligible, exchanges, covered, this.attemptedClosures) : undefined;
     const predecessors = exchanges.flatMap(exchange => exchange.predecessor ? [exchange.predecessor] : []);
-    const sceneSegments = new Map(exchanges.filter(exchange => exchange.part === 0 && exchange.predecessor && exchange.precedingProse?.trim())
-      .map(({ segmentId, version }) => [segmentId, version]));
     const name: Task = exchanges.length ? 'memory' : 'foundation';
     const fields = foundationFields(source, derived);
     const nameBackground = this.backgroundCharacterScope === source.id || derived.fields?.background ? characterBackground(source) : undefined;
@@ -2769,7 +3170,7 @@ export class Session {
       return;
     }
     const notes = new Map(memoryForPrompt(source, derived).notes.map(note => [note.id, note]));
-    const ideas = new Map(source.ideas.filter(idea => idea.state === 'now' && ideaInScope(idea, source, derived)).slice(-24).map(idea => [idea.id, idea.text]));
+    const ideas = new Map(activeIdeas(source, derived).filter(idea => idea.role !== 'director').slice(-24).map(idea => [idea.id, idea.text]));
     const call = this.start(name, source.id, () => {
       const current = this.state.source;
       if (!current || current.foundation !== source.foundation || !same(current.facts, source.facts) || !currentRebuild()) return false;
@@ -2783,7 +3184,7 @@ export class Session {
     let trace: Trace | undefined;
     let success = false;
     try {
-      const { value: result, trace: accepted } = await this.invokeStructured(call, id(), source, (payload, operation) => {
+      const { value: result, trace: accepted } = await this.invokeStructured(call, id(), source, (payload, operation, prompt) => {
         const issues: ValidationIssue[] = [];
         if (name === 'foundation') {
           const characters = boundedResponseList(payload.characters, 'characters', 24, issues).flatMap((item, index) => {
@@ -2834,25 +3235,21 @@ export class Session {
           else issues.push({ field: `fulfilled[${index}]`, problem: 'Unknown active idea target.', expected: 'Use an exact supplied active idea ID or omit this entry.' });
         });
         if (issues.length) throw new ResponseValidationError('Memory returned invalid changes', issues);
-        const markers = payload.sceneStarts;
-        const sceneStarts = new Set<string>();
-        if (Array.isArray(markers) && markers.length <= 3) {
-          for (const marker of markers) {
-            const version = typeof marker === 'string' ? sceneSegments.get(marker) : undefined;
-            if (version) sceneStarts.add(version);
-          }
-        }
         const legacyNotes = proposedNotes.every(note => typeof note === 'string') && !changes.length;
         const batch: Batch = { sources: versions, ...((changes.length || additions.length) && { operation }), notes: legacyNotes ? [...new Set(additions.map(note => note.text))] : [],
           ...(additions.length && !legacyNotes && { additions }), ...(changes.length && { changes }),
           ...(dependencies.size && { dependencies: [...dependencies] }),
           ...(exchanges.some(exchange => exchange.count > 1 || exchange.prose.length > 6000 || exchange.input.length > 3500) &&
             { parts: exchanges.map(({ version, part }) => ({ version, part })) }),
-          ...(sceneStarts.size && { sceneStarts: [...sceneStarts] }),
           ...(fulfilled.size && { fulfilled: [...fulfilled].map(([id, text]) => ({ id, text })) }),
         };
-        return { batch };
-      }, undefined, exchanges.map(({ version: _version, predecessor: _predecessor, ...exchange }) => exchange), undefined,
+        const candidates = Array.isArray(payload.sceneSummaries) ? payload.sceneSummaries.filter(item => item?.ref === 'c1') : [];
+        const text = candidates.length === 1 ? plain(candidates[0].text, 1200) : undefined;
+        const attempted = closing && JSON.parse(prompt[1].content).closingTargets ? closing.key : undefined;
+        const summary = closing && text && attempted ? { id: closing.id, basis: closing.basis, text } : undefined;
+        return { batch, summary, attempted };
+      }, undefined, { exchanges: exchanges.map(({ version: _version, predecessor: _predecessor, ...exchange }) => exchange),
+        closingTargets: closing ? [{ ref: 'c1', evidence: closing.evidence }] : undefined }, undefined,
       name === 'foundation' && nameBackground ? packet('foundation', source, derived, undefined, undefined, undefined, { characterBackground: true }) : undefined);
       trace = accepted;
       const currentResult = () => {
@@ -2864,9 +3261,20 @@ export class Session {
         if (result.characters) return { ...value, fields: { foundation: source.foundation, characters: result.characters, ...(nameBackground && { background: nameBackground }) } };
         const current = compatibleBatches(this.state.source!, value);
         const covered = coveredMemory(this.state.source!, value);
-        if (exchanges.some(exchange => covered.has(`${exchange.version}/${exchange.part}`))) return value;
-        return { ...value, batches: [...current, result.batch!] };
+        const duplicate = exchanges.some(exchange => covered.has(`${exchange.version}/${exchange.part}`));
+        const summary = result.summary;
+        const range = summary && resolveScenes(this.state.source!, value).find(summary.id);
+        const usable = summary && range && same(sceneBasis(range), summary.basis) &&
+          !value.sceneSummaries?.some(item => item.id === summary.id && same(item.basis, summary.basis));
+        if (duplicate && !usable) return value;
+        return { ...value, batches: duplicate ? value.batches : [...current, result.batch!],
+          ...(usable && { sceneSummaries: [...(value.sceneSummaries ?? []).filter(item => item.id !== summary.id), summary] }) };
+
       }, currentResult);
+      if (result.attempted) {
+        this.attemptedClosures.add(result.attempted);
+        if (this.attemptedClosures.size > 64) this.attemptedClosures.delete(this.attemptedClosures.keys().next().value!);
+      }
       trace.outcome = 'admitted';
       trace.after = name === 'memory' ? `coverage saved for ${exchanges.length} passage segments` : 'character suggestions saved';
       success = true;
@@ -3079,6 +3487,9 @@ export class Session {
 
   async lock() {
     this.closing = true;
+    this.clearEditAttempts();
+    this.continuity.close();
+    this.attemptedClosures.clear();
     this.lifetime.abort();
     this.pauseAdaptation();
     this.discardAdaptationPlan();
@@ -3103,6 +3514,7 @@ export class Session {
       this.materialInputs.clear();
       this.pendingViewpoints.clear();
       this.storyChanges.clear();
+      this.writtenChanges.clear();
       this.repo.clear();
       this.unsavedEdit = undefined;
       this.deferredDrive.clear();

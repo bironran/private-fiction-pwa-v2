@@ -968,3 +968,24 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
   .background-sheet-footer .actions { gap: 4px; }
   .background-sheet-footer button { flex: 1 1 auto; }
 }
+
+.library-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.library-filters label { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.library-filters select, .library-item .book { min-width: 0; }
+.library-filters select { max-width: min(220px, 66vw); }
+.library-item { display: flex; align-items: stretch; gap: 5px; min-width: 0; }
+.library-item .book { flex: 1; }
+.library-item .book small { display: block; color: var(--muted); }
+.scene-divider { position: relative; }
+.scene-divider::before { content: ""; position: absolute; pointer-events: none; inset-inline-start: 0; top: 0; height: 1em; border-inline-start: 1px solid var(--border); }
+.scene-divider.paragraph::before { top: -.65em; width: min(16rem, 30vw); height: 0; border: 0; border-top: 1px solid var(--border); }
+.scene-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 0; }
+.scene-preview { white-space: pre-wrap; overflow-wrap: anywhere; }
+.coauthor-menu { margin-inline-start: auto; }
+.scene-row { margin: 8px 0; }
+.scene-row summary { overflow-wrap: anywhere; }
+.scene-jump-highlight { animation: scene-jump 1.2s ease-out; }
+@keyframes scene-jump { from { background: var(--accent-soft); } to { background: transparent; } }
+.diagnostic-preview dl > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+.diagnostic-preview dd { margin: 0; }
+.observed-usage { margin-top: 12px; }

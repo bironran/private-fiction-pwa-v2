@@ -60,12 +60,20 @@ function mergeGlobals(base: Globals | undefined, local: Globals, remote: Globals
         ...current,
         title: pick(`Title of “${current.title}”`, previous.get(current.id)?.title, current.title, incoming.title)!,
         updated: Math.max(current.updated, incoming.updated),
+        createdAt: current.createdAt ?? incoming.createdAt,
+        ...(Number(incoming.lastWrittenAt ?? 0) > Number(current.lastWrittenAt ?? 0) && {
+          lastWrittenAt: incoming.lastWrittenAt, counts: incoming.counts,
+        }),
+        folderId: pick(`Folder for “${current.title}”`, previous.get(current.id)?.folderId, current.folderId, incoming.folderId),
+        favorite: pick(`Favorite “${current.title}”`, previous.get(current.id)?.favorite, current.favorite, incoming.favorite),
+        archived: pick(`Archive “${current.title}”`, previous.get(current.id)?.archived, current.archived, incoming.archived),
         ...(current.deleted || incoming.deleted || drivePurge ? { deleted: true } : {}),
         ...(drivePurge && { drivePurge }),
       });
     }
   }
-  return { value: { settings, entries: [...entries.values()] }, conflicts };
+  const folders = pick('library folders', base?.folders, local.folders, remote.folders);
+  return { value: { settings, entries: [...entries.values()], ...(folders && { folders }) }, conflicts };
 }
 
 function mergeSource(base: Source, local: Source, remote: Source) {

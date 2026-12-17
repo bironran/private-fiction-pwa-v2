@@ -20,15 +20,16 @@ export function GuideChapter({ chapter, existingMaterial }: { chapter: number; e
       <div className="card guide-example">
         <p><strong>Write</strong> adds your words to the retained story when saved.<br /><em>Mara opened the door and listened.</em></p>
         <p><strong>Instruct</strong> tells the AI what you want to happen without inserting your instruction into the story.<br /><em>Have Mara discover something unexpected inside.</em></p>
-        <p><strong>Continue</strong> lets the AI continue the scene when you leave the input empty.</p>
+        <p><strong>Continue</strong> lets the AI continue the scene when you leave the input empty. Write and Instruction each keep their own draft.</p>
       </div>
       <h4>Set how you want the story to read</h4>
       <p>Open <strong>Settings → Writing partnership → System prompt version</strong> from a story or the Library. The app defaults to v2.1. Try v2.2 (Beta) for more distinct character voices, motives and beliefs across stories and generators. Save your choice in Settings. You can select v2.1 again for future requests.</p>
       <p>In a saved story, open <strong>Settings → This story’s partnership → Custom writing instructions</strong>. For example, “Keep the humor dry. Let people talk over each other when they’re nervous.” Use <strong>Foundation</strong> for story facts and lasting constraints, and <strong>POV &amp; agency</strong> for perspective, tense and who writes whom. A longer description you request for one turn takes precedence over a standing preference for brevity. The writing agreement and established story still apply.</p>
       <p><strong>Analyze instructions</strong> optionally sends the current draft, your saved writing agreement and Foundation when it fits to your selected AI. <strong>Use suggestion</strong> changes the draft, and you can undo it before saving. Save to apply your instructions to future prose in this story. Clear the field and save to remove them. Saved instructions go to your provider for narrative requests and are included in encrypted story backups. Plain exports omit them.</p>
+      <p>Use a story’s Library actions to move it into a folder, favorite it or archive it. In <strong>Settings → This device</strong>, you can turn on encrypted unsent draft recovery or resume your last open item after unlock.</p>
       <h4>Revise the last reply</h4>
       <p>Choose <strong>Revise</strong> next to Write and Instruction. You can leave the box empty or tell Coauthor what to change.</p>
-      <p><strong>Edit</strong> uses the existing reply as a starting point. For example, “Keep the conversation, but make her response more restrained.”</p>
+      <p><strong>Edit</strong> uses the existing reply as a starting point. While you keep editing the same reply, it can use your earlier corrections. For example, “Keep the conversation, but make her response more restrained.”</p>
       <p><strong>Retry</strong> writes a fresh alternative from the story up to that reply. Both keep your original contribution and viewpoint.</p>
       <p>Use <strong>direct edit</strong> to change the text yourself, or <strong>Remove</strong> to remove the latest turn and its related Coauthor discussion. Saved ideas and accepted Memory changes stay. To edit an earlier turn, open its ··· menu and choose <strong>Edit turn</strong>.</p>
     </>;
@@ -40,6 +41,7 @@ export function GuideChapter({ chapter, existingMaterial }: { chapter: number; e
         <p><strong>Coauthor</strong><br />Perhaps Mara notices a second cup of coffee, still warm. That creates tension without revealing too much.</p>
       </div>
       <p><strong>Discuss</strong> sends your message without advancing the story. To use your direction for the next passage, leave it in the Coauthor composer and submit the Story composer with <strong>Discuss and write</strong>, <strong>Discuss and instruct</strong> or <strong>Discuss and continue</strong>. This uses your direction without a separate discussion request. In <strong>Revise</strong>, <strong>Edit</strong> and <strong>Retry</strong> use the revision box and keep your Coauthor draft in its own composer.</p>
+      <p>Use <strong>Mark scene</strong> in Coauthor actions to place a boundary in the retained prose. Open <strong>Memory → Remembered details → Scenes</strong> to revisit a range, review its summary or choose <strong>Let’s plan</strong>.</p>
       <p>Use <strong>Coauthor personality</strong> to customize how Coauthor speaks and suggests ideas.</p>
     </>;
     case 2: return <>
@@ -50,6 +52,8 @@ export function GuideChapter({ chapter, existingMaterial }: { chapter: number; e
       </div>
       <p><strong>Now</strong> ideas can guide upcoming passages within their chosen timeline. The story can still develop in another direction.</p>
       <p><strong>Later</strong> holds possibilities for the future without steering the current narrative.</p>
+      <p>Use <strong>When…</strong> to record a future start. <strong>Ask me first</strong> leaves the decision with you. An automatic Next scene start counts from the first matching reply you keep, and Maybe stays waiting until you start it.</p>
+      <p>In <strong>Add idea</strong>, choose <strong>Director instruction</strong> for temporary pacing, focus or style. You can schedule it and choose which earlier instruction it replaces.</p>
       <p><strong>Done</strong> holds completed or retired ideas.</p>
       <p>Choose a timeline of <strong>Next few turns</strong>, <strong>This scene</strong> or <strong>Permanent</strong>. You can accept or dismiss Writing suggestions, and edit, activate or retire saved ideas.</p>
     </>;
@@ -62,7 +66,7 @@ export function GuideChapter({ chapter, existingMaterial }: { chapter: number; e
         <span>Writing discussion</span>
         <figcaption>Both use shared saved Ideas and Memory.</figcaption>
       </figure>
-      <p>Structured ideas created in Brainstorm save automatically, normally for <strong>Later</strong>. You can edit or activate them at any time.</p>
+      <p>Ordinary ideas created in Brainstorm save automatically, normally for <strong>Later</strong>. Director suggestions await review. You can edit or activate saved ideas at any time.</p>
       <p>Choose <strong>Summarize</strong>, review the draft, then choose <strong>Accept summary</strong> to bring the planning discussion into Writing. Writing uses the summaries you accept, and saved ideas already follow their usual visibility rules. The summary carries a plan into Writing while the narrative establishes events.</p>
     </>;
     case 4: return <>

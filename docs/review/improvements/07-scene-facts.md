@@ -1,6 +1,8 @@
 # 07 · Scene-aware lifetimes and limited knowledge
 
-Deferred. [Memory already distinguishes established events from beliefs and claims](../../SPEC.md#s06) and prioritizes lasting notes for retrieval. Use resolved [scene ranges](03-scene-boundaries.md) and refine fact wording where knowledge or scope matters. Keep existing authority for Coauthor fact changes.
+Historical design. For current behavior see the [accepted specification](../../SPEC.md).
+
+[Memory already distinguishes established events from beliefs and claims](../../SPEC.md#s06) and prioritizes lasting notes for retrieval. Use resolved [scene ranges](03-scene-boundaries.md) and refine fact wording where knowledge or scope matters. Keep existing authority for Coauthor fact changes.
 
 ## Prefer accurate sentences
 

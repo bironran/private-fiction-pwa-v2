@@ -1,3 +1,8 @@
+import { usageTotals } from './usageSummary';
+import { IdeaEditor } from './IdeaEditor';
+import { IdeaTimingFields } from './IdeaTimingFields';
+import { readTimingChoice } from './ideaTiming';
+import { SceneEditor } from './SceneEditor';
 import { environment } from './environment';
 import { acceptedBriefSourceStatus, briefTokens, sourceTokens } from './background';
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
@@ -22,7 +27,7 @@ import { WritingInstructionsDialog } from './WritingInstructionsDialog';
 import { defaultSystemPromptVersion, resolveSystemPromptVersion, savedWritingInstructions, systemPromptLabel, systemPromptVersions, type SystemPromptVersion } from './writingPrompts';
 
 type Props = { panel: Panel; open: (panel: Panel) => void; drill: (panel: Panel) => void; close: () => void; session: Session; title?: string;
-  lock: () => Promise<void>; switchWorkspace: (workspace: Workspace) => void; onCreated: (scope: string, after?: Panel) => void };
+  currentWorkspace?: Workspace; previewWorkspace?: Workspace; lock: () => Promise<void>; switchWorkspace: (workspace: Workspace) => void; onCreated: (scope: string, after?: Panel) => void };
 const button = (label: string, disabled = false) => <button type="submit" className="primary" disabled={disabled}>{label}</button>;
 const field = (data: FormData, name: string) => data.get(name)?.toString() ?? '';
 
@@ -131,7 +136,7 @@ function RemoveSourceDialog({ session, entry, close, onRemoved }: {
   </ConfirmLibraryAction>;
 }
 
-function SettingsPanel({ session, close, lock, open, panel }: Props) {
+function SettingsPanel({ session, close, lock, open, panel, currentWorkspace }: Props) {
   useEffect(() => {
     if (panel.kind === 'settings' && panel.driveData) document.getElementById('settings-data')?.scrollIntoView({ block: 'start' });
   }, [panel]);
@@ -210,6 +215,14 @@ function SettingsPanel({ session, close, lock, open, panel }: Props) {
         <label className="settings-row check"><input type="checkbox" name="show-story-setup" checked={showStorySetup(settings)} onChange={event =>
           setSettings({ ...settings, newStorySetupDismissedRevision: event.target.checked ? undefined : storySetupRevision })} /> Show setup for new stories</label>
         <button type="button" className="outline" onClick={() => open({ kind: 'guide', entry: 'contents' })}>Open Guide</button>
+      </fieldset>
+      <fieldset className="settings-section" disabled={!session.continuity.enabled}><h3>This device</h3>
+        <label className="settings-row check"><input name="resume-device" type="checkbox" checked={Boolean(session.continuity.value.resume)} onChange={event =>
+          void session.setDeviceContinuity(event.target.checked, Boolean(session.continuity.value.recovery), currentWorkspace)} />
+          Resume the last open item after unlock</label>
+        <label className="settings-row check"><input name="recover-unsent" type="checkbox" checked={Boolean(session.continuity.value.recovery)} onChange={event =>
+          void session.setDeviceContinuity(Boolean(session.continuity.value.resume), event.target.checked)} /> Recover unsent drafts on this device</label>
+        <p className="muted">Recovery stores encrypted text on this device for up to 20 items. Turning it off clears those copies and keeps submitted retries.</p>
       </fieldset>
       <section className="settings-section" id="settings-partnership"><h3>Writing partnership</h3>
         <label className="settings-row"><span><strong>System prompt version</strong>
@@ -369,9 +382,10 @@ const traceNames: Record<Trace['task'], string> = {
 const rankedImportance = (importance: Importance) => `${importance} (${importanceRank(importance)}/${importanceLabels.length - 1})`;
 const formatUsd = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 12 });
 
-function DiagnosticsPanel({ panel, session, close }: Props & { panel: Extract<Panel, { kind: 'diagnostics' }> }) {
+function DiagnosticsPanel({ panel, session, close, previewWorkspace }: Props & { panel: Extract<Panel, { kind: 'diagnostics' }> }) {
   const traces = session.diagnostics.list();
   const [selection, setSelection] = useState(panel.chain);
+  const [view, setView] = useState<'sent' | 'preview'>('sent');
   const [full, setFull] = useState(false);
   const [copied, setCopied] = useState(false);
   const groups = new Map<string, Trace[]>();
@@ -382,7 +396,11 @@ function DiagnosticsPanel({ panel, session, close }: Props & { panel: Extract<Pa
   }
   const chain = selection ?? traces[0]?.chain ?? '';
   const records = groups.get(chain) ?? [];
-  const { source, derived, saving } = session.snapshot;
+  const { source, derived, saving, drafts } = session.snapshot;
+  const estimate = view === 'preview' ? session.requestEstimate(previewWorkspace) : undefined;
+  const observed = session.diagnostics.usage();
+  const totals = usageTotals(observed);
+  const device = source ? usageTotals(session.diagnostics.available(source.id, drafts.usageStats)) : undefined;
   const covered = source ? coveredMemory(source, derived) : new Set<string>();
   const eligible = source ? new Set(eligibleVersions(source, session.rebuilding)) : new Set<string>();
   const memoryPending = source?.turns.filter(turn => eligible.has(turn.version) && memoryParts(turn).some(part => !covered.has(part.key))).length ?? 0;
@@ -405,7 +423,17 @@ function DiagnosticsPanel({ panel, session, close }: Props & { panel: Extract<Pa
       <div className="card"><small>Local saves</small><strong>{saving ? 'Saving…' : 'On this device'}</strong></div>
       {source && <div className="card"><small>Automatic memory</small><strong>{memoryPending} released {memoryPending === 1 ? 'turn' : 'turns'} pending</strong></div>}
     </div>
-    <div className="diagnostic-layout">
+    <div className="segmented" aria-label="Diagnostics view">
+      <button type="button" aria-pressed={view === 'sent'} onClick={() => setView('sent')}>Sent request</button>
+      <button type="button" aria-pressed={view === 'preview'} onClick={() => setView('preview')}>Preview estimate</button>
+    </div>
+    {view === 'preview' ? <section className="diagnostic-preview" aria-label="Estimated request">
+      {estimate ? <>
+        <p><strong>{traceNames[estimate.task]}</strong> · about {estimate.estimatedTokens.toLocaleString()} input tokens</p>
+        <dl>{estimate.rows.map(row => <div key={row.label}><dt>{row.label}</dt><dd>{row.tokens ? `Included · about ${row.tokens.toLocaleString()} tokens` : 'Not included'}</dd></div>)}</dl>
+        {estimate.omitted.length > 0 && <p>Omitted context · {estimate.omitted.join(', ')}</p>}
+      </> : <p>Preview unavailable.</p>}
+    </section> : <div className="diagnostic-layout">
       <nav aria-label="Actions" className="diagnostic-nav">
         {[...groups].map(([key, group]) => {
           const first = group[0];
@@ -430,9 +458,13 @@ function DiagnosticsPanel({ panel, session, close }: Props & { panel: Extract<Pa
           {record.usage?.costUsd !== undefined && <p><strong>Provider cost (USD)</strong> · {formatUsd.format(record.usage.costUsd)}</p>}
           {record.background?.omitted.length ? <details><summary>Omitted source ranges</summary><p>{record.background.omitted.join(', ')}</p></details> : null}
           {record.before && <p><strong>Source state</strong> · {record.before.turns} retained turns, {record.before.derivedBatches} compatible memory batches{record.before.founded ? ', foundation present' : ''}.</p>}
+          {record.providerMs !== undefined && <p><strong>Provider elapsed</strong> · {Math.round(record.providerMs)} ms
+            {record.first !== undefined && ` · First visible text from request start ${record.first} ms`}
+            {record.usage?.output !== undefined && record.providerMs > 0 && ` · ${(record.usage.output * 1000 / record.providerMs).toLocaleString(undefined, { maximumFractionDigits: 1 })} reported output tokens per provider second`}.</p>}
+          {record.actionMs !== undefined && <p><strong>Action to local outcome</strong> · {record.actionMs} ms.</p>}
           <details><summary>{record.model ? `Request · ${record.model.provider} / ${record.model.id}` : 'Sync action'}</summary>
             {record.omitted.length > 0 && <p>Omitted context · {record.omitted.join(', ')}</p>}<pre>{JSON.stringify(record.request, null, 2)}</pre></details>
-          {record.model && <details><summary>Provider response{record.ms !== undefined ? ` · ${record.ms} ms` : ''}</summary>
+          {record.model && <details><summary>Provider response</summary>
             <pre>{record.response || 'No response captured'}</pre></details>}
           <p><strong>Local result</strong> · {record.outcome}{record.after ? ` · ${record.after}` : ''}</p>
           {record.post && <details open>
@@ -447,7 +479,16 @@ function DiagnosticsPanel({ panel, session, close }: Props & { panel: Extract<Pa
           {record.detail && <p className="warning">{record.detail}</p>}
         </section>) : <p>{panel.chain ? 'Nothing was captured in this session for this action.' : 'No requests have been captured this session.'}</p>}
       </div>
-    </div>
+    </div>}
+    <details className="card observed-usage">
+      <summary>Observed AI attempts this session · {totals.attempts}</summary>
+      <p>{totals.usd.samples ? formatUsd.format(totals.usd.sum) : 'No charge data'} reported across {totals.usd.samples} of {totals.attempts} requests.</p>
+      <p>{totals.input.sum.toLocaleString()} input tokens across {totals.input.samples} of {totals.attempts} reported · {totals.output.sum.toLocaleString()} output tokens across {totals.output.samples} of {totals.attempts} reported.</p>
+      <p>Writing, Post, discussion, Brainstorm, summaries, Memory, Foundation and Background requests. Connection tests and instruction reviews are outside these observations.</p>
+      {device && <p><strong>{source?.kind === 'project' ? 'This generator' : 'This story'} on this device</strong> · {device.attempts} observed requests.
+        {device.usd.samples ? ` ${formatUsd.format(device.usd.sum)} reported across ${device.usd.samples} of ${device.attempts} requests.` : ' No reported charges available.'}
+        {' '}Pending observations are kept with the next ordinary recovery save.</p>}
+    </details>
   </Dialog>;
 }
 
@@ -639,23 +680,11 @@ export function Panels(props: Props) {
       {button(duplicate ? 'Duplicate generator' : panel.target === 'project' ? 'Create story generator' : 'Create independent story', session.readOnly)}
     </form></Dialog>;
   }
-  if (panel.kind === 'idea') {
-    const idea = panel.idea;
-    return <Dialog title={idea ? 'Edit idea' : 'Add idea'} close={close}><form onSubmit={event => {
-      event.preventDefault(); const data = new FormData(event.currentTarget);
-      void session.updateIdea({ ...idea, id: idea?.id ?? id(), text: field(data, 'idea'), state: field(data, 'state') as Idea['state'],
-        duration: field(data, 'duration') as IdeaDuration, updated: Date.now() }).then(close);
-    }}>
-      <label>Idea<textarea autoFocus name="idea" defaultValue={idea?.text} maxLength={8000} required /></label>
-      <label>Timing<select name="state" defaultValue={idea?.state ?? 'later'}><option value="now">Now</option><option value="later">Later</option><option value="done">Done</option></select></label>
-      <IdeaTimeline duration={idea?.duration} />
-      <div className="actions">{button('Save idea', session.readOnly)}{idea && <button type="button" disabled={session.readOnly} onClick={() =>
-        void session.changeSource(value => ({ ...value, ideas: value.ideas.filter(item => item.id !== idea.id) })).then(close)}>Delete idea</button>}</div>
-    </form></Dialog>;
-  }
+  if (panel.kind === 'idea') return <IdeaEditor session={session} source={source} idea={panel.idea} close={close} />;
   if (panel.kind === 'proposal') {
     const proposal = panel.proposal;
     const target = proposal.kind === 'idea' && proposal.target ? source.ideas.find(item => item.id === proposal.target) : undefined;
+    const predecessor = proposal.kind === 'idea' && proposal.replaces ? source.ideas.find(item => item.id === proposal.replaces!.id) : undefined;
     const document = proposal.kind === 'foundation' || proposal.kind === 'opening' ? source[proposal.kind] : undefined;
     const current = proposal.kind === 'foundation' || proposal.kind === 'opening'
       ? replaceUnique(document!, proposal.before, proposal.text) !== undefined ? proposal.before : document
@@ -664,15 +693,18 @@ export function Panels(props: Props) {
       event.preventDefault();
       const data = new FormData(event.currentTarget);
       const compared = proposal.kind === 'foundation' || proposal.kind === 'opening' ? { ...proposal, before: current ?? '' }
-        : proposal.kind === 'idea' && proposal.target ? { ...proposal, before: current, beforeState: target?.state } : proposal;
-      void session.decide(compared, 'accepted', field(data, 'state') as Idea['state'] || undefined,
-        field(data, 'wording'), field(data, 'duration') as IdeaDuration || undefined).then(close);
+        : proposal.kind === 'idea' && proposal.target ? { ...proposal, before: current, beforeState: target?.state, beforeRevision: target?.revision } : proposal;
+      const timing = readTimingChoice(field(data, 'idea-start'), field(data, 'idea-occasion'), field(data, 'idea-permission') === 'automatic');
+      void session.decide(compared, 'accepted', field(data, 'idea-start') === 'now' ? 'now' : timing ? 'later' : field(data, 'state') as Idea['state'] || undefined,
+        field(data, 'wording'), field(data, 'duration') as IdeaDuration || undefined, timing).then(ok => { if (ok) close(); });
     }}>
+      {predecessor && <div className="card"><small>Replace when this starts</small><p>{predecessor.text}</p></div>}
       {current !== undefined && <div className="card"><small>Current wording</small><p>{current || 'Empty foundation'}</p></div>}
       <label>Proposed wording<textarea autoFocus name="wording" defaultValue={proposal.text} required={proposal.kind !== 'foundation'} /></label>
       {proposal.kind === 'idea' && <>
         <label>Timing<select name="state"><option value="now">Now</option><option value="later">Later</option></select></label>
-        <IdeaTimeline duration={proposalIdeaDuration(target)} />
+        <IdeaTimeline duration={proposal.duration ?? proposalIdeaDuration(target)} />
+        <IdeaTimingFields timing={proposal.timing} />
       </>}
       {button('Accept wording', session.readOnly)}
     </form></Dialog>;
@@ -692,6 +724,7 @@ export function Panels(props: Props) {
       </div>
     </Dialog>;
   }
+  if (panel.kind === 'scene' && source) return <SceneEditor session={session} source={source} mark={panel.mark} close={close} />;
   if (panel.kind === 'remove-turn') {
     const { removal, replacesRecovery } = panel.preview;
     const messages = removal.writing.removed.length;

@@ -1,6 +1,8 @@
 # 02 · Library, continuity and writing comfort
 
-Deferred. Ship independent slices. Preserve the existing separation of stories and generators. Library organization must work without opening or resaving a story body.
+Historical design. For current behavior see the [accepted specification](../../SPEC.md).
+
+Ship independent slices. Preserve the existing separation of stories and generators. Library organization must work without opening or resaving a story body.
 
 ## Library first
 

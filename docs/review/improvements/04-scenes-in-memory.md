@@ -1,6 +1,8 @@
 # 04 · Scenes beside Facts and conversational planning
 
-Deferred. Requires [editable boundaries](03-scene-boundaries.md). Scenes describe collected story history. Keep them beside Facts in the **Remembered details** area of the existing [Memory surface](../../SPEC.md#s05). Do not add a third Brainstorm tab, new workspace, separate future board or required setup form.
+Historical design. For current behavior see the [accepted specification](../../SPEC.md).
+
+Requires [editable boundaries](03-scene-boundaries.md). Scenes describe collected story history. Keep them beside Facts in the **Remembered details** area of the existing [Memory surface](../../SPEC.md#s05). Do not add a third Brainstorm tab, new workspace, separate future board or required setup form.
 
 ## Revisit the story
 
