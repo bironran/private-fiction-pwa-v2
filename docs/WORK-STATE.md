@@ -21,6 +21,8 @@
 
 ## Verification
 
+Scene assessment and timed proposals reuse the existing Post and Memory calls. The synthetic regression journeys exercise exact sent references, omitted and unusable results, explicit continuation, partial cuts, ordinary Memory coverage, manual suppression, and future-only activation. Chromium checks the discovery card and unchanged composer geometry at 320, 390, 768 and 1440 CSS pixels in light and dark themes. Live scene accuracy and physical-device behavior remain unmeasured.
+
 The writing improvements passed 231 offline unit and integration tests. The opt-in outbox benchmark passed separately. All 67 Chromium journeys and three local paired main/beta isolation journeys passed with intercepted provider and Drive traffic. The brass-ticket rehearsal checked the serialized Edit, scene closing evidence, a cancelled scheduled send, remapped authority and unchanged copied prose. Desktop and emulated phone screenshots were inspected in both themes. The study used synthetic stories. Live literary quality and physical-device behavior remain unmeasured.
 
 The main-to-beta copy change passed `npm run build` and `npm test` on Node 24, with 217 tests passed and one opt-in benchmark skipped. All three paired-vault Chromium journeys passed against matching builds with synthetic release metadata. A main catalog with an uncached generator and an available story verified the skipped-title warning, recovery backup before replacement, and reopen with the story’s saved Memory and update time. The main vault’s encrypted records were unchanged.

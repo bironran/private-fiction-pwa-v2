@@ -1,6 +1,6 @@
 import type { UsageSummary } from './usageSummary';
-import { remapIdeaTiming, resolveSceneLink, type IdeaActivation, type IdeaSwap, type IdeaTiming, type Replacement, type TimingChoice, type TimingMatch } from './ideaTiming';
-import { remapSceneMark, remapSceneSummary, remapPlannedScene, remapPlannedSceneLink, resolveScenes, type PlannedScene, type PlannedSceneLink, type SceneMark, type SceneObservation, type SceneSummary } from './scenes';
+import { remapIdeaTiming, remapTimingLink, resolveSceneLink, sceneAt, type IdeaActivation, type IdeaSwap, type IdeaTiming, type Replacement, type ProposalTiming, type TimingMatch } from './ideaTiming';
+import { remapPosition, remapSceneMark, remapSceneSummary, remapPlannedScene, remapPlannedSceneLink, resolveScenes, type PlannedScene, type PlannedSceneLink, type SceneMark, type SceneObservation, type SceneSummary } from './scenes';
 import { backgroundBasis, remapBackground, remapBackgroundProposal, type BackgroundBrief, type BackgroundPart, type BackgroundProposal, type BriefBasis, type BriefSection } from './background';
 
 import { providers, type CustomConnection, type GenerationParameters, type Provider } from './providerConfig';
@@ -132,7 +132,7 @@ export const proposalIdeaDuration = (target?: Idea): IdeaDuration => target ? ta
 export interface Fact { id: string; text: string; suppresses?: string; suppressesId?: string; legacy?: boolean }
 export type Proposal =
   | { id: string; kind: 'idea'; text: string; target?: string; before?: string; beforeState?: IdeaState; state: IdeaState; ideaType?: IdeaType; beforeRevision?: string;
-      timing?: TimingChoice; duration?: IdeaDuration; role?: 'director'; replaces?: Replacement }
+      duration?: IdeaDuration; role?: 'director'; replaces?: Replacement } & ProposalTiming
   | { id: string; kind: 'foundation' | 'opening'; before: string; text: string }
   | { id: string; kind: 'fact' | 'next'; text: string }
   | BackgroundProposal;
@@ -187,7 +187,7 @@ export interface Source {
   legacy?: string[];
 }
 export function usesSceneAuthority(source: Source) {
-  const extended = (proposal: Proposal) => proposal.kind === 'idea' && (proposal.role || proposal.timing);
+  const extended = (proposal: Proposal) => proposal.kind === 'idea' && (proposal.role || proposal.timing || proposal.timingReview);
   return source.rootSceneTitle !== undefined || source.plannedScenes !== undefined || source.plannedSceneLinks !== undefined || source.sceneMarks !== undefined || source.sceneSummaryEdits !== undefined ||
     source.ideas.some(idea => idea.timing || idea.role || (idea.duration === 'scene' && idea.activation?.scene)) ||
     source.writing.some(message => message.proposals?.some(extended)) ||
@@ -355,7 +355,11 @@ export function ideaInScope(idea: Idea, source: Source, derived: Derived, revisi
     return future.length < 3;
   }
   const scenes = resolveScenes(source, derived);
-  if (idea.activation?.scene) return Boolean(scenes.current && resolveSceneLink(scenes, idea.activation.scene)?.id === scenes.current.id);
+  if (idea.activation?.scene) {
+    const used = idea.activation.usedAt && sceneAt(scenes, idea.activation.usedAt);
+    const original = resolveSceneLink(scenes, idea.activation.scene);
+    return Boolean(scenes.current && (used?.late ? used : original)?.id === scenes.current.id);
+  }
   const futureVersions = new Set(future.map(turn => turn.version));
   return !scenes.ranges.slice(1).some(scene => futureVersions.has(scene.position.version));
 }
@@ -425,6 +429,7 @@ export function remapSourceIds(source: Omit<Source, 'id'>, assign = storyIdRemap
     startsAfter: idea.startsAfter ? assign(idea.startsAfter) : idea.startsAfter });
   const remapProposal = (item: Proposal) => item.kind === 'idea'
     ? { ...item, timing: item.timing && { ...item.timing, planId: optional(item.timing.planId) }, id: assign(item.id), target: optional(item.target), beforeRevision: optional(item.beforeRevision),
+        basis: item.basis && { scene: remapTimingLink(item.basis.scene, assign)!, end: remapPosition(item.basis.end, assign) }, planRevision: optional(item.planRevision),
         replaces: item.replaces && { id: assign(item.replaces.id), expectedRevision: assign(item.replaces.expectedRevision) } }
     : item.kind === 'background-brief' || item.kind === 'background-supplement' || item.kind === 'background-replace'
       ? remapBackgroundProposal(item, assign) : { ...item, id: assign(item.id) };

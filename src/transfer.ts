@@ -39,17 +39,18 @@ const scenePosition = z.object({ turnId: tag, version: tag, field: z.enum(['inpu
 const sceneLink = z.object({ id: tag, witness: scenePosition });
 const start = z.enum(['this-scene', 'next-scene', 'upcoming', 'later-story', 'maybe']);
 const timingChoice = z.object({ kind: start, description: z.string().max(300).optional(), automatic: z.boolean().optional(), planId: tag.optional() });
-const ideaTiming = timingChoice.extend({ origin: sceneLink.optional() });
+const ideaTiming = timingChoice.extend({ origin: sceneLink.optional(), scheduledAt: scenePosition.optional() });
 const replacement = z.object({ id: tag, expectedRevision: tag });
 const ideaFields = z.object({ id: tag, text, state, proposal: tag.optional(), source: tag.optional(), updated: z.number(),
   duration: z.enum(['few-turns', 'scene', 'permanent']).optional(), startsAfter: tag.nullable().optional(), ideaType, revision: tag.optional(), timing: ideaTiming.optional(),
-  activation: z.object({ ruleRevision: tag.optional(), scene: sceneLink.optional(), firstUsed: tag.optional(), usedTurns: z.array(tag).max(3).optional() }).optional(),
+  activation: z.object({ ruleRevision: tag.optional(), scene: sceneLink.optional(), firstUsed: tag.optional(), usedAt: scenePosition.optional(), usedTurns: z.array(tag).max(3).optional() }).optional(),
   role: z.literal('director').optional(), pendingReview: z.literal(true).optional(), replaces: replacement.nullable().optional(), replacedBy: tag.optional() });
 const idea = ideaFields.extend({ swap: z.object({ predecessor: ideaFields, retiredRevision: tag, successorRevision: tag }).optional() });
 const backgroundChange = z.object({ id: tag, text, basis });
 const proposal = z.discriminatedUnion('kind', [
   z.object({ id: tag, kind: z.literal('idea'), text, target: tag.optional(), before: text.optional(), beforeState: state.optional(), state, ideaType, beforeRevision: tag.optional(),
-    timing: timingChoice.optional(), duration: z.enum(['few-turns', 'scene', 'permanent']).optional(),
+    timing: timingChoice.optional(), timingReview: z.literal(true).optional(), planRevision: tag.optional(),
+    basis: z.object({ scene: sceneLink, end: scenePosition }).optional(), duration: z.enum(['few-turns', 'scene', 'permanent']).optional(),
     role: z.literal('director').optional(), replaces: replacement.optional() }),
   z.object({ id: tag, kind: z.literal('foundation'), text, before: text }),
   z.object({ id: tag, kind: z.literal('opening'), text, before: text }),
@@ -63,9 +64,11 @@ const message = z.object({ id: tag, kind: z.enum(['author', 'partner', 'epoch', 
   anchor: anchor.optional(), post: tag.optional(), proposals: z.array(proposal).max(4).optional(),
   idea: tag.optional(), revision: text.optional(), replyTo: tag.optional(), turnId: tag.optional() });
 const sceneCut = z.object({ id: tag, position: scenePosition, title: z.string().max(100).optional(), previousTitle: z.string().max(100).optional(),
+  late: z.object({ version: tag, turnId: tag, message: tag.optional() }).optional(),
   planMatch: z.object({ id: tag, revision: tag }).optional() });
 const sceneMark = sceneCut.extend({ revision: tag, removed: z.literal(true).optional(), suppresses: z.array(scenePosition).optional(), preview: z.string().max(95).optional() });
-const sceneObservation = z.object({ id: tag, version: tag, predecessor: tag.optional(), cuts: z.array(sceneCut).max(14) });
+const sceneObservation = z.object({ id: tag, version: tag, predecessor: tag.optional(),
+  assessment: z.enum(['budget', 'omitted', 'invalid', 'continues', 'detected', 'partial', 'closed']).optional(), cuts: z.array(sceneCut).max(14) });
 const sceneSummary = z.object({ id: tag, basis: z.object({ start: scenePosition, end: scenePosition, versions: z.array(tag) }), text: z.string().max(1200), title: z.string().max(100).optional() });
 const transferSchema = z.object({
   sceneSummaryEdits: z.array(sceneSummary).optional(),

@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { id, proposalIdeaDuration, same, type Idea, type Proposal, type Source } from './domain';
-import { directorConsent, readSchedule, scheduleForm } from './ideaTiming';
+import { id, same, type Idea, type Proposal, type Source } from './domain';
+import { directorConsent, proposalPresentation, readSchedule, sceneLink, scheduleForm } from './ideaTiming';
 import { IdeaTimingFields } from './IdeaTimingFields';
 import type { Session } from './session';
 import { resolveScenes } from './scenes';
@@ -13,18 +13,38 @@ export function IdeaEditor({ session, source, idea, proposal, role, reactivate, 
   const project = source.kind === 'project';
   const target = proposal?.target ? source.ideas.find(item => item.id === proposal.target) : undefined;
   const [baseline] = useState(target);
+  const { derived } = session.snapshot;
+  const presentation = proposal && proposalPresentation(proposal, source, derived);
+  const [chooseStart, setChooseStart] = useState(Boolean(presentation?.needsStart));
   const [initial] = useState(() => {
-    const duration = idea?.duration ?? (director ? target?.duration ?? 'few-turns' : proposal ? proposal.duration ?? proposalIdeaDuration(target) : 'permanent');
-    const state = reactivate || !project && director && !idea && !proposal?.timing ? 'now' :
-      idea?.state ?? (proposal?.timing ? 'later' : proposal ? 'now' : 'later');
+    const duration = idea?.duration ?? presentation?.duration ?? (director ? 'few-turns' : 'permanent');
+    const state = reactivate || !project && director && !idea && !proposal ? 'now' : idea?.state ?? (proposal && !proposal.timing && !proposal.timingReview && target ? target.state : presentation?.reviewState) ?? 'later';
+    const choice = proposal ? presentation?.reviewTiming : idea?.timing;
     return scheduleForm(project && director && state === 'now' ? 'later' : state,
-      director && project && duration === 'scene' ? 'few-turns' : duration, proposal?.timing ?? idea?.timing);
+      director && project && duration === 'scene' ? 'few-turns' : duration, proposal && choice ? { ...choice, automatic: false } : choice);
   });
-  const [schedule, change] = useState(initial);
+  const [schedule, setSchedule] = useState(initial);
+  const [scheduleChanged, setScheduleChanged] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const { derived } = session.snapshot;
   const scenes = resolveScenes(source, derived);
+  const scene = sceneLink(scenes.current);
+  const plan = schedule.kind === 'upcoming' && schedule.selection === 'plan' ? scenes.plans.find(plan => plan.id === schedule.planId) : undefined;
+  const [reviewed, setReviewed] = useState(() => ({ scene, planRevision: plan?.revision }));
+  const changedTiming = !same(initial, { ...schedule, duration: initial.duration });
+  const keepSchedule = !reactivate && !chooseStart && !scheduleChanged && Boolean(idea || baseline && !proposal?.timing && !proposal?.timingReview);
+  const requireChoice = !keepSchedule && ((schedule.kind === 'this-scene' || schedule.kind === 'next-scene') && !same(scene, reviewed.scene) ||
+    schedule.kind === 'upcoming' && schedule.selection === 'plan' && (!plan || plan.revision !== reviewed.planRevision));
+  function change(next: typeof schedule) {
+    const choiceChanged = chooseStart || !same(
+      { ...next, duration: schedule.duration }, schedule);
+    if (choiceChanged) {
+      setScheduleChanged(true);
+      setReviewed({ scene, planRevision: next.kind === 'upcoming' && next.selection === 'plan'
+        ? scenes.plans.find(item => item.id === next.planId)?.revision : undefined });
+    }
+    setSchedule(next);
+  }
   const [consent] = useState(() => directorConsent(source, derived, idea?.id ?? target?.id));
   const [excerpts] = useState(() => consent.flatMap(binding => source.ideas.find(item => item.id === binding.id)?.text.slice(0, 160) ?? []));
   const done = idea?.state === 'done' && !reactivate;
@@ -33,11 +53,13 @@ export function IdeaEditor({ session, source, idea, proposal, role, reactivate, 
   return <Dialog title={heading} close={close}>
     <form className="form-stack" onSubmit={async event => {
       event.preventDefault();
-      if (saving) return;
+      if (saving || chooseStart || requireChoice) return;
       const text = String(new FormData(event.currentTarget).get('idea') ?? '');
       let timing;
-      try { timing = done || (idea && !reactivate && same(initial, { ...schedule, duration: initial.duration })) ?
-        undefined : readSchedule(schedule, Boolean(scenes.current)); }
+      try {
+        timing = done || keepSchedule && !changedTiming ? undefined : readSchedule(schedule, Boolean(scenes.current));
+        if (timing) timing = { ...timing, reviewed };
+      }
       catch (error) { setError((error as Error).message); return; }
       const state = done ? 'done' : schedule.kind === 'now' ? 'now' : 'later';
       setSaving(true);
@@ -54,19 +76,27 @@ export function IdeaEditor({ session, source, idea, proposal, role, reactivate, 
     }}>
       {director && <p className="muted">Guide how Coauthor writes the next few turns. Put lasting rules in Foundation.</p>}
       {baseline && <div className="card"><small>Current wording</small><p>{baseline.text}</p></div>}
-      <label>{director ? 'Instructions' : 'Idea'}<textarea data-dialog-focus name="idea" defaultValue={proposal?.text ?? idea?.text}
-        maxLength={director ? 2000 : 8000} required /></label>
       {!done && director && !project && excerpts.length > 0 && <>
         <p>{excerpts.length > 1 ? 'These instructions will replace the conflicting Director instructions.' :
           'These instructions will replace the current Director instructions when activated.'}</p>
         {excerpts.map((text, index) => <blockquote key={index}>{text}</blockquote>)}
       </>}
-      <IdeaTimingFields value={schedule} change={change} plans={scenes.plans} director={director} project={project} done={done}
+      {requireChoice && <p className="muted">The scene or plan changed. Choose the start again.</p>}
+      {presentation?.explanation && <p className="muted">{presentation.explanation}</p>}
+      <IdeaTimingFields value={schedule} change={change} chooseStart={chooseStart || requireChoice} choose={() => {
+        if (chooseStart || requireChoice) {
+          setScheduleChanged(true);
+          setReviewed({ scene, planRevision: undefined });
+        }
+        setChooseStart(false);
+      }} plans={scenes.plans} director={director} project={project} done={done}
         retainedPlan={source.plannedScenes?.find(plan => schedule.kind === 'upcoming' && schedule.selection === 'plan' && plan.id === schedule.planId)}
         hasOrigin={Boolean(scenes.current)} />
+      <label>{director ? 'Instructions' : 'Idea'}<textarea data-dialog-focus name="idea" defaultValue={proposal?.text ?? idea?.text}
+        maxLength={director ? 2000 : 8000} required /></label>
       {done && <p className="muted">Done. Use Reactivate from Ideas to start again.</p>}
       {error && <p role="alert">{error}</p>}
-      <div className="actions"><button type="submit" className="primary" disabled={session.readOnly || saving}>
+      <div className="actions"><button type="submit" className="primary" disabled={session.readOnly || saving || chooseStart || requireChoice}>
         {proposal ? `Accept ${noun}` : reactivate ? `Activate ${noun}` : `Save ${noun}`}</button>
         <button type="button" disabled={saving} onClick={close}>Cancel</button>
         {idea && !reactivate && <button type="button" disabled={session.readOnly || saving} onClick={() =>

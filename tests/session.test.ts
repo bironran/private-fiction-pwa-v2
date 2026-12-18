@@ -2462,3 +2462,206 @@ test('device prefs default independently, honor the writer lease and cap encrypt
     expect(await repo.read(continuityKey)).toMatchObject({ resume: false, recovery: false, drafts: undefined });
   } finally { await session.lock(); local.db.close(); }
 });
+
+test('recovers scheduled suggestions in Discuss and Post and saves ordinary Brainstorm timing without consent', async () => {
+  const { proposalPresentation } = await import('../src/ideaTiming');
+  const { session, local, repo, scope } = await story(async ({ task, messages }) => {
+    if (task === 'narrative') return 'The glasshouse opened at dawn.';
+    const system = messages[0].content;
+    expect(system).toContain('"start":"next-scene","duration":"few-turns"');
+    if (task === 'post') return JSON.stringify({ reply: '', importance: 'none', sceneCuts: [{ ref: 'p1', title: 'The glasshouse' }],
+      ideas: [{ text: 'next-scene: Bring a ruler.' }] });
+    return JSON.stringify({ reply: 'Two possibilities.', ideas: [
+      { text: 'next-scene: Save a bulb.', automatic: true },
+      task === 'brainstorm' ? { text: 'Keep the spare pot.', start: 'unknown' } : { text: 'next-scene: Fold the tarpaulin.' },
+    ] });
+  });
+  try {
+    await session.appendPassage('The gatekeeper closed the shed.');
+    await session.discuss('writing', undefined, undefined, 'What should we remember?');
+    const offers = session.snapshot.source!.writing.at(-1)!.proposals! as Extract<Proposal, { kind: 'idea' }>[];
+    expect(offers.map(item => item.text)).toEqual(['Save a bulb.', 'Fold the tarpaulin.']);
+    const command = proposalPresentation(offers[0], session.snapshot.source!, session.snapshot.derived).command;
+    await Promise.all([1, 2].map(() => session.decide(offers[0], 'accepted', undefined, undefined, undefined, undefined, undefined, command)));
+    expect((await repo.source(scope)).ideas).toMatchObject([{ state: 'later', timing: { kind: 'next-scene', automatic: true }, duration: 'few-turns' }]);
+    expect((await repo.source(scope)).receipts).toHaveLength(1);
+    await session.undo(session.snapshot.source!.receipts[0]);
+    expect((await repo.source(scope)).ideas).toHaveLength(0);
+    await session.decide(offers[1], 'rejected');
+    await session.discuss('brainstorm', undefined, undefined, 'What should we keep?');
+    const brainstorm = session.snapshot.source!;
+    expect(brainstorm.ideas).toMatchObject([{ text: 'Save a bulb.', state: 'later', timing: { automatic: false } }]);
+    expect(brainstorm.brainstorm.at(-1)!.proposals?.[1]).toMatchObject({ timingReview: true });
+    await session.sendNarrative();
+    await vi.waitFor(() => expect(resolveScenes(session.snapshot.source!, session.snapshot.derived).current?.title).toBe('The glasshouse'), { timeout: 4000 });
+    const post = session.snapshot.source!.writing.at(-1)!.proposals![0] as typeof offers[number];
+    expect(post.text).toBe('Bring a ruler.');
+    expect(proposalPresentation(post, session.snapshot.source!, session.snapshot.derived).label).toBe('Activate next scene');
+    expect(proposalPresentation(offers[0], session.snapshot.source!, session.snapshot.derived).label).toBe('Review timing');
+    const trace = session.diagnostics.list().find(item => item.task === 'post')!;
+    expect(trace.timingNormalization).toEqual([{ index: 0, code: 'recovered' }]);
+    expect(trace.scenes).toMatchObject([{ stage: 'post', outcome: 'detected', committed: 1 }]);
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test.each([
+  ['omitted', {}, true], ['continues', { sceneCuts: [] }, false],
+  ['null', { sceneCuts: null }, true], ['wrong shape', { sceneCuts: {} }, true],
+  ['invalid', { sceneCuts: [{ ref: 'missing' }] }, true],
+  ['oversized', { sceneCuts: Array.from({ length: 15 }, () => ({ ref: 'p1' })) }, true],
+  ['partial', { sceneCuts: [{ ref: 'p1', title: 'The roof' }, { ref: 'missing' }] }, false],
+] as const)('ordinary Memory after %s Post admits independent notes and only checks unresolved passages', async (name, scene, fallback) => {
+  const calls: { task: Task; data: Record<string, any> }[] = [];
+  let forward = 0;
+  const crossing = 'At noon a clerk arrived on the roof to audit the signal log.';
+  const { session, local, repo, scope } = await story(async ({ task, messages }) => {
+    const data = JSON.parse(messages[1].content);
+    calls.push({ task, data });
+    if (task === 'narrative') return ++forward === 1 ? crossing : 'The protected passage has a blue kite.';
+    if (task === 'post') return JSON.stringify(forward === 1
+      ? { ...scene, reply: 'Let her turn the page slowly.', importance: 'critical', ideas: [{ text: 'Let the bell interrupt.' }] }
+      : { reply: '', importance: 'none', sceneCuts: [] });
+    const expected = data.releasedExchanges.find((item: ReleasedSegment) => item.prose === crossing);
+    const check = data.sceneChecks?.find((item: { segmentId: string }) => item.segmentId === expected?.segmentId);
+    return JSON.stringify({ notes: expected ? [{ text: 'The clerk audited the log.', lasting: true }] : [],
+      ...(check && { sceneAssessments: name === 'wrong shape' ? { ignored: true } : [{ segmentId: check.segmentId,
+        sceneCuts: [{ ref: check.positions[0].ref, title: 'The roof', previousTitle: 'The signal room' }] }] }) });
+  }, true);
+  try {
+    await session.appendPassage('The operator closed the signal room and went home.');
+    await session.sendNarrative();
+    const releasedLater = session.snapshot.source!.turns.at(-1)!;
+    await vi.waitFor(() => expect(calls.filter(call => call.task === 'memory')).toHaveLength(1), { timeout: 4600 });
+    expect(calls[0].task).toBe('narrative');
+    expect(calls[1].task).toBe('post');
+    expect(calls[1].data.scenePositions[0].right).toBe(crossing);
+    expect(session.snapshot.source!.writing.at(-1)?.proposals).toHaveLength(1);
+    expect(calls[2].data).not.toHaveProperty('sceneChecks');
+    expect(JSON.stringify(calls[2].data)).not.toContain(crossing);
+    await session.sendNarrative();
+    await vi.waitFor(() => expect(coveredMemory(session.snapshot.source!, session.snapshot.derived).has(releasedLater.version + '/0')).toBe(true), { timeout: 4600 });
+    const memories = calls.filter(call => call.task === 'memory');
+    expect(memories).toHaveLength(2);
+    expect(calls.map(call => call.task)).toEqual(['narrative', 'post', 'memory', 'narrative', 'post', 'memory']);
+    expect(memories[1].data.releasedExchanges[0].precedingProse).toContain('closed the signal room');
+    expect(JSON.stringify(memories[1].data)).not.toContain('protected passage');
+    expect(Boolean(memories[1].data.sceneChecks)).toBe(fallback);
+    const saved = resolveScenes(session.snapshot.source!, session.snapshot.derived);
+    if (fallback && name !== 'wrong shape') {
+      expect(saved.ranges[1]).toMatchObject({ title: 'The roof', position: { version: releasedLater.version, at: 0 },
+        late: { version: session.snapshot.source!.turns.at(-1)!.version } });
+    } else expect(saved.ranges[1]?.late).toBeUndefined();
+    const late = session.diagnostics.list().find(trace => trace.task === 'memory')!;
+    const exported = session.diagnostics.copy(late.chain, false);
+    expect(exported).not.toMatch(/clerk|signal room|protected passage/);
+    expect(automaticNotes(session.snapshot.source!, session.snapshot.derived)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ text: 'The clerk audited the log.' })]));
+    expect((await repo.read<import('../src/domain').Derived>(derivedKey(scope))).sceneObservations?.find(item => item.version === releasedLater.version)?.assessment)
+      .toBe(fallback ? 'closed' : name);
+    const id = saved.ranges[1]?.id;
+    await session.open(session.snapshot.globals.entries[0]);
+    await vi.waitFor(() => expect(resolveScenes(session.snapshot.source!, session.snapshot.derived).ranges[1]?.id).toBe(id));
+  } finally { await session.lock(); local.db.close(); }
+}, 12_000);
+
+test('split Memory keeps segment references local, preserves a later cut, and respects a concurrent manual decision', async () => {
+  const calls: Record<string, any>[] = [];
+  const problems: unknown[] = [];
+  let unlockResponse!: () => void;
+  const held = new Promise<void>(resolve => { unlockResponse = resolve; });
+  const opening = fixtureTurn('arrival', 'Iona signed off at the signal desk.');
+  const long = 'Iona waited quietly. '.repeat(820) + 'A lantern flickered. '.repeat(90) +
+    '\n\n🧭 At noon the surveyor opened the observatory. Iona followed the surveyor. ' + 'They waited. '.repeat(100);
+  const changing = { ...fixtureTurn('long-passage', long), input: 'Keep the instructions offstage.', mode: 'instruct' as const };
+  const protectedTurn = fixtureTurn('latest-passage', 'The next untouched passage mentions a salt cellar.');
+  const { session, local, repo, scope } = await story(async ({ task, messages }) => {
+    if (task !== 'memory') throw new Error('Unexpected mock task');
+    try {
+      const data = JSON.parse(messages[1].content);
+      calls.push(data);
+      const part = (data.releasedExchanges as ReleasedSegment[])[0];
+      const check = data.sceneChecks?.[0];
+      expect(check.segmentId).toBe(part.segmentId);
+      expect(check.positions.every((position: { field: string }) => position.field === 'prose')).toBe(true);
+      if (part.part === 0) return JSON.stringify({ notes: [{ text: 'The signal was quiet.' }],
+        sceneAssessments: [{ segmentId: check.segmentId, sceneCuts: [] }] });
+      await held;
+      const candidate = check.positions.find((item: { right: string }) => item.right.startsWith('🧭'));
+      expect(part.prose.indexOf('🧭')).toBe(candidate.at);
+      expect(JSON.stringify(data)).not.toContain(protectedTurn.prose);
+      return JSON.stringify({ notes: [{ text: 'The surveyor opened the observatory.' }], sceneAssessments: [
+        { segmentId: 'Segment9', sceneCuts: [{ ref: candidate.ref }] },
+        { segmentId: 'Segment9', sceneCuts: [] },
+        { segmentId: 'Segment8', sceneCuts: [] },
+        { segmentId: check.segmentId, sceneCuts: [{ ref: candidate.ref, title: 'The observatory' }] },
+      ] });
+    } catch (error) { problems.push(error); throw error; }
+  }, true);
+  try {
+    await repo.update(derivedKey(scope), [{ apply: () => ({ batches: [{ sources: [opening.version], notes: [] }],
+      sceneObservations: [{ id: 'omission', version: changing.version, predecessor: opening.version, cuts: [], assessment: 'omitted' }] }) }]);
+    await session.open(session.snapshot.globals.entries[0]);
+    await session.changeSource(value => ({ ...value, turns: [opening, changing, protectedTurn], released: [opening.version, changing.version] }));
+    await vi.waitFor(() => expect(calls).toHaveLength(2), { timeout: 6500 });
+    expect(session.snapshot.derived.sceneObservations?.[0].assessment).toBe('omitted');
+    // Save a manual boundary in a different part while the second segment is in flight.
+    const earlier = long.indexOf('A lantern');
+    expect(await session.saveScene({ field: 'prose', turnId: changing.id, version: changing.version, at: earlier }, 'The lantern')).toBe(true);
+    unlockResponse();
+    await vi.waitFor(() => expect(session.snapshot.derived.sceneObservations?.[0].assessment).toBe('closed'), { timeout: 4500 });
+    expect(problems).toEqual([]);
+    const source = session.snapshot.source!;
+    const scenes = resolveScenes(source, session.snapshot.derived);
+    expect(scenes.ranges.slice(1).map(range => [range.title, range.position.at])).toEqual([
+      ['The lantern', earlier], ['The observatory', long.indexOf('🧭')],
+    ]);
+    expect(automaticNotes(source, session.snapshot.derived).map(item => item.text)).toEqual(['The signal was quiet.', 'The surveyor opened the observatory.']);
+    expect(coveredMemory(source, session.snapshot.derived)).toEqual(new Set([opening.version + '/0', changing.version + '/0', changing.version + '/1']));
+    for (const portable of [
+      await decodeTransfer(new Blob([encodeTransfer({ source, derived: session.snapshot.derived })])),
+      await decodeTransfer(new Blob([await encodeBackup([{ source, derived: session.snapshot.derived }], 'synthetic backup')]), 'synthetic backup'),
+    ]) {
+      const copied = portable[0];
+      const result = resolveScenes({ ...copied, id: 'copy' }, copied.derived!).ranges.at(-1)!;
+      expect(result.late?.version).toBe(copied.turns.at(-1)!.version);
+      expect(result.position.at).toBe(long.indexOf('🧭'));
+    }
+  } finally { unlockResponse(); await session.lock(); local.db.close(); }
+}, 12_000);
+
+test('an author mark made in the checked region wins while ordinary Memory still saves coverage', async () => {
+  const prior = fixtureTurn('before-race', 'The meeting broke up with the files still sealed.');
+  const missed = fixtureTurn('during-race', 'Iona crossed the chamber. She opened a new file.');
+  const newest = fixtureTurn('after-race', 'Iona read the first page.');
+  let packetWithCheck: Record<string, any> | undefined;
+  let resume!: () => void;
+  const held = new Promise<void>(resolve => { resume = resolve; });
+  const { session, repo, local, scope } = await story(async ({ task, messages }) => {
+    if (task !== 'memory') throw new Error('Unexpected mock task');
+    const packet = JSON.parse(messages[1].content);
+    const check = packet.sceneChecks?.[0];
+    if (!check) return '{"notes":[]}';
+    packetWithCheck = packet;
+    await held;
+    return JSON.stringify({ notes: [{ text: 'Iona opened a file.' }],
+      sceneAssessments: [{ segmentId: check.segmentId, sceneCuts: [{ ref: check.positions[0].ref, title: 'Wrong cut' }] }] });
+  }, true);
+  try {
+    await repo.update(derivedKey(scope), [{ apply: () => ({
+      batches: [{ sources: [prior.version], notes: [] }],
+      sceneObservations: [{ id: 'unresolved', version: missed.version, predecessor: prior.version, assessment: 'invalid', cuts: [] }],
+    }) }]);
+    await session.open(session.snapshot.globals.entries[0]);
+    await session.changeSource(value => ({ ...value, turns: [prior, missed, newest], released: [prior.version, missed.version] }));
+    await vi.waitFor(() => expect(packetWithCheck).toBeDefined(), { timeout: 5000 });
+    const position = { field: 'prose' as const, turnId: missed.id, version: missed.version, at: missed.prose.indexOf('She opened') };
+    expect(await session.saveScene(position, 'The new file')).toBe(true);
+    const mark = session.snapshot.source!.sceneMarks![0];
+    expect(await session.saveScene(undefined, '', mark)).toBe(true);
+    resume();
+    await vi.waitFor(() => expect(session.snapshot.derived.sceneObservations?.[0].assessment).toBe('closed'), { timeout: 4600 });
+    expect(resolveScenes(session.snapshot.source!, session.snapshot.derived).ranges).toHaveLength(1);
+    expect(automaticNotes(session.snapshot.source!, session.snapshot.derived)).toMatchObject([{ text: 'Iona opened a file.' }]);
+    expect(session.diagnostics.list().find(trace => trace.task === 'memory')?.scenes).toMatchObject([{ committed: 0, skip: 'author decision' }]);
+  } finally { resume(); await session.lock(); local.db.close(); }
+}, 12_000);

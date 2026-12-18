@@ -485,6 +485,15 @@ function DiagnosticsPanel({ panel, session, close, previewWorkspace }: Props & {
             <p>Idea opportunities · Small {record.post.gate.opportunities.small}, Medium {record.post.gate.opportunities.medium}, Large {record.post.gate.opportunities.large}, overall {record.post.gate.opportunities.global}{record.post.gate.solicitation.ideas ? ' · bypassed for requested ideas' : ''}</p>
             {record.post.ideas?.length ? <p>Idea types · {record.post.ideas.map(idea => idea.type ? `${idea.type} → ${idea.scope}` : `unclassified (${idea.provenance} type)`).join(', ')}</p> : null}
           </details>}
+          {record.scenes?.map((assessment, index) => <p key={index}>
+            {assessment.stage === 'post' ? 'Post' : 'Memory'} · {assessment.committed
+              ? `${assessment.committed} ${assessment.stage === 'memory' ? 'late ' : ''}scene ${assessment.committed === 1 ? 'change' : 'changes'} saved`
+              : assessment.skip || assessment.outcome === 'budget' ? `Assessment skipped · ${assessment.skip ?? 'budget'}`
+                : assessment.outcome === 'continues' ? 'Scene continues' : `Scene assessment ${assessment.outcome.replaceAll('-', ' ')}`}
+            {assessment.turn && ` · Turn ${assessment.turn}`} · {assessment.sent}/{assessment.candidates} positions sent · {assessment.invalid} invalid
+            {assessment.committed > 0 && ` · Parsed ${assessment.outcome}`}
+          </p>)}
+          {record.timingNormalization?.map(item => <p key={item.index}>Idea {item.index + 1} · Timing {item.code}</p>)}
           {record.detail && <p className="warning">{record.detail}</p>}
         </section>) : <p>{panel.chain ? 'Nothing was captured in this session for this action.' : 'No requests have been captured this session.'}</p>}
       </div>

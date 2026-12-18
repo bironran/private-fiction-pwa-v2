@@ -41,6 +41,7 @@ export function GuideChapter({ chapter, existingMaterial }: { chapter: number; e
         <p><strong>Coauthor</strong><br />Perhaps Mara notices a second cup of coffee, still warm. That creates tension without revealing too much.</p>
       </div>
       <p><strong>Discuss</strong> sends your message without advancing the story. To use your direction for the next passage, leave it in the Coauthor composer and submit the Story composer with <strong>Discuss and write</strong>, <strong>Discuss and instruct</strong> or <strong>Discuss and continue</strong>. This uses your direction without a separate discussion request. In <strong>Revise</strong>, <strong>Edit</strong> and <strong>Retry</strong> use the revision box and keep your Coauthor draft in its own composer.</p>
+      <p>Coauthor can mark a new scene as you write. If Memory picks up a missed break while reviewing an earlier passage, the card says <strong>Scene change detected late</strong>. Choose <strong>View in story</strong> to see the divider at the original break. Use <strong>Edit scene</strong> or remove the break from the card menu. Your prose stays as written.</p>
       <p>Use <strong>Mark scene</strong> in Coauthor actions to place a boundary in the retained prose. Open <strong>Memory → Remembered details → Scenes</strong> to revisit a range, review its summary, name a planned scene, or choose <strong>Discuss with Coauthor</strong> to send a question about one retained range.</p>
       <p>Use <strong>Coauthor personality</strong> to customize how Coauthor speaks and suggests ideas.</p>
     </>;
@@ -54,6 +55,7 @@ export function GuideChapter({ chapter, existingMaterial }: { chapter: number; e
       <p><strong>Later</strong> holds possibilities for the future without steering the current narrative.</p>
       <p>Choose when to <strong>Activate</strong> an idea. Use <strong>Upcoming scene…</strong> to pick or create a planned scene, or describe an occasion. Review is the default. You can allow automatic activation for the next scene or a confirmed planned scene. Someday / Maybe waits for you to activate it.</p>
       <p>Choose <strong>+ Add → Add director instructions</strong> for temporary pacing, focus or style. One direction can be active at a time. A successor replaces the earlier direction when it takes effect. Use Foundation for lasting guidance.</p>
+      <p>Writing proposals show the suggested start and duration. Choose <strong>Activate next scene</strong> to approve that start in advance. <strong>Save for this occasion</strong> keeps an idea for review. A scheduled idea shows <strong>Starts with the next reply</strong> when it is ready. If its window has passed, choose <strong>Review timing</strong>.</p>
       <p><strong>Done</strong> holds completed or retired ideas.</p>
       <p>Set <strong>Active for</strong> to 3 turns, Until the scene ends or Until I deactivate it. You can accept or dismiss Writing suggestions, and edit, activate or retire saved ideas.</p>
     </>;
@@ -66,7 +68,7 @@ export function GuideChapter({ chapter, existingMaterial }: { chapter: number; e
         <span>Writing discussion</span>
         <figcaption>Both use shared saved Ideas and Memory.</figcaption>
       </figure>
-      <p>Ordinary ideas created in Brainstorm save automatically, normally for <strong>Later</strong>. Director suggestions await review. You can edit or activate saved ideas at any time.</p>
+      <p>Ordinary ideas created in Brainstorm save automatically for <strong>Later</strong> with their usable timing and review before activation. Ambiguous timing and Director suggestions await review. You can edit or activate saved ideas at any time.</p>
       <p>Choose <strong>Summarize</strong>, review the draft, then choose <strong>Accept summary</strong> to bring the planning discussion into Writing. Writing uses the summaries you accept, and saved ideas already follow their usual visibility rules. The summary carries a plan into Writing while the narrative establishes events.</p>
     </>;
     case 4: return <>

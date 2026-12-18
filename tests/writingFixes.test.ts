@@ -3,7 +3,7 @@ import { expect, test } from 'vitest';
 import { initialGlobals, newSource, emptyDerived, type Source } from '../src/domain';
 import { catalogEntries, catalogForStorage, fileLibrary, libraryFolders } from '../src/library';
 import { directorSample, projectActivations, readSchedule } from '../src/ideaTiming';
-import { postSceneReferences, readSceneCuts, resolveScenes } from '../src/scenes';
+import { postSceneReferences, assessSceneCuts, resolveScenes } from '../src/scenes';
 
 test('production AI transport has only the traced Session dispatch routes', () => {
   const src = new URL('../src/', import.meta.url);
@@ -61,13 +61,98 @@ test('scene positions deduplicate, preserve emoji offsets and reserve explicit p
   const second = refs.find(item => item.right.startsWith('🛟'))!;
   const third = refs.find(item => item.right.startsWith('At dawn'))!;
   const fourth = refs.find(item => item.right.startsWith('The ferry returned'))!;
-  const cuts = readSceneCuts([
+  const { cuts } = assessSceneCuts([
     { ref: fourth.ref, title: 'the crossing' },
     { ref: second.ref, title: 'The  crossing' },
     { ref: third.ref, title: 'The crossing part 2', previousTitle: 'Invalid\nTitle' },
-  ], refs)!;
+  ], refs);
   const view = resolveScenes(source, { batches: [], sceneObservations: [{ id: 'first', version: 'v', cuts }, { id: 'replay', version: 'v', cuts }] });
   expect(view.ranges.map(scene => scene.title)).toEqual(['The crossing', 'The  crossing part 3', 'The crossing part 2', 'the crossing part 4']);
   expect(view.ranges.flatMap(scene => scene.spans.map(span => span.text)).join('')).toBe(turn.prose);
   expect(view.valid({ ...second.position, at: second.position.at + 1 })).toBe(false);
+});
+
+test('proposal timing recovers a single exact tag without granting permission', async () => {
+  const { normalizeProposalTiming, proposalBasis, proposalPresentation } = await import('../src/ideaTiming');
+  expect(normalizeProposalTiming('next-scene: Hide the chalk.', undefined, '')).toEqual({
+    text: 'Hide the chalk.', timing: { kind: 'next-scene', automatic: false }, code: 'recovered',
+  });
+  expect(normalizeProposalTiming('next-scene: Hide the chalk.', 'later-story', '')).toMatchObject({
+    text: 'Hide the chalk.', timing: { kind: 'later-story' }, timingReview: true, code: 'conflict',
+  });
+  for (const text of ['“next-scene: hold it,” Ada read.', 'Yesterday she wrote next-scene: here.', '**next-scene:** move it.']) {
+    expect(normalizeProposalTiming(text, undefined, '')).toEqual({ text });
+  }
+  expect(normalizeProposalTiming('next-scene: maybe: Hide it.', undefined, '')).toMatchObject({ timingReview: true });
+  expect(normalizeProposalTiming('Hide it.', 'upcoming', '')).toMatchObject({ timingReview: true, code: 'incomplete' });
+  expect(normalizeProposalTiming('Keep it.', 'tomorrow', '')).toMatchObject({ timingReview: true, code: 'unsupported' });
+  expect(normalizeProposalTiming('next-scene:', undefined, '')).toEqual({ text: '' });
+
+  const current = newSource('A chalk mark', 'story', initialGlobals().settings);
+  current.turns = [{ id: 't', version: 'v', input: '', prose: 'The clerk put the chalk down.', pov: '', mode: 'write' }];
+  const derived = emptyDerived();
+  const proposal = { id: 'p', kind: 'idea', text: 'Hide the chalk.', state: 'later',
+    timing: { kind: 'next-scene' }, basis: proposalBasis(current, derived) } as const;
+  expect(proposalPresentation(proposal, current, derived)).toMatchObject({ label: 'Activate next scene', durationLabel: '3 turns',
+    command: { action: 'save', state: 'later', timing: { kind: 'next-scene', automatic: true } } });
+  expect(proposalPresentation({ ...proposal, basis: undefined }, current, derived).command).toEqual({ action: 'review' });
+  expect(proposalPresentation(proposal, { ...current, kind: 'project' }, derived).command).toEqual({ action: 'review' });
+  for (const [kind, label] of [['this-scene', 'Save for this scene'], ['upcoming', 'Save for this occasion'],
+    ['later-story', 'Save for later'], ['maybe', 'Save for someday']] as const) {
+    expect(proposalPresentation({ ...proposal, timing: { kind, description: 'When the clerk returns' } }, current, derived))
+      .toMatchObject({ label, command: { action: 'save', state: 'later', timing: { automatic: false } } });
+  }
+});
+
+test('the first retained start survives dense Post candidates and optional assessment failures stay distinguishable', () => {
+  const source = newSource('The axle', 'story', initialGlobals().settings);
+  const prior = { id: 'a', version: 'a', input: '', prose: 'The axle snapped.', mode: 'write', pov: '' } as const;
+  const turn = { ...prior, id: 'b', version: 'b', input: '  Her feet touched the platform.', prose: Array.from({ length: 20 }, () =>
+    'At dawn the station bell rang.').join('\n\n') };
+  source.turns = [prior, turn];
+  const refs = postSceneReferences(source, emptyDerived(), turn);
+  expect(refs).toHaveLength(14);
+  expect(refs[0].position).toMatchObject({ field: 'input', at: 2 });
+  expect(assessSceneCuts(undefined, refs).outcome).toBe('omitted');
+  expect(assessSceneCuts([], refs).outcome).toBe('continues');
+  expect(assessSceneCuts([{ ref: 'p1' }, { ref: 'p1' }], refs)).toMatchObject({ outcome: 'invalid', invalid: 2, cuts: [] });
+  expect(assessSceneCuts([{ ref: 'p1', title: 'Good\nBad' }, { ref: 'p2', automatic: true }], refs)).toMatchObject({
+    outcome: 'partial', invalid: 1, cuts: [{ position: refs[0].position, title: undefined }],
+  });
+});
+
+test('a retroactive boundary applies only to consent and scene duration witnessed on the correct side', async () => {
+  const { authorTiming, ideaTimingStatus, manualIdea, proposalBasis, proposalPresentation, sceneLink } = await import('../src/ideaTiming');
+  const { ideaInScope } = await import('../src/domain');
+  const source = newSource('Signal log', 'story', initialGlobals().settings);
+  const a = { id: 'a', version: 'va', input: '', prose: 'The keeper bolted the door.', pov: '', mode: 'write' } as const;
+  const b = { ...a, id: 'b', version: 'vb', prose: 'The next morning a clerk opened the roof hatch.' };
+  const c = { ...a, id: 'c', version: 'vc', prose: 'The clerk climbed through.' };
+  const d = { ...a, id: 'd', version: 'vd', prose: 'In winter a survey began across town.' };
+  const initial = { ...source, turns: [a] };
+  const firstUse = { ...source, turns: [a, b, c] };
+  const empty = emptyDerived();
+  const before = authorTiming(initial, empty, { kind: 'next-scene', automatic: true });
+  const after = authorTiming(firstUse, empty, { kind: 'next-scene', automatic: true });
+  const range = (turn: typeof b) => ({ field: 'prose' as const, turnId: turn.id, version: turn.version, at: 0 });
+  const late = { id: 'old-cut', position: range(b), late: { version: c.version, turnId: c.id } };
+  const derived = { batches: [], sceneObservations: [{ id: 'old', version: b.version, predecessor: a.version, cuts: [late] }] };
+  const waiting = { id: 'wait', state: 'later', text: 'Find a thumbprint.', updated: 1 } as const;
+  expect(ideaTimingStatus({ ...waiting, timing: before }, firstUse, derived).state).toBe('eligible');
+  expect(ideaTimingStatus({ ...waiting, timing: after }, firstUse, derived).state).toBe('wait');
+  const pending = { ...waiting, kind: 'idea', timing: { kind: 'next-scene' }, basis: proposalBasis(firstUse, empty) } as const;
+  expect(proposalPresentation(pending, firstUse, derived)).toMatchObject({
+    label: 'Review timing', needsStart: true, reviewState: 'later',
+  });
+  const original = sceneLink(resolveScenes(firstUse, empty).current);
+  const active = { ...waiting, duration: 'scene', state: 'now' } as const;
+  expect(ideaInScope({ ...active, activation: { scene: original, usedAt: range(a), firstUsed: b.id } }, firstUse, derived)).toBe(false);
+  expect(ideaInScope({ ...active, activation: { scene: original, usedAt: range(b), firstUsed: c.id } }, firstUse, derived)).toBe(true);
+  const later = { ...firstUse, turns: [a, b, c, d] };
+  const both = { ...derived, sceneObservations: [...derived.sceneObservations,
+    { id: 'later', version: d.version, predecessor: c.version, cuts: [{ id: 'new-cut', position: range(d), late: { version: d.version, turnId: d.id } }] }] };
+  expect(ideaTimingStatus({ ...waiting, timing: before }, later, both).state).toBe('review');
+  expect(ideaTimingStatus({ ...waiting, timing: after }, later, both).state).toBe('eligible');
+  const previous = { ...waiting, timing: before };
+  expect(manualIdea(firstUse, derived, { ...previous, text: 'A clear thumbprint.' }, previous, false).ideas[0]?.timing).toEqual(before);
 });

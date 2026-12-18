@@ -1,9 +1,9 @@
-import { ideaTimingStatus, projectActivations, timingOptions } from './ideaTiming';
+import { ideaTimingStatus, projectActivations, proposalPresentation, resolveSceneLink, timingOptions } from './ideaTiming';
 import { SceneMemory } from './SceneMemory';
 import { resolveScenes, sceneElementId, type PlannedScene, type SceneMark, type ScenePosition, type SceneRange, type SceneReference } from './scenes';
 import { backgroundProposalCurrent, resolveBackgroundReference } from './background';
 import { BackgroundReference, backgroundStatus, type BackgroundPanel, type FoundationView } from './BackgroundPane';
-import { Fragment, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { anchorText, automaticNotes, compatibleBatches, currentSummaryRevision, generatedReply, id, ideaDurations, ideaInScope, latest, limitedContinuity, replaceUnique, same, viewpoints, type Entry, type Idea, type Message, type Proposal, type RevisionAction, type Source, type Turn, type Workspace } from './domain';
 import type { Session } from './session';
 import type { GuideEntry } from './Guide';
@@ -34,7 +34,7 @@ export type Panel = { kind: 'settings'; driveData?: boolean; savedBackup?: boole
 type PaneProps = { session: Session; source: Source; active: boolean; open: (panel: Panel) => void };
 export const inputClass = 'composer-input';
 
-type Transcript = { entry?: string; streamText?: string; error?: string; endOnNewEntry?: boolean };
+type Transcript = { entry?: string; streamText?: string; error?: string; endOnNewEntry?: boolean; late?: string };
 
 function revealReadingTarget(pane: HTMLDivElement, selector: string, openAtEnd = false) {
   const target = pane.querySelector<HTMLElement>(selector);
@@ -53,8 +53,9 @@ function Reading({ session, pane, active, transcript, className = '', children }
   session: Session; pane: string; active: boolean; transcript?: Transcript; className?: string; children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const previous = useRef<{ entry?: string; error?: string; streaming: boolean; filled: boolean } | undefined>(undefined);
-  const { entry, streamText, error, endOnNewEntry } = transcript ?? {};
+  const previous = useRef<{ entry?: string; error?: string; late?: string; streaming: boolean; filled: boolean } | undefined>(undefined);
+  const bottom = useRef(true);
+  const { entry, streamText, error, endOnNewEntry, late } = transcript ?? {};
   const initialEntry = useRef(entry);
   const followText = transcript !== undefined;
   useLayoutEffect(() => {
@@ -63,7 +64,7 @@ function Reading({ session, pane, active, transcript, className = '', children }
       if (!element.clientHeight) return;
       const last = previous.current;
       const streaming = streamText !== undefined;
-      const next = { entry, error, streaming, filled: streaming && last?.streaming === true && last.entry === entry && last.filled };
+      const next = { entry, error, late, streaming, filled: streaming && last?.streaming === true && last.entry === entry && last.filled };
       if (!followText) {
         if (!last) element.scrollTop = session.readingPosition(pane);
       } else if (error && error !== last?.error) {
@@ -72,17 +73,23 @@ function Reading({ session, pane, active, transcript, className = '', children }
         if (streamText && !next.filled) next.filled = revealReadingTarget(element, '[data-reading-text]');
       } else if (!last || (!last.streaming && entry !== last.entry)) {
         revealReadingTarget(element, '[data-reading-text]', endOnNewEntry || (!last && entry === initialEntry.current));
+      } else if (late !== last.late && bottom.current) {
+        element.scrollTop = element.scrollHeight;
       }
+      bottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 24;
       previous.current = next;
     }
     position();
     const narrow = matchMedia('(max-width: 760px)');
     narrow.addEventListener('change', position);
     return () => narrow.removeEventListener('change', position);
-  }, [active, pane, followText, entry, streamText, error, endOnNewEntry, session]);
+  }, [active, pane, followText, entry, streamText, error, endOnNewEntry, late, session]);
   return <div ref={ref} className={`reading ${className}`} tabIndex={0} onScroll={event => {
     const element = event.currentTarget;
-    if (!followText && element.clientHeight) session.setReadingPosition(pane, element.scrollTop);
+    if (element.clientHeight) {
+      bottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 24;
+      session.setReadingPosition(pane, element.scrollTop);
+    }
   }}>{children}</div>;
 }
 
@@ -131,7 +138,7 @@ function PovMenu({ session, source, more }: { session: Session; source: Source; 
   </div>;
 }
 
-export function StoryPane({ session, source, active, open, sceneBack }: PaneProps & { sceneBack?: () => void }) {
+export function StoryPane({ session, source, active, open, sceneBack, sceneBackLabel }: PaneProps & { sceneBack?: () => void; sceneBackLabel?: string }) {
   const snapshot = session.snapshot;
   const { drafts, stream } = snapshot;
   const mode = drafts.story.trim() ? (drafts.mode === 'instruct' ? 'Instruct' : 'Write') : 'Continue';
@@ -185,7 +192,7 @@ export function StoryPane({ session, source, active, open, sceneBack }: PaneProp
     </details>;
   }
   return <section className={`pane story ${active ? 'mobile-active' : ''}`} aria-label="Story" data-testid="story-pane">
-    <header className="pane-heading"><h2 className="eyebrow">Story</h2>{sceneBack && <button type="button" onClick={sceneBack}>Back to scenes</button>}<button type="button" onClick={() => open({ kind: 'passage' })}>Add passage</button></header>
+    <header className="pane-heading"><h2 className="eyebrow">Story</h2>{sceneBack && <button type="button" onClick={sceneBack}>{sceneBackLabel ?? 'Back to scenes'}</button>}<button type="button" onClick={() => open({ kind: 'passage' })}>Add passage</button></header>
     <Reading session={session} pane="story" active={active} className="story-reading"
       transcript={{ entry: stream?.id ?? latestTurn?.version, streamText: stream?.text, endOnNewEntry: !generated }}>
       {!source.turns.length && !stream && <div className="empty-reading"><h2>The first page</h2><p>Write a passage, give Coauthor an instruction, or add your own prose.</p></div>}
@@ -268,11 +275,22 @@ function ProposalCard({ proposal, source, session, open, old }: { proposal: Prop
   const receipt = source.receipts.find(item => item.id === proposal.id);
   const idea = source.ideas.find(value => value.id === receipt?.object);
   if (receipt?.selection === 'rejected') return <div className="compact-card">Proposal dismissed</div>;
+  if (receipt && idea?.state === 'later' && idea.timing) {
+    const timing = idea.timing;
+    const label = timing.kind === 'next-scene' ? timing.automatic ? 'Scheduled for next scene' : 'Saved for next scene' : timing.kind === 'this-scene' ? 'Saved for this scene' :
+      timing.kind === 'maybe' ? 'Saved for someday' : timing.kind === 'later-story' ? 'Saved for later' :
+        `${timing.automatic ? 'Scheduled in' : 'Saved for'} ${source.plannedScenes?.find(plan => plan.id === timing.planId)?.title ?? timing.description ?? 'an upcoming scene'}`;
+    return <article className="compact-card scheduled-receipt">
+      <strong>{label} · {ideaDurations[idea.duration ?? 'permanent']}</strong><p>{idea.text}</p>
+      <div className="actions"><button type="button" onClick={() => open({ kind: 'idea', idea })}>Edit</button>
+        <button type="button" disabled={session.readOnly} onClick={() => void session.undo(receipt)}>Undo</button></div>
+    </article>;
+  }
   if (receipt) {
     const current = proposal.kind === 'foundation' ? source.foundation : proposal.kind === 'fact' ? source.facts.find(fact => fact.id === receipt.object)?.text : receipt.text;
     return <details className="compact-card"><summary>{idea ? `${labelIdea(idea.state)} · ${idea.text}` : proposal.kind === 'next' ? 'Next reply' : proposal.kind === 'idea' ? 'Saved idea removed' : material ? 'Background change accepted' : 'Memory change accepted'}</summary>
       {!idea && current && <p>{current}</p>}
-      {idea && <button className="outline" type="button" onClick={() => open({ kind: 'idea', idea })}>Open idea</button>}
+      {idea && <button className="outline" type="button" onClick={() => open({ kind: 'idea', idea })}>Edit</button>}
       <button type="button" disabled={session.readOnly} onClick={() => void session.undo(receipt)}>Undo acceptance</button>
     </details>;
   }
@@ -283,28 +301,35 @@ function ProposalCard({ proposal, source, session, open, old }: { proposal: Prop
   const stale = (material !== undefined && !backgroundProposalCurrent(source, material)) || (document !== undefined && replaceUnique(document, before, proposal.text) === undefined) ||
     (proposal.kind === 'idea' && !!proposal.target && (!ideaTarget || ideaTarget.text !== proposal.before || ideaTarget.state !== proposal.beforeState));
   const markDone = proposal.kind === 'idea' && proposal.state === 'done';
+  const presentation = proposal.kind === 'idea' && !markDone ? proposalPresentation(proposal, source, session.snapshot.derived) : undefined;
+  const shortcut = presentation?.command;
   return <article className="card proposal">
     <span className="eyebrow accent">{proposal.kind === 'idea' ? (markDone ? 'Idea completed?' : 'Idea proposal') : proposal.kind === 'next' ? 'Next reply' : proposal.kind === 'foundation' ? 'Foundation change' : proposal.kind === 'opening' ? 'Opening proposal' :
       proposal.kind === 'background-brief' ? 'Proposed brief change' : proposal.kind === 'background-supplement' ? 'Proposed author supplement' :
       proposal.kind === 'background-replace' ? 'Proposed source correction' : 'Fact proposal'}</span>
     {document !== undefined && <div className="before"><small>Current wording</small><p>{(stale ? document : before) || 'Empty document'}</p></div>}
     {material && 'before' in material && <div className="before"><small>Current wording</small><p>{material.before}</p></div>}
-    {proposal.kind === 'idea' && proposal.role && <small>Director instruction · Review start and duration</small>}
+    {presentation && <small>{[proposal.kind === 'idea' && proposal.role ? 'Director instruction' : undefined,
+      presentation.timingLabel, presentation.duration === 'few-turns' ? `Active for ${presentation.durationLabel}` : presentation.durationLabel].filter(Boolean).join(' · ')}</small>}
     <p>{proposal.text}</p>
     {material?.kind === 'background-brief' && material.references.map(ref => {
       const passage = resolveBackgroundReference(source, ref);
       return passage && <button key={`${ref.id}/${ref.passage}`} className="outline" type="button"
         onClick={() => open({ kind: 'background', panel: { view: 'passage', reference: ref } })}>{passage.part.path ?? passage.part.title} · ¶{ref.passage}</button>;
     })}
-    {stale && <p className="warning">The original wording changed. Review the comparison before applying.</p>}
+    {presentation?.explanation && <small>{presentation.explanation}</small>}
+    {stale && !presentation && <p className="warning">The original wording changed. Review the comparison before applying.</p>}
     <div className="actions">
       {markDone ? <button type="button" className="primary" disabled={session.readOnly || stale}
-        onClick={() => void session.decide(proposal, 'accepted')}>Mark done</button> : proposal.kind === 'idea' ? proposal.role || proposal.timing ? <button type="button" className="primary" disabled={session.readOnly}
-        onClick={() => open({ kind: 'proposal', proposal })}>{proposal.role ? 'Review Director instructions' : 'Review idea'}</button> : <>
-        <button type="button" className="primary" disabled={session.readOnly || stale} onClick={() => void session.decide(proposal, 'accepted', 'now')}>Use now</button>
-        <button type="button" className="outline" disabled={session.readOnly || stale} onClick={() => void session.decide(proposal, 'accepted', 'later', undefined, undefined, null)}>Save for later</button>
+        onClick={() => void session.decide(proposal, 'accepted')}>Mark done</button> : presentation ? <>
+        <button type="button" className="primary" disabled={session.readOnly} onClick={() => shortcut?.action === 'save'
+          ? void session.decide(proposal, 'accepted', undefined, undefined, undefined, undefined, undefined, shortcut)
+          : open({ kind: 'proposal', proposal })}>{presentation.label}</button>
+        {shortcut?.action === 'save' && shortcut.state === 'now' &&
+          <button type="button" className="outline" disabled={session.readOnly} onClick={() => void session.decide(proposal, 'accepted',
+            undefined, undefined, undefined, undefined, undefined, { action: 'save', state: 'later', timing: null })}>Save for later</button>}
       </> : <button type="button" className="primary" disabled={session.readOnly || stale} onClick={() => void session.decide(proposal, 'accepted')}>{proposal.kind === 'next' ? 'Use next reply' : proposal.kind === 'opening' ? 'Use as project opening' : material ? 'Accept' : 'Accept memory change'}</button>}
-      {!markDone && !(proposal.kind === 'idea' && (proposal.role || proposal.timing)) && <button type="button" disabled={session.readOnly || (material !== undefined && stale)} onClick={() => open({ kind: 'proposal', proposal })}>Edit</button>}
+      {!markDone && !(proposal.kind === 'idea' && proposal.role) && <button type="button" disabled={session.readOnly || (material !== undefined && stale)} onClick={() => open({ kind: 'proposal', proposal })}>Edit</button>}
       <button type="button" disabled={session.readOnly} onClick={() => void session.decide(proposal, 'rejected')}>{material ? 'Reject' : 'Dismiss'}</button>
     </div>
   </article>;
@@ -315,12 +340,25 @@ export const markForScene = (source: Source, scene: SceneRange): SceneMark =>
     id: scene.id, position: scene.position, title: scene.baseTitle, revision: '',
   };
 
-export function ConversationPane({ session, source, active, open, workspace, jump, discuss, suggest, sceneJump }: PaneProps & {
-  workspace: Workspace; jump: (version: string) => void; discuss?: () => void; suggest?: () => void; sceneJump?: (position: ScenePosition) => void;
+export function ConversationPane({ session, source, active, open, workspace, jump, discuss, suggest, sceneJump, reviewTiming }: PaneProps & {
+  workspace: Workspace; jump: (version: string) => void; discuss?: () => void; suggest?: () => void; sceneJump?: (position: ScenePosition, trigger: HTMLElement) => void;
+  reviewTiming?: (idea: string) => void;
 }) {
   const { drafts, derived } = session.snapshot;
   const messages = source[workspace];
   const brainstorm = workspace === 'brainstorm';
+  const sceneView = resolveScenes(source, derived);
+  const late = brainstorm ? '' : sceneView.ranges.filter(scene => scene.automatic && scene.late).map(scene => scene.id).join(' ');
+  const discovery = session.latestLateSceneDiscovery;
+  const lastAnnouncement = useRef(discovery);
+  const [announcement, announce] = useState('');
+  useEffect(() => {
+    if (brainstorm || !discovery || discovery === lastAnnouncement.current) return;
+    lastAnnouncement.current = discovery;
+    announce(discovery.count === 1 ? 'Scene change detected late.' : `${discovery.count} scene changes detected late.`);
+    const clear = setTimeout(() => announce(''), 2200);
+    return () => { clearTimeout(clear); announce(''); };
+  }, [brainstorm, discovery]);
   const generator = brainstorm && source.kind === 'project';
   const suggestion = generator ? messages.findLast(message => message.kind === 'author' && message.text === projectSuggestionRequest) : undefined;
   const readingMessage = messages.findLast(message => message.kind !== 'epoch' && message.kind !== 'summary' &&
@@ -362,7 +400,6 @@ export function ConversationPane({ session, source, active, open, workspace, jum
     });
   }
   if (!brainstorm) {
-    const sceneView = resolveScenes(source, derived);
     const turnOrder = new Map(source.turns.map((turn, index) => [turn.version, index]));
     for (const [index, scene] of sceneView.ranges.entries()) {
       if (!scene.automatic || index === 0) continue;
@@ -372,18 +409,43 @@ export function ConversationPane({ session, source, active, open, workspace, jum
       const anchor = messages.findLast(message => message.post === turn.version) ??
         messages.findLast(message => message.id === turn.discussion ||
           (turnOrder.get(message.post ?? message.anchor?.version ?? '') ?? -1) < turnOrder.get(turn.version)!);
-      const key = anchor?.id ?? '';
+      const discovery = scene.late;
+      const foundAt = discovery && (turnOrder.get(discovery.version) ??
+        source.turns.findIndex(item => item.id === discovery.turnId));
+      const place = discovery ? messages.find(message => message.id === discovery.message) ??
+        messages.findLast(message => (turnOrder.get(message.post ?? message.anchor?.version ?? '') ?? -1) <=
+          (foundAt !== undefined && foundAt >= 0 ? foundAt : turnOrder.get(turn.version)!)) : anchor;
+      const key = place?.id ?? '';
       const mark = markForScene(source, scene);
+      const timingReview = discovery && source.ideas.find(idea => {
+        if (ideaTimingStatus(idea, source, derived, sceneView).state !== 'review') return false;
+        const origin = resolveSceneLink(sceneView, idea.timing?.origin);
+        return origin && sceneView.ranges[sceneView.ranges.indexOf(origin) + 1]?.id === scene.id;
+      });
+      const viewScene = (event: React.MouseEvent<HTMLButtonElement>) => {
+        const menu = event.currentTarget.closest('details');
+        if (menu) menu.open = false;
+        sceneJump?.(scene.position, event.currentTarget);
+      };
       reactions.set(key, [...(reactions.get(key) ?? []), <aside className="card scene-change-card" key={scene.id}>
-        <strong>Scene change detected</strong>
-        <p>Previous scene · {previous.title}<br />Now · {scene.title}</p>
+        <strong>{discovery ? 'Scene change detected late' : 'Scene change detected'}</strong>
+        {discovery ? <>
+          <p>{scene.title} began at Turn {turnOrder.get(turn.version)! + 1}, after {previous.title}.</p>
+          <p className="muted">Memory found this break while reviewing an earlier passage. Your writing hasn’t changed.</p>
+        </> : <p>Previous scene · {previous.title}<br />{scene === sceneView.current ? 'Now' : 'New scene'} · {scene.title}</p>}
         {scene.suggestedPlan && <p>Possible match · {scene.suggestedPlan.title}</p>}
         <div className="actions">
+          {discovery && <button className="outline" type="button" data-scene-jump={scene.id} onClick={viewScene}>View in story</button>}
           <button type="button" disabled={session.readOnly} onClick={() => open({ kind: 'scene', mark })}>Edit scene</button>
-          <details className="turn-menu"><summary aria-label={`Actions for scene ${scene.title}`}>···</summary>
+          {timingReview && <button type="button" onClick={() => reviewTiming?.(timingReview.id)}>Review timing</button>}
+          <details className="turn-menu"><summary aria-label={`Actions for scene ${scene.title}`} data-scene-jump={discovery ? undefined : scene.id}>···</summary>
             <div className="turn-actions">
               <button type="button" disabled={session.readOnly} onClick={() => open({ kind: 'scene', mark: markForScene(source, previous), rename: true })}>Rename previous scene</button>
-              <button type="button" onClick={() => sceneJump?.(scene.position)}>View in story</button>
+              {!discovery && <button type="button" onClick={event => {
+                const menu = event.currentTarget.closest('details')!;
+                menu.open = false;
+                sceneJump?.(scene.position, menu.querySelector('summary')!);
+              }}>View in story</button>}
               {(scene.plan || sceneView.plans.length > 0) && <button type="button" disabled={session.readOnly}
                 onClick={() => open({ kind: 'scene-link', reference: scene })}>{scene.plan ? 'Unlink planned scene…' : 'Link planned scene…'}</button>}
               <button type="button" disabled={session.readOnly} onClick={() => open({ kind: 'scene', mark, remove: true })}>Remove scene break</button>
@@ -437,7 +499,8 @@ export function ConversationPane({ session, source, active, open, workspace, jum
         </div>
       </details>}</header>
     <Reading session={session} pane={workspace} active={active} className="chat-reading"
-      transcript={{ entry: readingMessage?.id, error: currentFailure, endOnNewEntry: readingMessage?.kind === 'author' }}>
+      transcript={{ entry: readingMessage?.id, error: currentFailure, endOnNewEntry: readingMessage?.kind === 'author', late }}>
+      <span className="scene-announcement" role="status" aria-live="polite">{announcement}</span>
       {generatorSummary && discuss && suggest && <GeneratorShortcuts source={source} session={session}
         summary={generatorSummary} open={open} discuss={discuss} suggest={suggest} />}
       {!messages.length && !generator && reactions.size === 0 && <div className="empty-reading"><h2>{brainstorm ? 'Develop the story' : 'Write together'}</h2><p>{brainstorm ? 'Explore possibilities with Coauthor. Ideas and Memory are alongside the conversation.' : 'Discuss a scene, explore a possibility, or leave room for the next passage.'}</p></div>}
@@ -520,13 +583,17 @@ export function DevelopmentPane({ session, source, active, open, view, choose, f
           const ideas = source.ideas.filter(idea => idea.state === state);
           return ideas.length ? <section key={state} className="ideas-list"><h3 className="eyebrow">{labelIdea(state)}</h3>{ideas.map(idea => {
             const timing = ideaTimingStatus(idea, source, derived, ideaScenes);
-            return <article className="card" key={idea.id}>
+            const early = timing.state === 'wait' && source.kind === 'story' &&
+              Boolean(idea.timing && ['next-scene', 'upcoming'].includes(idea.timing.kind));
+            const ready = timing.state === 'eligible' && nextIdeas.has(idea.id);
+            const review = timing.state === 'review';
+            return <article className="card" key={idea.id} data-idea-review={idea.id}>
               {idea.role && <small>Director</small>}
               <p>{idea.text}</p>
               {idea.state === 'later' && idea.timing && <small>{timingOptions[idea.timing.kind]}
                 {idea.timing.description ? ` · ${idea.timing.description}` : idea.timing.planId ? ` · ${source.plannedScenes?.find(plan => plan.id === idea.timing?.planId)?.title ?? 'Plan unavailable'}` : ''}
                 {idea.timing.kind === 'maybe' ? ' · Manual only' : idea.timing.automatic ? ' · Start automatically' : ' · Ask me first'}</small>}
-              {timing.state === 'eligible' && <small>{nextIdeas.has(idea.id) ? 'Ready for next reply' : 'Eligible · outside the next request'}</small>}
+              {timing.state === 'eligible' && <small>{nextIdeas.has(idea.id) ? 'Starts with the next reply' : 'Eligible · outside the next request'}</small>}
               {timing.state === 'suggest' && <small>Timing suggestion · {timing.reason}</small>}
               {timing.state === 'review' && <small>{timing.reason}</small>}
               <small>{ideaDurations[idea.duration ?? 'permanent']}{state === 'now' && !ideaInScope(idea, source, derived) ? ' · Ended' : ''}</small>
@@ -534,9 +601,10 @@ export function DevelopmentPane({ session, source, active, open, view, choose, f
               {idea.source && !source.turns.some(turn => turn.version === idea.source) && <small>Linked to an earlier version</small>}
               <div className="actions">
                 <button type="button" className="outline" onClick={() => open({ kind: 'idea', idea })}>Edit</button>
-                {!(idea.role && source.kind === 'project') && (state !== 'now' || !ideaInScope(idea, source, derived)) &&
-                  <button type="button" disabled={session.readOnly} onClick={() => idea.role ? open({ kind: 'idea', idea, reactivate: true }) :
-                    void session.updateIdea({ ...idea, state: 'now' }, true, null)}>{state === 'later' ? 'Use now' : 'Reactivate'}</button>}
+                {!ready && !(idea.role && source.kind === 'project') && (state !== 'now' || !ideaInScope(idea, source, derived)) &&
+                  <button type="button" disabled={session.readOnly} onClick={() => review ? open({ kind: 'idea', idea }) : idea.role ? open({ kind: 'idea', idea, reactivate: true }) :
+                    void session.updateIdea({ ...idea, state: 'now' }, true, null)}>{state !== 'later' ? 'Reactivate' :
+                      review ? 'Review timing' : early ? 'Activate early' : 'Use now'}</button>}
                 {state === 'now' && <button type="button" disabled={session.readOnly} onClick={() => void session.updateIdea({ ...idea, state: 'later' })}>{idea.role ? 'Disable' : 'Move to later'}</button>}
                 <button type="button" disabled={session.readOnly} onClick={() => void session.discuss('brainstorm', idea.id, undefined, `Let's discuss this idea.`)}>Discuss</button>
                 {state !== 'done' && <button type="button" disabled={session.readOnly} onClick={() => void session.updateIdea({ ...idea, state: 'done' })}>Mark as done</button>}

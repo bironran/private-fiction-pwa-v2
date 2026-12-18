@@ -1,6 +1,8 @@
 import { countedAttempt, mergeUsage, type AttemptResult, type DiagnosticTask, type UsageSummary } from './usageSummary';
 import type { BackgroundCoverage } from './backgroundPrompts';
 import type { Usage } from './provider';
+import type { TimingNormalization } from './ideaTiming';
+import type { SceneAssessmentOutcome } from './scenes';
 import type { Model } from './domain';
 import type { classifyIdea, PostGate, ReplyAdmission } from './participation';
 import type { packet } from './prompts';
@@ -13,7 +15,11 @@ type PostTrace = {
   ideas?: ReturnType<typeof classifyIdea>[];
   observation?: ObservationStatus;
 };
-export type Trace = { id: string; chain: string; task: DiagnosticTask; stage?: string; attempt?: 'format repair' | 'second chance'; model?: Pick<Model, 'provider' | 'id'>; started: number; providerStarted?: number; providerMs?: number; transport?: AttemptResult; estimatedInput?: number; allowance?: number; actionMs?: number; writingAnchor?: string; first?: number; ms?: number; outcome: string; omitted: string[]; before?: { turns: number; derivedBatches: number; founded: boolean }; request: unknown; response: string; after?: string; detail?: string; post?: PostTrace; returnedImportance?: string; background?: BackgroundCoverage; usage?: Usage };
+export type SceneTrace = { stage: 'post' | 'memory'; turn?: number; candidates: number; sent: number;
+  outcome: SceneAssessmentOutcome; invalid: number; committed: number;
+  skip?: 'budget' | 'insufficient evidence' | 'author decision' | 'stale' | 'save failed' };
+
+export type Trace = { id: string; chain: string; task: DiagnosticTask; stage?: string; attempt?: 'format repair' | 'second chance'; model?: Pick<Model, 'provider' | 'id'>; started: number; providerStarted?: number; providerMs?: number; transport?: AttemptResult; estimatedInput?: number; allowance?: number; actionMs?: number; writingAnchor?: string; first?: number; ms?: number; outcome: string; omitted: string[]; before?: { turns: number; derivedBatches: number; founded: boolean }; request: unknown; response: string; after?: string; detail?: string; post?: PostTrace; scenes?: SceneTrace[]; timingNormalization?: { index: number; code: TimingNormalization }[]; returnedImportance?: string; background?: BackgroundCoverage; usage?: Usage };
 
 function decodedContainer(text: string): unknown {
   try {
@@ -146,7 +152,7 @@ export class Diagnostics {
       id: trace.id, action: trace.task, stage: trace.stage, attempt: trace.attempt, provider: trace.model?.provider, model: trace.model?.id, elapsedMs: trace.ms,
       estimatedInput: trace.estimatedInput, completionAllowance: trace.allowance, transport: trace.transport,
       firstTextMs: trace.first, providerElapsedMs: trace.providerMs, actionElapsedMs: trace.actionMs, outcome: trace.outcome, omitted: trace.omitted, before: trace.before, receipt: trace.after,
-      post: trace.post, background: trace.background, usage: trace.usage,
+      post: trace.post, scenes: trace.scenes, timingNormalization: trace.timingNormalization, background: trace.background, usage: trace.usage,
       ...(content ? { request: trace.request, response: trace.response, detail: trace.detail, returnedImportance: trace.returnedImportance } : {}),
     })), null, 2);
   }

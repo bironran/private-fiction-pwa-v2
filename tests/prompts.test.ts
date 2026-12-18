@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
 import { emptyDerived, initialGlobals, newSource, type Derived, type Drafts, type Message, type Partnership } from '../src/domain';
+import { requestTokens } from '../src/background';
 import { postGate } from '../src/participation';
 import { packet, projectSuggestionRequest } from '../src/prompts';
 import { wire } from '../src/provider';
@@ -146,4 +147,39 @@ test('automatic memory keeps lasting, early and recent notes within the existing
   derived.batches[0].additions = Array.from({ length: 55 }, (_, i) => ({ ...note(i), lasting: i < 35 }));
   const saturated = JSON.parse(packet('memory', source, derived, undefined, undefined, []).messages[1].content);
   expect(saturated.memory.map(({ id }: { id: string }) => id)).toEqual(Array.from({ length: 32 }, (_, i) => `n${i}`));
+});
+
+test('scene assessment is requested only with retained positions and fits after Memory material', () => {
+  const source = newSource('The signal desk', 'story', settings);
+  source.turns = [
+    { id: 'a', version: 'a', input: '', mode: 'write', pov: '', prose: 'They argued all the way through the doorway.' },
+    { id: 'b', version: 'b', input: '', mode: 'instruct', pov: '', prose: 'The following winter a panel in another city reviewed his case.' },
+  ];
+  const options = { scenePositions: [{ ref: 'p1', field: 'prose', left: '', right: source.turns[1].prose }] };
+  for (const systemPromptVersion of ['2.1', '2.2'] as const) {
+    const context = { post: postGate(source, Date.now()), systemPromptVersion };
+    const post = packet('post', source, emptyDerived(), undefined, undefined, options, context);
+    const rules = post.messages[0].content;
+    expect(rules).toContain('always include sceneCuts');
+    expect(rules).toContain('continuous exchange together through doorways');
+    expect(rules).toContain('a public hearing giving way to a private reckoning');
+    expect(rules).toContain('{"sceneCuts":[],"importance":"none","reply":"","ideas":[]}');
+    expect(JSON.parse(post.messages[1].content).recent).toMatchObject([{ historical: true }, { historical: false }]);
+    const base = packet('post', source, emptyDerived(), undefined, undefined, undefined, context);
+    const small = packet('post', source, emptyDerived(), undefined, undefined, options,
+      { ...context, backgroundBudget: requestTokens(JSON.stringify(base.messages)) + 120 });
+    expect(small.messages[0].content).not.toContain('sceneCuts');
+    expect(JSON.parse(small.messages[1].content)).not.toHaveProperty('scenePositions');
+  }
+  const extra = { exchanges: [{ segmentId: 'Segment1', mode: 'instruct', prose: source.turns[1].prose, input: 'Story guidance.' }],
+    sceneChecks: [{ segmentId: 'Segment1', precedingSceneNamed: false, positions: [{ ref: 's1p1', field: 'prose', at: 0, right: source.turns[1].prose }] }] };
+  const withCheck = packet('memory', source, emptyDerived(), undefined, undefined, extra);
+  const normal = packet('memory', source, emptyDerived(), undefined, undefined, { exchanges: extra.exchanges });
+  const limited = packet('memory', source, emptyDerived(), undefined, undefined, extra,
+    { backgroundBudget: requestTokens(JSON.stringify(normal.messages)) + 120 });
+  expect(withCheck.messages[0].content).toContain('sceneAssessments');
+  expect(JSON.parse(withCheck.messages[1].content).sceneChecks).toEqual(extra.sceneChecks);
+  expect(limited.messages).toEqual(normal.messages);
+  expect(limited.omitted).toContain('scene assessment beyond the Memory request budget');
+  expect(wire(settings.model, 'memory', withCheck.messages).max_tokens).toBe(wire(settings.model, 'memory', normal.messages).max_tokens);
 });

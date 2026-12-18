@@ -31,7 +31,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
   const [split, setSplit] = useState<Partial<Record<Workspace, number>>>({});
   const [seen, setSeen] = useState<string>();
   const [dismissedPressure, setDismissedPressure] = useState<typeof storagePressure>();
-  const [sceneReturn, setSceneReturn] = useState<{ scope: string; trigger: string; top: number }>();
+  const [sceneReturn, setSceneReturn] = useState<{ scope: string; trigger: string; top: number; pane: 'writing' | 'memory' }>();
   const shell = useRef<HTMLDivElement>(null);
   const lastEntry = source && globals.entries.find(entry => entry.id === source.id);
   const title = lastEntry?.title ?? source?.title;
@@ -118,7 +118,11 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
 
   function jumpScene(position: ScenePosition, trigger?: HTMLElement) {
     if (!source) return;
-    if (trigger) setSceneReturn({ scope: source.id, trigger: trigger.dataset.sceneJump ?? '', top: session.readingPosition('memory') });
+    if (trigger) {
+      const from = work === 'writing' ? 'writing' : 'memory';
+      setSceneReturn({ scope: source.id, trigger: trigger.dataset.sceneJump ?? '',
+        top: trigger.closest('.reading')?.scrollTop ?? session.readingPosition(from), pane: from });
+    }
     switchWorkspace('writing');
     requestAnimationFrame(() => {
       const story = shell.current?.querySelector<HTMLElement>('.story-reading');
@@ -144,20 +148,34 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
 
   function returnToScenes() {
     if (!sceneReturn || sceneReturn.scope !== source?.id) return;
-    const { trigger, top } = sceneReturn;
+    const { trigger, top, pane } = sceneReturn;
     setSceneReturn(undefined);
-    switchWorkspace('brainstorm');
-    choose('memory');
+    if (pane === 'memory') {
+      switchWorkspace('brainstorm');
+      choose('memory');
+    } else {
+      setMobile('coauthor');
+    }
     requestAnimationFrame(() => {
-      const reading = shell.current?.querySelector<HTMLElement>('.material-reading');
+      const reading = shell.current?.querySelector<HTMLElement>(pane === 'memory' ? '.material-reading' : '.chat-reading');
       const button = reading?.querySelector<HTMLElement>(`[data-scene-jump="${CSS.escape(trigger)}"]`);
       if (button) {
         button.closest('details.scene-row')?.setAttribute('open', '');
         button.closest('details.scene-list')?.setAttribute('open', '');
         button.closest('details.memory-disclosure')?.setAttribute('open', '');
         button.focus({ preventScroll: true });
-      }
+      } else reading?.focus({ preventScroll: true });
       if (reading) reading.scrollTop = top;
+    });
+  }
+
+  function reviewSceneTiming(idea: string) {
+    switchWorkspace('brainstorm');
+    choose('ideas');
+    requestAnimationFrame(() => {
+      const target = shell.current?.querySelector<HTMLElement>(`[data-idea-review="${CSS.escape(idea)}"]`);
+      target?.scrollIntoView({ block: 'nearest' });
+      target?.querySelector('button')?.focus({ preventScroll: true });
     });
   }
 
@@ -400,7 +418,8 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
         </button>)}
       </nav>
       <div className={`workspace ${work}`} ref={shell} key={source.id} style={{ '--left': `${width}%` } as CSSProperties}>
-        {work === 'writing' ? <StoryPane session={session} source={source} active={pane === 'story'} open={openPanel} sceneBack={sceneReturn?.scope === source.id ? returnToScenes : undefined} /> :
+        {work === 'writing' ? <StoryPane session={session} source={source} active={pane === 'story'} open={openPanel} sceneBack={sceneReturn?.scope === source.id ? returnToScenes : undefined}
+          sceneBackLabel={sceneReturn?.pane === 'writing' ? 'Back to Coauthor' : undefined} /> :
           <ConversationPane key="brainstorm" session={session} source={source} active={pane === 'coauthor'} open={openPanel} workspace="brainstorm" jump={jump}
             discuss={goToDiscussion} suggest={suggestProject} />}
         <div role="separator" aria-label="Resize panes" aria-orientation="vertical" aria-valuemin={35} aria-valuemax={66} aria-valuenow={Math.round(width)} tabIndex={0}
@@ -414,7 +433,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
               setSplit(value => ({ ...value, [work]: Math.max(35, Math.min(66, width + (event.key === 'ArrowLeft' ? -2 : 2))) }));
             }
           }} />
-        {work === 'writing' ? <ConversationPane key="writing" session={session} source={source} active={pane === 'coauthor'} open={openPanel} workspace="writing" jump={jump} sceneJump={jumpScene} /> :
+        {work === 'writing' ? <ConversationPane key="writing" session={session} source={source} active={pane === 'coauthor'} open={openPanel} workspace="writing" jump={jump} sceneJump={jumpScene} reviewTiming={reviewSceneTiming} /> :
           <DevelopmentPane key={view} session={session} source={source} active={pane === 'ideas' || pane === 'memory'} open={openPanel} view={view} choose={choose}
             foundationView={foundationView} selectFoundation={selectFoundation} sceneJump={jumpScene} />}
       </div>

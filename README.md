@@ -67,7 +67,7 @@ Keep the vault passphrase and a separate backup. In **Settings → Drive & data*
 
 ## AI providers
 
-Venice is the initial selection. Settings and the Guide also offer OpenRouter, Hugging Face, NanoGPT and Custom (OpenAI-compatible). The NanoGPT preset suggests `z-ai/glm-5.3`. One selection serves Narrative, Coauthor, automatic Memory and Background analysis.
+Venice is the initial selection. Settings and the Guide also offer OpenRouter, Hugging Face, NanoGPT and Custom (OpenAI-compatible). The NanoGPT preset suggests `z-ai/glm-5.3`. One selection serves Narrative, Coauthor, automatic Memory and Background analysis. Coauthor assesses retained scene breaks in its regular reaction to a passage. If it leaves the assessment open, ordinary delayed Memory can find a missed break while reviewing that passage. Use the Coauthor card to inspect or edit the divider.
 
 For Custom, use the provider’s HTTPS base URL (for example, `https://api.example.com/v1`), exact model ID and API key. The key is bound to the full Chat Completions endpoint, including its path and port. The app shows the destination and asks you to authorize it separately on each device. Drive can sync the encrypted connection settings and key. Approval stays in the browser and can be revoked in Settings. Your endpoint needs a trusted TLS certificate and browser CORS support for POST requests with `Authorization` and `Content-Type`. Check the browser Network and Console tabs and the provider’s CORS policy if the request fails.
 

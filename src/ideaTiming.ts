@@ -1,4 +1,4 @@
-import { id, ideaInScope, latest, same, type Derived, type Idea, type IdeaDuration, type Source } from './domain';
+import { id, ideaDurations, ideaInScope, latest, proposalIdeaDuration, same, type Derived, type Idea, type IdeaDuration, type Source } from './domain';
 import { cleanSceneTitle, remapPosition, remapSceneId, resolveScenes, type PlannedScene, type ResolvedScenes, type ScenePosition, type SceneRange } from './scenes';
 
 export const timingOptions = {
@@ -10,9 +10,20 @@ export const timingOptions = {
 } as const;
 export type StartKind = keyof typeof timingOptions;
 export type SceneLink = { id: string; witness: ScenePosition };
-export type TimingChoice = { kind: StartKind; description?: string; planId?: string; automatic?: boolean; newPlan?: Pick<PlannedScene, 'title' | 'description'> };
-export type IdeaTiming = TimingChoice & { origin?: SceneLink };
-export type IdeaActivation = { ruleRevision?: string; scene?: SceneLink; firstUsed?: string; usedTurns?: string[] };
+export type TimingChoice = { kind: StartKind; description?: string; planId?: string; automatic?: boolean; newPlan?: Pick<PlannedScene, 'title' | 'description'>;
+  reviewed?: { scene?: SceneLink; planRevision?: string } };
+export type IdeaTiming = TimingChoice & { origin?: SceneLink; scheduledAt?: ScenePosition };
+export type TimingNormalization = 'recovered' | 'conflict' | 'incomplete' | 'unsupported';
+export type ProposalTiming = {
+  timing?: TimingChoice;
+  timingReview?: true;
+  basis?: { scene: SceneLink; end: ScenePosition };
+  planRevision?: string;
+};
+type IdeaProposal = Extract<import('./domain').Proposal, { kind: 'idea' }>;
+export type ProposalCommand = { action: 'review' } |
+  { action: 'save'; state: 'now' | 'later'; timing?: TimingChoice | null };
+export type IdeaActivation = { ruleRevision?: string; scene?: SceneLink; firstUsed?: string; usedAt?: ScenePosition; usedTurns?: string[] };
 export type TimingMatch = { id: string; revision: string; version: string; reason: string };
 export type Replacement = { id: string; expectedRevision: string };
 export type DirectorConsent = Replacement[];
@@ -26,8 +37,79 @@ export const resolveSceneLink = (scenes: ResolvedScenes, link?: SceneLink) => {
   return undefined;
 };
 
+export function retainedEnd(scenes: ResolvedScenes): ScenePosition | undefined {
+  for (const surface of scenes.surfaces.toReversed()) {
+    const end = surface.text.trimEnd().length;
+    if (end) return { ...surface.position, at: end - 1 };
+  }
+}
+
+export function sceneAt(scenes: ResolvedScenes, position: ScenePosition) {
+  const index = scenes.locate(position);
+  if (index === undefined || position.at < 0 || position.at >= scenes.surfaces[index].end) return undefined;
+  return scenes.ranges.findLast(range => scenes.compare(range.position, position) <= 0);
+}
+
+export function proposalBasis(source: Source, derived: Derived) {
+  const scenes = resolveScenes(source, derived);
+  const end = retainedEnd(scenes);
+  const scene = sceneLink(scenes.current);
+  return scene && end ? { scene, end } : undefined;
+}
+
+export function proposalPresentation(proposal: IdeaProposal, source: Source, derived: Derived) {
+  const target = source.ideas.find(idea => idea.id === proposal.target);
+  const duration = proposal.role
+    ? validDirectorDuration(target?.duration ?? 'few-turns', source)!
+    : proposal.duration ?? proposalIdeaDuration(target);
+  const timing = proposal.timing;
+  const relative = timing?.kind === 'this-scene' || timing?.kind === 'next-scene';
+  const scenes = resolveScenes(source, derived);
+  const origin = proposal.basis && resolveSceneLink(scenes, proposal.basis.scene);
+  const witness = proposal.basis && sceneAt(scenes, proposal.basis.end);
+  const successor = origin && origin === witness ? scenes.ranges[scenes.ranges.indexOf(origin) + 1] : undefined;
+  const plan = timing?.planId ? scenes.plans.find(item => item.id === timing.planId && item.revision === proposal.planRevision) : undefined;
+  const stale = Boolean(proposal.target && (!target || target.text !== proposal.before || target.state !== proposal.beforeState ||
+    proposal.beforeRevision && target.revision !== proposal.beforeRevision));
+  const sceneUnavailable = source.kind === 'project' && (relative || timing?.kind === 'upcoming');
+  let explanation: string | undefined;
+  let label = 'Review timing';
+  let command: ProposalCommand = { action: 'review' };
+  if (proposal.role) label = 'Review Director instructions';
+  if (proposal.timingReview) explanation = 'Choose the start for this proposal.';
+  else if (stale || target?.timing || target?.state === 'now') explanation = 'Review the saved idea and its timing before applying this change.';
+  else if (sceneUnavailable) explanation = 'Scene scheduling is available in a story.';
+  else if (relative && (!origin || origin !== witness || origin !== scenes.current)) {
+    explanation = timing.kind === 'next-scene' && successor && successor === scenes.current
+      ? 'The intended scene has started. Review to use this idea now.'
+      : 'The original scene is unavailable or has changed. Choose a start.';
+  } else if (timing?.planId && !plan) explanation = 'The planned scene changed or is no longer available.';
+  else if (!proposal.role) {
+    if (!timing) {
+      label = 'Use now';
+      command = { action: 'save', state: 'now' };
+    } else {
+      const labels = { 'this-scene': 'Save for this scene', 'next-scene': 'Activate next scene',
+        upcoming: plan ? `Activate in “${plan.title}”` : 'Save for this occasion',
+        'later-story': 'Save for later', maybe: 'Save for someday' };
+      label = labels[timing.kind];
+      command = { action: 'save', state: 'later', timing: { ...timing, automatic: timing.kind === 'next-scene' || Boolean(plan) } };
+      if (timing.kind === 'upcoming' && !plan) explanation = 'Coauthor will ask before activating this idea.';
+    }
+  }
+  const reviewNow = relative && timing.kind === 'next-scene' && successor && successor === scenes.current;
+  const needsStart = sceneUnavailable || relative && (!origin || origin !== witness || origin !== scenes.current) && !reviewNow ||
+    Boolean(timing?.planId && !plan) || Boolean(proposal.timingReview && !timing);
+  const reviewTiming = needsStart || reviewNow ? undefined : timing ?? target?.timing;
+  const timingLabel = timing && [timingOptions[timing.kind], plan?.title ?? timing.description].filter(Boolean).join(' · ');
+  return { duration, durationLabel: ideaDurations[duration], timingLabel,
+    label, command, explanation, needsStart, reviewTiming, reviewState: reviewNow || !reviewTiming && !needsStart && source.kind === 'story'
+      ? 'now' as const : 'later' as const };
+}
+
 export function authorTiming(source: Source, derived: Derived, choice: TimingChoice): IdeaTiming {
-  const scene = resolveScenes(source, derived).current;
+  const scenes = resolveScenes(source, derived);
+  const scene = scenes.current;
   if (choice.kind === 'upcoming') {
     const description = choice.description?.trim();
     if (choice.planId) {
@@ -39,7 +121,7 @@ export function authorTiming(source: Source, derived: Derived, choice: TimingCho
     if (!description || description.length > 300) throw new Error('Describe the occasion in 300 characters or fewer.');
     return { kind: 'upcoming', description };
   }
-  if (choice.kind === 'next-scene' || choice.kind === 'this-scene') return { kind: choice.kind, origin: sceneLink(scene),
+  if (choice.kind === 'next-scene' || choice.kind === 'this-scene') return { kind: choice.kind, origin: sceneLink(scene), scheduledAt: retainedEnd(scenes),
     automatic: choice.kind === 'next-scene' && Boolean(scene) && choice.automatic === true };
   return { kind: choice.kind };
 
@@ -49,7 +131,11 @@ export function ideaTimingStatus(idea: Idea, source: Source, derived: Derived, s
   const rule = idea.timing;
   if (idea.pendingReview && idea.role === 'director') return { state: 'review', reason: 'Review these Director instructions before activating.' } as const;
   if (source.kind === 'project' || idea.state !== 'later' || !rule || rule.kind === 'maybe' || idea.activation?.firstUsed || idea.pendingReview) return { state: 'wait' } as const;
-  const origin = resolveSceneLink(scenes, rule.origin);
+  const bound = resolveSceneLink(scenes, rule.origin);
+  const witnessed = rule.scheduledAt && sceneAt(scenes, rule.scheduledAt);
+  // A late split may refine the scene containing the actual scheduling point.
+  // Require the original binding to survive, including through a manual rename.
+  const origin = bound && (rule.scheduledAt && !witnessed ? undefined : witnessed?.late ? witnessed : bound);
   const current = scenes.current;
   if (idea.role === 'director' && !validReplacement(idea, source, derived)) {
     return { state: 'review', reason: 'The earlier Director instruction changed or ended.' } as const;
@@ -120,7 +206,7 @@ export function projectActivations(source: Source, derived: Derived) {
   return { selected, ideas, competing };
 }
 
-export function commitActivations(source: Source, selected: ReturnType<typeof projectActivations>['selected'], prior: string | null, turn: string) {
+export function commitActivations(source: Source, selected: ReturnType<typeof projectActivations>['selected'], prior: string | null, turn: string, usedAt?: ScenePosition) {
   let result = source;
   for (const { waiting, predecessor, scene } of selected) {
     if (!same(result.ideas.find(idea => idea.id === waiting.id), waiting) ||
@@ -128,7 +214,7 @@ export function commitActivations(source: Source, selected: ReturnType<typeof pr
       throw new Error('Scheduled guidance changed while this passage was being written. Review it before retrying.');
     }
     const active: Idea = { ...waiting, revision: id(), state: 'now', startsAfter: prior,
-      activation: { ruleRevision: waiting.revision, scene, firstUsed: turn, ...(waiting.duration === 'few-turns' && { usedTurns: [turn] }) } };
+      activation: { ruleRevision: waiting.revision, scene, firstUsed: turn, usedAt, ...(waiting.duration === 'few-turns' && { usedTurns: [turn] }) } };
     result = replaceDirection(result, active, predecessor);
   }
   return result;
@@ -148,6 +234,13 @@ export function replaceDirection(source: Source, successor: Idea, predecessor?: 
 
 export function manualIdea(source: Source, derived: Derived, idea: Idea, previous: Idea | undefined, renew: boolean, choice?: TimingChoice | null, consent?: DirectorConsent) {
   const state = choice ? 'later' : idea.state;
+  if (choice?.reviewed) {
+    const scenes = resolveScenes(source, derived);
+    if ((choice.kind === 'this-scene' || choice.kind === 'next-scene') && !same(choice.reviewed.scene, sceneLink(scenes.current)) ||
+        choice.planId && !scenes.plans.some(plan => plan.id === choice!.planId && plan.revision === choice!.reviewed?.planRevision)) {
+      throw new DOMException('The scene or plan changed. Choose the start again.', 'InvalidStateError');
+    }
+  }
   if (previous?.role !== idea.role && previous) throw new Error('The idea’s role cannot change.');
   if (choice?.planId && choice.planId !== previous?.timing?.planId && !resolveScenes(source, derived).plans.some(plan => plan.id === choice?.planId)) {
     throw new Error('Choose an upcoming plan.');
@@ -199,9 +292,10 @@ export function remapTimingLink(link: SceneLink | undefined, assign: (key: strin
 export function remapIdeaTiming(idea: Idea, assign: (key: string) => string): Idea {
   const optional = (key?: string) => key ? assign(key) : undefined;
   return { ...idea, duration: idea.duration ?? (idea.role === 'director' ? 'few-turns' : undefined), revision: optional(idea.revision), replacedBy: optional(idea.replacedBy),
-    timing: idea.timing && { ...idea.timing, origin: remapTimingLink(idea.timing.origin, assign), planId: optional(idea.timing.planId) },
+    timing: idea.timing && { ...idea.timing, origin: remapTimingLink(idea.timing.origin, assign), planId: optional(idea.timing.planId),
+      scheduledAt: idea.timing.scheduledAt && remapPosition(idea.timing.scheduledAt, assign) },
     activation: idea.activation && { ruleRevision: optional(idea.activation.ruleRevision), firstUsed: optional(idea.activation.firstUsed),
-      scene: remapTimingLink(idea.activation.scene, assign), usedTurns: idea.activation.usedTurns?.map(assign) },
+      scene: remapTimingLink(idea.activation.scene, assign), usedAt: idea.activation.usedAt && remapPosition(idea.activation.usedAt, assign), usedTurns: idea.activation.usedTurns?.map(assign) },
     replaces: idea.replaces && { id: assign(idea.replaces.id), expectedRevision: assign(idea.replaces.expectedRevision) },
     swap: idea.swap && {
       predecessor: { ...remapIdeaTiming({ ...idea.swap.predecessor, swap: undefined }, assign), id: assign(idea.swap.predecessor.id),
@@ -243,9 +337,36 @@ export function readSchedule(value: ScheduleForm, hasOrigin: boolean): TimingCho
 }
 
 export function modelTiming(kind: string, description: string): TimingChoice | undefined {
-  if (!Object.hasOwn(timingOptions, kind) || (kind === 'upcoming' && !description.trim())) return undefined;
+  if (!Object.hasOwn(timingOptions, kind) || (kind === 'upcoming' && (!description.trim() || description.length > 300))) return undefined;
   const selection = scheduleForm('later', 'few-turns', { kind: kind as StartKind, description });
   return readSchedule(selection, false) ?? undefined;
+}
+
+const timingTag = /^(this-scene|next-scene|upcoming|later-story|maybe):[ \t]+(.+)$/su;
+const startsWithTag = /^(?:this-scene|next-scene|upcoming|later-story|maybe):/u;
+
+export function normalizeProposalTiming(text: string, start: unknown, description: string): {
+  text: string; timing?: TimingChoice; timingReview?: true; code?: TimingNormalization;
+} {
+  const prefix = timingTag.exec(text);
+  const body = prefix?.[2].trimStart();
+  const unambiguous = body && !startsWithTag.test(body) && !body.startsWith(':');
+  if (/^(?:this-scene|next-scene|upcoming|later-story|maybe):$/u.test(text)) return { text: '' };
+  if (start != null) {
+    const timing = typeof start === 'string' && modelTiming(start, description);
+    if (!timing) return { text, timingReview: true, code: start === 'upcoming' ? 'incomplete' : 'unsupported' };
+    if (prefix && unambiguous) {
+      return prefix[1] === timing.kind ? { text: body, timing } :
+        { text: body, timing, timingReview: true, code: 'conflict' };
+    }
+    if (startsWithTag.test(text)) return { text, timing, timingReview: true, code: 'unsupported' };
+    return { text, timing };
+  }
+  if (!prefix || !unambiguous) {
+    return startsWithTag.test(text) ? { text, timingReview: true, code: 'unsupported' } : { text };
+  }
+  const timing = modelTiming(prefix[1], description);
+  return timing ? { text: body, timing, code: 'recovered' } : { text, timingReview: true, code: 'incomplete' };
 }
 
 export function validDirectorDuration(duration: IdeaDuration | undefined, source: Source): IdeaDuration | undefined {

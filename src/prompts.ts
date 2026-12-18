@@ -1,4 +1,4 @@
-import type { ClosingEvidence } from './scenes';
+import type { ClosingEvidence, SceneCheck } from './scenes';
 import { activeIdeas as selectedActiveIdeas, directorSample } from './ideaTiming';
 import { creativeBackground, historicalBackgroundGuide, type BackgroundCoverage } from './backgroundPrompts';
 import { clipReading, coverageFor, readingMaterial, requestTokens, type BriefCandidate } from './background';
@@ -100,7 +100,7 @@ const conversationalGrounding = 'When currentAuthor is present, continue the imm
 const ideaProposals = [
   'An explicit request to remember, save, record, note, retain or keep something for later calls for a structured idea or change, regardless of novelty, who raised it or automatic idea opportunities. Preserve the author’s meaning, certainty, scope and timing. Leave unstated motives and outcomes open. If an equivalent entry is already durably retained, acknowledge it without a duplicate. Clarify briefly if the meaning or destination is materially ambiguous.',
   'Use ideas for concrete future possibilities and developments worth revisiting, including unsolicited contributions. Preserve the author’s degree of commitment and leave unspecified form and timing open. An idea can accompany a reply or stand alone. Respect existing ideas’ dispositions.',
-  'For a new idea, use {"text":"<specific possibility>","target":null,"type":"scene"}. For revisions, target an exact saved idea ID. New ideas default to a few turns once activated. For an active idea fulfilled in retained prose, suggest {"target":"EXISTING_ID","state":"done"} for review. A mention alone does not fulfill it.',
+  'Keep scheduling metadata outside text. For an ordinary idea use {"text":"The keeper hides the ledger.","target":null,"type":"scene"}. To remember it for the next scene use {"text":"The keeper hides the ledger.","target":null,"type":"scene","start":"next-scene","duration":"few-turns"}. For an occasion use {"text":"Show the missing seal.","target":null,"type":"scene","start":"upcoming","description":"When the inspector opens the ledger"}. Use only this-scene, next-scene, upcoming with a specific description, later-story, or maybe for start. Omit start for an ordinary idea. Never put next-scene: or other scheduling tags inside text. Duration scene means until the scene ends. Never grant automatic permission. Leave exploratory questions in discussion. For revisions, target an exact saved idea ID. New ideas default to a few turns once activated. For an active idea fulfilled in retained prose, suggest {"target":"EXISTING_ID","state":"done"} for review. A mention alone does not fulfill it.',
 ].join(' ');
 const changeProposals = [
   'Use changes for specific actions the author can review. Foundation holds standing constraints, creative direction, important author decisions and deliberate departures from historical material. Use {"kind":"foundation","before":"<exact unique excerpt>","text":"<replacement>"}. For a focused edit, preserve the rest. Use empty before only for an empty foundation.',
@@ -158,7 +158,7 @@ function recentPresentedIdeas(source: Source, active: Set<Idea>, bounded: (name:
       }
       const target = receipt?.object ?? proposal.target;
       const idea = target === undefined ? undefined : ideas.get(target);
-      if ((idea?.timing && !active.has(idea)) || (proposal.timing && !receipt) || idea?.pendingReview) continue;
+      if ((idea?.timing && !active.has(idea)) || ((proposal.timing || proposal.timingReview) && !receipt) || idea?.pendingReview) continue;
       const stale = proposal.target && (!idea || idea.text !== proposal.before || (proposal.beforeState && idea.state !== proposal.beforeState));
       const disposition = receipt?.selection === 'rejected' ? 'dismissed' : receipt ? (idea ? 'accepted' : 'removed') : stale ? 'stale' : 'unreviewed';
       recent.push({ proposalId: proposal.id, text: bounded('part of presented idea', proposal.text, 500), disposition,
@@ -287,13 +287,14 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
 
   const adapted = adaptedStory(source);
   const collection = task === 'memory' && !Array.isArray(extra) && extra ? extra as {
-    exchanges: unknown[]; closingTargets?: { ref: string; evidence: ClosingEvidence[] }[];
+    exchanges: unknown[]; closingTargets?: { ref: string; evidence: ClosingEvidence[] }[]; sceneChecks?: SceneCheck[];
   } : undefined;
   const closingTargets = collection?.closingTargets;
-  const useClosing = closingTargets?.length && requestTokens(JSON.stringify(collection)) + requestTokens(foundation) +
+  const useClosing = closingTargets?.length && requestTokens(JSON.stringify({ exchanges: collection?.exchanges, closingTargets })) + requestTokens(foundation) +
     requestTokens(JSON.stringify(memory)) + 1800 < (context?.backgroundBudget ?? fallbackBackgroundInputBudget);
   if (closingTargets?.length && !useClosing) omitted.push('closing scene evidence beyond the request budget');
-  if (task === 'memory') return prepared([
+  if (task === 'memory') {
+    const system = [
     'Interpret the supplied released exchanges together. Store concrete developments from released prose that will help future writing. Distinguish events and established facts from character beliefs, reported claims, speculation, and past versus current state. Starting characterization, illustrative dialogue and unadopted openings or lore are context only. Do not extract their examples as events or restate baseline material.',
     ...(source.background?.length ? ['Record developments established by the released story. Use historicalBackgroundGuide, when present, only to recognize earlier background and reference material. Avoid copying established imported lore into automatic notes unless the released prose changes or reveals it.'] : []),
     ...(adapted ? ['Treat adaptation directions and possible future trajectory as writer-facing guidance. A source event, prediction, unrealized reveal, or a secret a character has yet to learn cannot establish a new note, update, or fulfilled idea. Use actual developments in releasedExchanges.'] : []),
@@ -305,8 +306,19 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
     'Use retained Write input and reply prose as evidence. Instructions, precedingProse, reference material and speculative discussion cannot prove an event. Record who alleged, observed or learned something when it matters. A report establishes that it was made. A private exchange establishes neither who else knows nor who remains ignorant. Preserve uncertainty and later changes with their sources.',
     'Where sceneBreaks is supplied, each entry marks a field-relative UTF-16 offset into this segment. Reconsider temporary states against the evidence at a break. Preserve injuries, open promises and other continuing consequences until relevant prose changes them. A cut alone supplies no passage of time or change of knowledge.',
     `${activeIdeaContext} For fulfilled, use exact supplied active idea IDs concretely realized in retained prose. A mention or discussion alone is insufficient. The author reviews fulfillment. ${provenance}`,
-  ].join(' '), { foundation, corrections, memory: memory.map(({ id, text, lasting }) => ({ id, text, lasting })),
-    activeIdeas: [...active].filter(idea => idea.role !== 'director').slice(-24).map(({ id, text }) => ({ id, text })), historicalBackgroundGuide: adapted ? undefined : historicalBackgroundGuide(source), releasedExchanges: collection?.exchanges ?? extra, closingTargets: useClosing ? closingTargets : undefined });
+    ].join(' ');
+    const data = { foundation, corrections, memory: memory.map(({ id, text, lasting }) => ({ id, text, lasting })),
+    activeIdeas: [...active].filter(idea => idea.role !== 'director').slice(-24).map(({ id, text }) => ({ id, text })), historicalBackgroundGuide: adapted ? undefined : historicalBackgroundGuide(source), releasedExchanges: collection?.exchanges ?? extra, closingTargets: useClosing ? closingTargets : undefined };
+    const guidance = ' For each sceneChecks item, assess only its listed positions in the corresponding released segment. Offsets are segment-local UTF-16 context; return only the listed refs for that segment. Compare the prior ending with the new dramatic situation. Keep continuous movement and dialogue together. A distinct encounter after a jump can start at the first position. A plan, prediction or recollection is insufficient. The start of a segment alone is not a break. Return one sceneAssessments item for each supplied segment, as in {"sceneAssessments":[{"segmentId":"Segment1","sceneCuts":[{"ref":"s1p1","previousTitle":"The vigil","title":"The hearing"}]}]}. Use sceneCuts: [] when it continues or evidence is weak. Name only grounded scenes. Do not change notes, updates, fulfillment or closing summaries because of this task.';
+    const checks: SceneCheck[] = [];
+    const budget = context?.backgroundBudget ?? fallbackBackgroundInputBudget;
+    for (const check of collection?.sceneChecks ?? []) {
+      const candidate = prepared(system + guidance, { ...data, sceneChecks: [...checks, check] });
+      if (requestTokens(JSON.stringify(candidate.messages)) + 80 <= budget) checks.push(check);
+      else omitted.push('scene assessment beyond the Memory request budget');
+    }
+    return checks.length ? prepared(system + guidance, { ...data, sceneChecks: checks }) : prepared(system, data);
+  }
 
   const accumulated = task === 'post' && context?.post ? accumulatedExchanges(source, context.post) : undefined;
   const recent = accumulated?.recent ?? source.turns.slice(-8).map(turn => ({
@@ -423,8 +435,11 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
     const budget = context?.backgroundBudget ?? fallbackBackgroundInputBudget;
     const postExtras = task === 'post' ? extra as { scenePositions?: unknown[]; waiting?: unknown[]; plans?: unknown[]; sceneNamed?: boolean } | undefined : undefined;
     if (postExtras?.scenePositions?.length) {
-      const instruction = ' Identify a new scene only where the dramatic situation changes. A speaker change, reflective pause or paragraph alone is insufficient. Use only the listed scenePositions in the retained exchange. Optionally return sceneCuts as [{"ref":"p1","title":"At the ferry","previousTitle":"The crossing"}], or an empty array when the situation continues. Name the scene beginning at ref only if clear. For an unnamed preceding scene, use two to six concrete words from what already happened. Never use later events or count a prediction as a scene change. Do not announce a break in your conversational reply.';
-      const packet = { ...(data as Record<string, unknown>), scenePositions: postExtras.scenePositions, precedingSceneNamed: postExtras.sceneNamed };
+      const instruction = ' When scenePositions are supplied, always include sceneCuts, even with no reply or ideas. In recent, compare the preceding ending (precedingSceneProse if needed) with the current opening, then look for breaks within the passage. Choose the earliest listed position where a new dramatic situation is established. A jump in time or place into a different encounter, a public hearing giving way to a private reckoning, or a new objective after the old encounter ends can mark a break. Viewpoint and tension can carry across a break. Keep a continuous exchange together through doorways, speakers, pauses and movement. A move or journey needs a distinct encounter to qualify. Plans, predictions and recollections never count. If evidence is weak, return []. Use listed refs once each. Name the new scene only if clear. For an unnamed preceding scene give a short concrete previousTitle grounded in past prose. Do not announce the break in your reply. New encounter example: {"sceneCuts":[{"ref":"p1","previousTitle":"The hearing","title":"The night ferry"}],"importance":"worthwhile","reply":"The silence gives her room to think.","ideas":[]}. Continuation example: {"sceneCuts":[],"importance":"none","reply":"","ideas":[]}.';
+      const preceding = source.turns.at(-2);
+      const precedingSceneProse = preceding && (accumulated ? !accumulated.recent.some(row => row.version === preceding.version && row.prose.trim()) : !recent.at(-2)?.prose.trim())
+        ? (preceding.prose || (preceding.mode === 'write' ? preceding.input : '')).slice(-1500) : undefined;
+      const packet = { ...(data as Record<string, unknown>), scenePositions: postExtras.scenePositions, precedingSceneProse, precedingSceneNamed: postExtras.sceneNamed };
       if (requestTokens(JSON.stringify(prepared(system + instruction, packet).messages)) + 768 <= budget) {
         system += instruction;
         data = packet;

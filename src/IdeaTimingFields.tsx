@@ -2,20 +2,23 @@ import { ideaDurations, type IdeaDuration } from './domain';
 import { scheduleForm, timingOptions, type ScheduleForm } from './ideaTiming';
 import type { PlannedScene } from './scenes';
 
-export function IdeaTimingFields({ value, change, plans, retainedPlan, hasOrigin, director, project, done }: {
+export function IdeaTimingFields({ value, change, plans, retainedPlan, hasOrigin, director, project, done, chooseStart, choose }: {
   value: ScheduleForm; change: (value: ScheduleForm) => void; plans: PlannedScene[]; retainedPlan?: PlannedScene;
+  chooseStart?: boolean; choose?: () => void;
   hasOrigin: boolean; director: boolean; project: boolean; done: boolean;
 }) {
   const automatic = value.kind === 'next-scene' ? hasOrigin : value.kind === 'upcoming' && value.selection !== 'occasion';
   const noun = director ? 'direction' : 'idea';
   return <>
-    {!done && <label>Activate <select aria-label="Activate" name="idea-start" value={value.kind} onChange={event => {
+    {!done && <label>Activate <select aria-label="Activate" name="idea-start" value={chooseStart ? "" : value.kind} onChange={event => {
       const kind = event.target.value as ScheduleForm['kind'];
+      choose?.();
       change(scheduleForm(kind === 'now' ? 'now' : 'later', value.duration,
         kind === 'now' || kind === 'unscheduled' ? undefined : { kind }));
     }}>
+      {chooseStart && <option value="" disabled>Choose a start</option>}
       {(!director || !project) && <option value="now">Now</option>}
-      {value.kind === 'unscheduled' && <option value="unscheduled">Later · No schedule</option>}
+      {(chooseStart || value.kind === 'unscheduled') && <option value="unscheduled">Later · No schedule</option>}
       {Object.entries(timingOptions).filter(([kind]) => !project || !['this-scene', 'next-scene', 'upcoming'].includes(kind))
         .map(([kind, label]) => <option key={kind} value={kind}>{label}{kind === 'upcoming' ? '…' : ''}</option>)}
     </select></label>}

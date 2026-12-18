@@ -1544,3 +1544,161 @@ test('The brass ticket crosses library, revisions, scenes, scheduling and Diagno
   await page.keyboard.press('Escape');
   await expect(editor).toBeHidden();
 });
+
+test('late scene discovery keeps the proposal, story divider and current reading position separate', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const first = 'At noon a records clerk met Mina on the roof to inspect the signal log.';
+  const second = 'Mina slid the log across the parapet.';
+  const calls: { task: string; data: Record<string, any> }[] = [];
+  let finishMemory!: () => void;
+  const held = new Promise<void>(resolve => { finishMemory = resolve; });
+  let forward = 0;
+  await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/, async route => {
+    if (!route.request().url().startsWith('https://api.venice.ai/')) return route.abort();
+    const { messages, stream } = route.request().postDataJSON();
+    const data = JSON.parse(messages[1].content);
+    const system = messages[0].content as string;
+    const task = stream ? 'narrative' : system.startsWith('Interpret the supplied') ? 'memory' : system.includes('After writing') ? 'post' : 'discuss';
+    calls.push({ task, data });
+    let content: string;
+    if (task === 'narrative') content = ++forward === 1 ? first : forward === 2 ? second : 'Mina opened the register.';
+    else if (task === 'post') content = JSON.stringify(forward === 1 ? { reply: '', importance: 'none' } : { reply: '', importance: 'none', sceneCuts: [] });
+    else if (task === 'discuss') content = JSON.stringify({
+      reply: 'The clerk can notice it without saying anything.\n\n'.repeat(25),
+      ideas: [{ text: 'next-scene: Let the clerk find the thumbprint.' }, { text: 'next-scene: Leave a loose page on the desk.' }],
+    });
+    else if (data.sceneChecks?.length) {
+      await held;
+      const check = data.sceneChecks[0];
+      const position = check.positions.find((item: { right: string }) => item.right.startsWith('At noon'));
+      content = JSON.stringify({ notes: [{ text: 'The records clerk inspected the log.' }],
+        sceneAssessments: [{ segmentId: check.segmentId, sceneCuts: [{ ref: position.ref, title: 'The rooftop inspection',
+          previousTitle: 'The signal room' }] }] });
+    } else content = '{"notes":[]}';
+    await route.fulfill({ json: { choices: [{ message: { content }, finish_reason: 'stop' }] } });
+  });
+  try {
+    await setup(page, 'The signal log');
+    await addPassage(page, 'The keeper closed the signal room for the night.');
+    const story = page.getByTestId('story-pane');
+    const coauthor = page.getByTestId('coauthor-pane');
+    const draft = coauthor.getByLabel('Writing Coauthor draft');
+    const reading = coauthor.locator('.reading');
+    const button = (name: string) => page.getByRole('button', { name, exact: true }).filter({ visible: true });
+    await draft.fill('What detail could pay off later?');
+    await coauthor.getByRole('button', { name: 'Discuss', exact: true }).click();
+    const proposals = coauthor.locator('.proposal');
+    await expect(proposals).toHaveCount(2);
+    await expect(proposals.nth(0)).toContainText('Next scene · Active for 3 turns');
+    await expect(proposals.nth(1)).toContainText('Leave a loose page on the desk.');
+    await expect(proposals.nth(1)).not.toContainText('next-scene:');
+    await proposals.nth(0).getByRole('button', { name: 'Activate next scene' }).click();
+    await expect(coauthor.getByText('Scheduled for next scene · 3 turns')).toBeAttached();
+    await story.locator('.submit').click();
+    await expect(story.getByText(first)).toBeVisible();
+    await expect.poll(() => calls.filter(call => call.task === 'memory').length).toBe(1);
+    await story.locator('.submit').click();
+    await expect(story.getByText(second)).toBeVisible();
+    await expect.poll(() => calls.some(call => call.task === 'memory' && call.data.sceneChecks)).toBe(true);
+    expect(calls.filter(call => call.task === 'narrative').map(call => call.data.activeIdeas)).toEqual([[], []]);
+    await draft.fill('Hold this unsent discussion.');
+    await draft.evaluate((element: HTMLTextAreaElement) => element.setSelectionRange(5, 10));
+    await reading.evaluate(element => { element.scrollTop = 0; });
+    const before = await geometry(page);
+    finishMemory();
+    const card = coauthor.locator('.scene-change-card');
+    await expect(card).toHaveCount(1);
+    await expect(card).toContainText('Scene change detected late');
+    await expect(card).toContainText('The rooftop inspection began at Turn 2, after The signal room.');
+    await expect(story.getByRole('separator', { name: 'The rooftop inspection' })).toHaveCount(1);
+    expect(await geometry(page)).toEqual(before);
+    expect(await reading.evaluate(element => element.scrollTop)).toBe(0);
+    await expect(draft).toBeFocused();
+    expect(await draft.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([5, 10]);
+    await expect(draft).toHaveValue('Hold this unsent discussion.');
+    for (const [width, theme] of [[1440, 'light'], [768, 'dark'], [390, 'light'], [320, 'dark']] as const) {
+      await page.setViewportSize({ width, height: 860 });
+      await page.emulateMedia({ colorScheme: theme });
+      if (width < 761) await page.getByRole('navigation', { name: 'Panes' }).getByRole('button', { name: 'Coauthor' }).click();
+      await card.scrollIntoViewIfNeeded();
+      const view = card.getByRole('button', { name: 'View in story' });
+      expect((await view.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      expect(await card.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath(`late-scene-${width}-${theme}.png`) });
+    }
+    const jump = card.getByRole('button', { name: 'View in story' });
+    await jump.focus();
+    await page.keyboard.press('Enter');
+    await button('Back to Coauthor').click();
+    await expect(jump).toBeFocused();
+    await draft.fill('');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await story.locator('.submit').click();
+    await expect(story.getByText('Mina opened the register.')).toBeVisible();
+    expect(calls.filter(call => call.task === 'narrative').at(-1)?.data.activeIdeas).toEqual(['Let the clerk find the thumbprint.']);
+
+    const named = 'The rooftop inspection after the hearing on the missing signal log';
+    await card.getByRole('button', { name: 'Edit scene', exact: true }).click();
+    const editor = page.getByRole('dialog', { name: 'Edit scene' });
+    await editor.getByLabel('Name', { exact: true }).fill(named);
+    await editor.getByRole('button', { name: 'Save changes' }).click();
+    await expect(card).toContainText(named);
+    await page.setViewportSize({ width: 320, height: 860 });
+    await page.getByRole('navigation', { name: 'Panes' }).getByRole('button', { name: 'Coauthor' }).click();
+    await page.addStyleTag({ content: '.scene-change-card { font-size: 130%; }' });
+    await card.getByLabel(`Actions for scene ${named}`).click();
+    expect(await card.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+    await card.getByRole('button', { name: 'Remove scene break' }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: testInfo.outputPath('late-scene-large-title-menu.png') });
+    await card.getByRole('button', { name: 'Remove scene break' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('button', { name: /merge|remove/i }).last().click();
+    await expect(card).toHaveCount(0);
+    await expect(story.getByRole('separator', { name: named })).toHaveCount(0);
+    await expect(story.getByText(first)).toBeAttached();
+  } finally { finishMemory(); }
+});
+
+test('silent Writing shows two late findings in narrative order after reopen', async ({ page }) => {
+  let forward = 0;
+  await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/, async route => {
+    if (!route.request().url().startsWith('https://api.venice.ai/')) return route.abort();
+    const { messages, stream } = route.request().postDataJSON();
+    const data = JSON.parse(messages[1].content);
+    let content: string;
+    if (stream) content = ++forward === 1
+      ? 'At dawn the buyer took her seat at the auction.\n\nSix months later the lawyer opened the sealed orders.'
+      : 'The lawyer slid the first envelope across the desk.';
+    else if (messages[0].content.startsWith('Interpret the supplied')) {
+      const check = data.sceneChecks?.[0];
+      content = JSON.stringify({ notes: [], sceneAssessments: check ? [{
+        segmentId: check.segmentId, sceneCuts: [
+          { ref: check.positions.at(-1).ref, title: 'The sealed orders' },
+          { ref: check.positions[0].ref, title: 'The auction' },
+        ],
+      }] : undefined });
+    } else content = JSON.stringify(forward === 1 ? { reply: '', importance: 'none' } : { reply: '', importance: 'none', sceneCuts: [] });
+    await route.fulfill({ json: { choices: [{ message: { content }, finish_reason: 'stop' }] } });
+  });
+  await setup(page, 'The sealed orders');
+  await addPassage(page, 'The watch ended while the street was still dark.');
+  const story = page.getByTestId('story-pane');
+  const coauthor = page.getByTestId('coauthor-pane');
+  const cards = coauthor.locator('.scene-change-card');
+  await story.locator('.submit').click();
+  await expect(story.getByText(/Six months later the lawyer/)).toBeVisible();
+  await story.locator('.submit').click();
+  await expect(cards).toHaveCount(2);
+  await expect(cards.nth(0)).toContainText('The auction began at Turn 2');
+  await expect(cards.nth(1)).toContainText('The sealed orders began at Turn 2');
+  await expect(coauthor.locator('.message')).toHaveCount(0);
+  await expect(coauthor.locator('.scene-announcement')).toHaveText('2 scene changes detected late.');
+  await page.getByLabel('App menu').click();
+  await page.getByRole('button', { name: 'Lock vault', exact: true }).click();
+  await page.getByLabel('Vault passphrase').fill(passphrase);
+  await page.getByRole('button', { name: 'Unlock', exact: true }).click();
+  await expect(cards).toHaveCount(2);
+  await expect(coauthor.locator('.scene-announcement')).toHaveText('');
+  await expect(story.getByRole('separator', { name: 'The auction', exact: true })).toHaveCount(1);
+  await expect(story.getByRole('separator', { name: 'The sealed orders', exact: true })).toHaveCount(1);
+});

@@ -996,8 +996,14 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
 .scene-edit-target { position: relative; z-index: 1; min-width: 44px; min-height: 26px; margin-inline: 3px; border: 0; padding: 0 8px; color: var(--muted); font-size: .78rem; background: var(--surface); }
 .scene-edit-target::after { content: attr(data-title); }
 @media (max-width: 760px) { .scene-edit-target { min-height: 44px; } }
-.scene-change-card { padding: 10px 12px; margin-block: 10px; overflow-anchor: none; }
+.scene-change-card { padding: 10px 12px; margin-block: 10px; border-inline-start: 2px solid var(--accent); overflow-anchor: none; }
+.scene-change-card button, .scene-change-card summary, .proposal .actions button, .scheduled-receipt .actions button {
+  min-height: 44px; white-space: normal; overflow-wrap: anywhere;
+}
+.scene-change-card summary { display: grid; align-items: center; min-width: 44px; }
+.scene-announcement { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
 .scene-change-card p { margin-block: 5px; }
+.proposal > small { display: block; margin-block-start: 4px; }
 .idea-add-menu { position: relative; z-index: 2; }
 .idea-add-menu summary { min-height: 44px; display: flex; align-items: center; letter-spacing: normal; }
 .idea-add-menu .turn-actions { position: absolute; top: 100%; right: 0; width: max-content; max-width: 85vw; display: grid; padding: 6px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
