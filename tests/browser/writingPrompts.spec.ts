@@ -45,13 +45,14 @@ async function intercept(page: Page) {
     expect(request.headers().authorization).toBe('Bearer ' + key);
     const body = request.postDataJSON();
     const rules = body.messages[0].content;
-    const data = JSON.parse(body.messages[1].content);
-    const task = body.stream ? 'narrative' : (data.draft || data.malformed) ? 'advisor' : rules.startsWith('Extract only') ? 'names' : 'coauthor';
+    const data = JSON.parse(body.messages[1]?.content ?? '{}');
+    const task = rules.startsWith('This is a connection test.') ? 'test' : body.stream ? 'narrative' :
+      (data.draft || data.malformed) ? 'advisor' : rules.startsWith('Extract only') ? 'names' : 'coauthor';
     requests.push({ task, rules, data, model: body.model });
     const current = task === 'advisor' ? next : undefined;
     if (task === 'advisor') next = undefined;
     await current?.hold;
-    const content = task === 'narrative' ? 'Mara waited for her brother to answer.' : task === 'names' ? '{"characters":[]}' :
+    const content = task === 'test' ? '{"status":"ok"}' : task === 'narrative' ? 'Mara waited for her brother to answer.' : task === 'names' ? '{"characters":[]}' :
       task === 'advisor' ? current?.text ?? JSON.stringify({ verdict: 'adjust', summary: 'Keep the dry humor. <img src=x onerror=alert(1)>',
         suggestion, steps: [{ target: 'pov', action: 'Choose Past if it should apply throughout.' }] }) : '{"reply":""}';
     await route.fulfill(current?.status ? { status: current.status, body: 'Synthetic provider failure' } :
@@ -224,23 +225,38 @@ test('phone editor keeps save reachable and ignores late analysis after draft ed
   expect(mock.violations).toEqual([]);
 });
 
-test('instruction review repairs syntax once and exposes only structural diagnostics', async ({ page }) => {
+test('instruction review shows a clarification question and diagnostics preserve request and response content', async ({ page }) => {
   const mock = await intercept(page);
   await vault(page);
   const panel = await settings(page);
+  await panel.getByLabel('Model ID', { exact: true }).fill('unsaved-test-model');
+  await panel.getByRole('button', { name: 'Test', exact: true }).click();
+  await expect(panel.getByText('Connection and JSON response verified.')).toBeVisible();
   await openEditor(page);
   await textarea(page).fill(draft);
-  const result = JSON.stringify({ verdict: 'fit', summary: 'PRIVATE-REVIEW-CANARY', suggestion: null, steps: [] });
-  mock.reply({ text: result.replace(',"summary"', ',,"summary"') });
+  const summary = 'The preference could refer to two different voices.';
+  const question = 'Should the narrator or the Coauthor use this tone?';
+  const result = '```json\n' + JSON.stringify({ verdict: 'clarify', summary, suggestion: null, steps: [], question }) + '\n```';
+  mock.reply({ text: result });
+  const analyze = editor(page).getByRole('button', { name: 'Analyze instructions' });
+  await analyze.click();
+  await expect(editor(page).getByRole('heading', { name: 'Clarification needed' })).toBeVisible();
+  await expect(editor(page).getByText(question)).toBeVisible();
+  await expect(textarea(page)).toHaveValue(draft);
+  await expect(editor(page).getByRole('button', { name: 'Use suggestion' })).toHaveCount(0);
+  expect(mock.requests.filter(request => request.task === 'advisor')).toHaveLength(1);
+
+  const malformed = result.replace(',"summary"', ',,"summary"');
+  mock.reply({ text: malformed });
   // The fixture response for the repair preserves the original fields and values.
   await page.route('https://api.venice.ai/api/v1/chat/completions', async route => {
     const body = route.request().postDataJSON();
     if (!body.messages[0].content.startsWith('You repair structured-output formatting only.')) return route.fallback();
-    expect(JSON.parse(body.messages[1].content)).toEqual({ malformed: result.replace(',"summary"', ',,"summary"') });
+    expect(JSON.parse(body.messages[1].content)).toEqual({ malformed });
     await route.fulfill({ json: { choices: [{ message: { content: result }, finish_reason: 'stop' }], usage: { prompt_tokens: 30, completion_tokens: 8 } } });
   });
-  await editor(page).getByRole('button', { name: 'Analyze instructions' }).click();
-  await expect(editor(page).getByText('PRIVATE-REVIEW-CANARY')).toBeVisible();
+  await analyze.click();
+  await expect(editor(page).getByText(question)).toBeVisible();
   await editor(page).getByRole('button', { name: 'Cancel', exact: true }).click();
   await page.getByRole('button', { name: 'Discard draft' }).click();
   await panel.getByRole('button', { name: 'Close dialog' }).click();
@@ -248,6 +264,21 @@ test('instruction review repairs syntax once and exposes only structural diagnos
   await page.getByRole('button', { name: 'Diagnostics', exact: true }).click();
   const diagnostics = page.getByRole('dialog', { name: 'Action diagnostics' });
   await expect(diagnostics.getByRole('heading', { name: 'Analyze instructions · Format repair' })).toBeVisible();
-  await expect(diagnostics.locator('.diagnostic-step')).toHaveCount(2);
-  expect(await diagnostics.textContent()).not.toMatch(/PRIVATE-REVIEW-CANARY|STYLE-SENTINEL|synthetic-writing-preferences-key/);
+  const steps = diagnostics.locator('.diagnostic-step');
+  await expect(steps).toHaveCount(2);
+  await steps.first().getByText(/^Request ·/).click();
+  await expect(steps.first().getByText(/STYLE-SENTINEL/)).toBeVisible();
+  await steps.first().getByText('Provider response', { exact: true }).click();
+  await expect(steps.first().locator('pre').last()).toHaveText(malformed);
+  await steps.last().getByText('Provider response', { exact: true }).click();
+  await expect(steps.last().locator('pre').last()).toHaveText(result);
+
+  await diagnostics.getByLabel('Action type').selectOption('test');
+  await expect(diagnostics.getByRole('heading', { name: 'Connection test' })).toBeVisible();
+  await diagnostics.getByText('Request · venice / unsaved-test-model', { exact: true }).click();
+  await expect(diagnostics.getByText(/This is a connection test\./)).toBeVisible();
+  await diagnostics.getByText('Provider response', { exact: true }).click();
+  await expect(steps.first().locator('pre').last()).toHaveText('{"status":"ok"}');
+  expect(await diagnostics.textContent()).not.toContain(key);
+  expect(mock.unhandled).toEqual([]);
 });

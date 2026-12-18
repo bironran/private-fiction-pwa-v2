@@ -51,7 +51,7 @@ function completionBody(model: Model, messages: Prompt, stream: boolean, maxToke
 export type Usage = { input?: number; output?: number; cachedInput?: number; costUsd?: number; cost?: { amount: number; currency: string } };
 export type CustomDispatch = { endpoint: string; check: (endpoint: string, key: string) => void };
 type Options = { custom?: CustomDispatch; model: Model; task: Task; key: string; messages: Prompt; signal: AbortSignal;
-  onText?: (text: string) => void; onUsage?: (usage: Usage) => void; onDispatch?: () => void };
+  onText?: (text: string) => void; onErrorText?: (text: string) => void; onUsage?: (usage: Usage) => void; onDispatch?: () => void };
 
 export type Completion = (options: Options) => Promise<string>;
 const trackedCompletions = new WeakSet<Completion>();
@@ -104,10 +104,17 @@ function providerHttpStatus(status: number, model: Model) {
   return `Provider returned HTTP ${status}. Check provider settings.`;
 }
 
-function completionChoice(payload: WireResponse) {
-  if (payload.error) throw new Error('Provider returned a completion error');
+function completionChoice(payload: WireResponse, onErrorText?: (text: string) => void) {
+  if (payload.error) {
+    captureProviderError(payload.error, onErrorText);
+    throw new Error('Provider returned a completion error');
+  }
   const choice = payload.choices?.[0];
-  if (choice?.finish_reason && !['stop', 'length'].includes(choice.finish_reason)) throw new Error('Provider did not return a usable completion');
+  if (choice?.finish_reason && !['stop', 'length'].includes(choice.finish_reason)) {
+    const content = choice.message?.content;
+    if (typeof content === 'string') onErrorText?.(visibleText(content));
+    throw new Error('Provider did not return a usable completion');
+  }
   return choice;
 }
 
@@ -119,7 +126,7 @@ export const connectionTestAllowance = 128;
 export const connectionTestBody = (model: Model) => completionBody(model, connectionTestPrompt, false, connectionTestAllowance);
 type TestOutcome = 'completed' | 'invalid payload' | 'timeout' | 'cancelled' | 'network failure' | 'skipped' | `HTTP ${number}`;
 export async function testAIConnection(model: Model, key: string, signal: AbortSignal, fetcher: typeof fetch = fetch, custom?: CustomDispatch,
-  observer?: { begin: () => void; usage: (usage: Usage) => void; result: (outcome: TestOutcome) => void }): Promise<string> {
+  observer?: { begin: () => void; usage: (usage: Usage) => void; response: (text: string) => void; result: (outcome: TestOutcome) => void }): Promise<string> {
   const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
   let outcome: TestOutcome = 'invalid payload';
   try {
@@ -128,18 +135,22 @@ export async function testAIConnection(model: Model, key: string, signal: AbortS
     requestSignal.throwIfAborted();
     if (!response.ok) {
       outcome = `HTTP ${response.status}`;
-      await errorUsage(response, model, observer?.usage);
+      await readProviderError(response, model, observer?.usage, observer?.response);
+      requestSignal.throwIfAborted();
       return providerHttpStatus(response.status, model);
     }
     try {
       const payload: WireResponse = await response.json();
       requestSignal.throwIfAborted();
       reportedUsage(payload, model, observer?.usage);
+      const content = payload?.choices?.[0]?.message?.content;
+      const visible = typeof content === 'string' ? visibleText(content) : undefined;
+      if (payload?.error) captureProviderError(payload.error, observer?.response);
+      else if (visible !== undefined) observer?.response(visible);
       if (!payload || !Array.isArray(payload.choices)) return invalidTestResponse;
       const choice = completionChoice(payload);
-      const content = choice?.message?.content;
-      if (typeof content !== 'string' || (choice?.finish_reason != null && choice.finish_reason !== 'stop')) return invalidTestResponse;
-      const parsed: unknown = JSON.parse(visibleText(content).trim());
+      if (visible === undefined || (choice?.finish_reason != null && choice.finish_reason !== 'stop')) return invalidTestResponse;
+      const parsed: unknown = JSON.parse(visible.trim());
       if (!parsed || typeof parsed !== 'object' || Object.keys(parsed).length !== 1 || !('status' in parsed) || parsed.status !== 'ok') return invalidTestResponse;
       outcome = 'completed';
       return 'Connection and JSON response verified.';
@@ -174,33 +185,66 @@ function reportedUsage(response: WireResponse, model: Model, capture?: (usage: U
   });
 }
 
-async function errorUsage(response: Response, model: Model, capture?: (usage: Usage) => void) {
-  if (!capture || !response.headers.get('content-type')?.includes('json') || Number(response.headers.get('content-length')) > 65536) {
+function captureProviderError(error: unknown, capture?: (text: string) => void) {
+  const message = error && typeof error === 'object' && 'message' in error ? error.message : error;
+  if (typeof message === 'string') capture?.(visibleText(message));
+}
+
+async function readProviderError(response: Response, model: Model, usage?: (usage: Usage) => void, capture?: (text: string) => void) {
+  const limit = 65_536;
+  const contentType = response.headers.get('content-type')?.toLowerCase() ?? '';
+  const json = contentType.includes('json');
+  const wanted = json ? usage || capture : contentType.startsWith('text/plain') && capture;
+  if (!wanted || Number(response.headers.get('content-length')) > limit) {
     void response.body?.cancel().catch(() => {});
     return;
   }
-  try { reportedUsage(await response.json(), model, capture); }
+  const reader = response.body?.getReader();
+  if (!reader) return;
+  try {
+    const decoder = new TextDecoder();
+    let bytes = 0;
+    let text = '';
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      bytes += chunk.value.byteLength;
+      if (bytes > limit) return;
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+    text += decoder.decode();
+    if (json) {
+      const payload: WireResponse = JSON.parse(text);
+      reportedUsage(payload, model, usage);
+      captureProviderError(payload?.error, capture);
+    } else capture?.(visibleText(text));
+  }
   catch { /* The HTTP status remains the outcome even if its body is absent or unreadable. */ }
+  finally { void reader.cancel().catch(() => {}); }
 }
 
 export function createCompletion(fetcher: typeof fetch = fetch): Completion {
-  const complete: Completion = async ({ model, task, key, messages, signal, onText, onUsage, custom, onDispatch }) => {
+  const complete: Completion = async ({ model, task, key, messages, signal, onText, onErrorText, onUsage, custom, onDispatch }) => {
     if (!key.trim()) throw new MissingAIConnection();
     const response = await requestCompletion(fetcher, model, key, wire(model, task, messages),
       AbortSignal.any([signal, AbortSignal.timeout(150_000)]), custom, onDispatch);
     signal.throwIfAborted();
     if (!response.ok) {
-      await errorUsage(response, model, onUsage);
+      await readProviderError(response, model, onUsage, onErrorText);
+      signal.throwIfAborted();
       throw new ProviderHttpError(response.status, model);
     }
     if (task !== 'narrative' || !response.headers.get('Content-Type')?.includes('text/event-stream')) {
       const payload: WireResponse = await response.json();
       signal.throwIfAborted();
       reportedUsage(payload, model, onUsage);
-      const choice = completionChoice(payload);
+      const choice = completionChoice(payload, onErrorText);
       const content = choice?.message?.content;
-      if (task === 'narrative' && (typeof content !== 'string' || choice?.finish_reason === 'length')) throw new Error('Provider response was incomplete');
       const visible = typeof content === 'string' ? visibleText(content) : '';
+      if (task === 'narrative' && (typeof content !== 'string' || choice?.finish_reason === 'length')) {
+        onErrorText?.(visible);
+        throw new Error('Provider response was incomplete');
+      }
       onText?.(visible);
       if (choice?.finish_reason === 'length' || typeof content !== 'string') throw new IncompleteStructuredResponse('Provider response was incomplete');
       return visible;
@@ -218,7 +262,7 @@ export function createCompletion(fetcher: typeof fetch = fetch): Completion {
       if (event === '[DONE]') { finished = true; return; }
       const payload: WireResponse = JSON.parse(event);
       reportedUsage(payload, model, onUsage);
-      const choice = completionChoice(payload);
+      const choice = completionChoice(payload, onErrorText);
       if (choice?.finish_reason === 'stop') finished = true;
       if (choice?.finish_reason === 'length') truncated = true;
       if (typeof choice?.delta?.content === 'string') {

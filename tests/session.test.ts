@@ -156,7 +156,7 @@ test('revision packets separate editorial intent from the original exchange and 
   local.db.close();
 });
 
-test.each(['2.1', '2.2'] as const)('Edit history is ordered, stays private, and ends on dispatch (%s)', async systemPromptVersion => {
+test.each(['2.1', '2.2'] as const)('Edit history is ordered, visible in session diagnostics, and ends on dispatch (%s)', async systemPromptVersion => {
   const requests: Record<string, unknown>[] = [];
   let reject = false;
   const { local, repo, session, scope } = await story(async ({ task, messages, onText }) => {
@@ -181,7 +181,9 @@ test.each(['2.1', '2.2'] as const)('Edit history is ordered, stays private, and 
     expect(capture.enriched).toBe(true);
     expect(session.snapshot.error).toBe('The provider could not complete this revision.');
     expect(JSON.stringify(await repo.drafts(scope))).not.toContain('REJECTED_FIRST_REPLY');
-    expect(session.diagnostics.copy(capture.operation, true)).not.toContain('REJECTED_FIRST_REPLY');
+    expect(session.diagnostics.copy(capture.operation, true)).toContain('REJECTED_FIRST_REPLY');
+    expect(session.diagnostics.copy(capture.operation, false)).not.toContain('REJECTED_FIRST_REPLY');
+    expect(session.diagnostics.list().find(trace => trace.chain === capture.operation)?.response).toBe('REJECTED_FIRST_REPLY');
     expect(requests[1].revision).toEqual({
       action: 'edit', instructions: 'Leave the argument unresolved.', previousReply: 'Retained passage 1.',
       earlierAttempts: [{ reply: 'REJECTED_FIRST_REPLY', feedback: '' }],
@@ -1782,7 +1784,9 @@ test('advisor traces bounded repair without saving and ignores changed or cancel
     const [repair, rejected, reviewed] = session.diagnostics.list();
     expect(repair).toMatchObject({ chain: rejected.chain, attempt: 'format repair', outcome: 'invalid JSON' });
     expect(reviewed.outcome).toBe('completed');
-    expect(session.diagnostics.copy(repair.chain, true)).not.toMatch(/Dry humor fits|role.*system/);
+    expect(rejected.response).toBe(malformed);
+    expect(session.diagnostics.copy(repair.chain, true)).toMatch(/Dry humor fits/);
+    expect(session.diagnostics.copy(repair.chain, false)).not.toMatch(/Dry humor fits|role.*system/);
     expect(session.diagnostics.usage()['instruction-analysis']).toMatchObject({
       attempts: 3, input: { samples: 2, sum: 150 }, output: { samples: 2, sum: 18 },
     });
@@ -1827,7 +1831,7 @@ test('advisor requires explicit Custom authorization and rejects incomplete prov
     expect(session.authorizeSavedCustom(baseUrl + '/chat/completions')).toBe('');
     await expect(session.analyzeWritingInstructions(scope, 'Use dry humor.', new AbortController().signal)).rejects.toThrow('couldn’t be read');
     expect(fetcher).toHaveBeenCalledTimes(1);
-    expect(session.diagnostics.list()).toMatchObject([{ outcome: 'incomplete payload' }]);
+    expect(session.diagnostics.list()).toMatchObject([{ outcome: 'incomplete payload', response: '{"verdict":"adjust","summary":"Incomplete"' }]);
   } finally {
     await session.lock();
     local.db.close();
@@ -2297,11 +2301,11 @@ test('A retained-prefix fork cannot re-use an activation whose first turn was ex
   } finally { await session.lock(); local.db.close(); }
 });
 
-test('instruction review fixture dispatches match private-safe traces and never save advice', async () => {
+test('instruction review traces retain redacted content and never save advice', async () => {
   const fit = '{"verdict":"fit","summary":"Matches the PRIVATE_REVIEW voice.","suggestion":null,"steps":[]}';
   const clear = '{"verdict":"adjust","summary":"Move this one-turn request to Next reply.","suggestion":"","steps":[{"target":"writingInstructions","action":"Remove from here"}]}';
   const unknown = '{"verdict":"adjust","summary":"Try a shorter cue.","suggestion":"","steps":[{"target":"newField","action":"Keep it short"}]}';
-  const badSchema = '{"verdict":"fit","suggestion":null,"steps":[]}';
+  const badSchema = '{"verdict":"fit","suggestion":null,"steps":[],"extra":"unit-only-key"}';
   const malformed = fit.replace(',"summary"', ',,"summary"');
   let content = '';
   const fetcher = vi.fn<typeof fetch>(async () => Response.json({
@@ -2311,7 +2315,7 @@ test('instruction review fixture dispatches match private-safe traces and never 
   const { local, session, repo, scope } = await story(createCompletion(fetcher), true);
   try {
     const saved = await repo.sourceRevision(scope);
-    const analyze = () => session.analyzeWritingInstructions(scope, 'PRIVATE_DRAFT', new AbortController().signal);
+    const analyze = () => session.analyzeWritingInstructions(scope, 'PRIVATE_DRAFT unit-only-key', new AbortController().signal);
     content = '\x60\x60\x60json\n' + clear + '\n\x60\x60\x60';
     await expect(analyze()).resolves.toMatchObject({ advice: { suggestion: '', partial: false } });
     content = unknown;
@@ -2332,11 +2336,15 @@ test('instruction review fixture dispatches match private-safe traces and never 
     const [repair, initial, schema, partial, cleared] = session.diagnostics.list();
     expect(new Set([repair, initial, schema, partial, cleared].map(trace => trace.id)).size).toBe(fetcher.mock.calls.length);
     expect(repair).toMatchObject({ chain: initial.chain, attempt: 'format repair', outcome: 'completed', usage: { input: 30, output: 8 } });
-    expect(schema).toMatchObject({ transport: 'received', outcome: 'review rejected' });
+    expect(schema).toMatchObject({ transport: 'received', outcome: 'review rejected', response: badSchema.replace('unit-only-key', '[redacted]') });
     expect(cleared.usage?.cachedInput).toBe(15);
     for (const trace of [repair, initial, schema, partial, cleared]) {
-      expect(session.diagnostics.copy(trace.chain, true)).not.toMatch(/PRIVATE_(?:DRAFT|REVIEW)|unit-only-key/);
+      expect(session.diagnostics.copy(trace.chain, true)).not.toContain('unit-only-key');
+      expect(session.diagnostics.copy(trace.chain, false)).not.toMatch(/PRIVATE_(?:DRAFT|REVIEW)|unit-only-key/);
     }
+    expect(cleared.request).toMatchObject({ messages: [expect.anything(), { content: { draft: 'PRIVATE_DRAFT [redacted]' } }] });
+    expect(initial.response).toBe(malformed);
+    expect(repair.response).toBe(fit);
     expect(await repo.sourceRevision(scope)).toEqual(saved);
     expect(session.diagnostics.available(scope)['instruction-analysis']).toBeUndefined();
   } finally { await session.lock(); local.db.close(); }
@@ -2412,9 +2420,10 @@ test('connection tests use unsaved settings and record completion, invalid paylo
     const run = () => session.testConnection(model, 'unsaved-test-key', controller.signal);
     response = Response.json({ choices: [{ finish_reason: 'stop', message: { content: '{"status":"ok"}' } }], usage: { prompt_tokens: 5, completion_tokens: 2 } });
     await expect(run()).resolves.toMatch(/verified/);
-    response = Response.json({ choices: [{ message: { content: 'TEST_PRIVATE_RESPONSE' } }] });
+    response = Response.json({ choices: [{ message: { content: '<think>HIDDEN_THOUGHT</think>TEST_PRIVATE_RESPONSE unsaved-test-key', reasoning_content: 'HIDDEN_THOUGHT' } }] });
     await expect(run()).resolves.toMatch(/expected JSON/);
-    response = Response.json({ error: 'TEST_PRIVATE_ERROR', usage: { cost: 0.01, currency: 'USD' } }, { status: 429 });
+    response = Response.json({ error: { message: 'TEST_PRIVATE_ERROR unsaved-test-key', reasoning_content: 'HIDDEN_THOUGHT' },
+      usage: { cost: 0.01, currency: 'USD' } }, { status: 429 });
     await expect(run()).resolves.toMatch(/429/);
     let release!: (response: Response) => void;
     response = new Promise(resolve => { release = resolve; });
@@ -2428,7 +2437,15 @@ test('connection tests use unsaved settings and record completion, invalid paylo
     expect(traces[1].usage?.costUsd).toBe(0.01);
     expect(traces[3].usage).toEqual({ input: 5, output: 2 });
     expect(session.diagnostics.usage()['connection-test']).toMatchObject({ attempts: 4, received: 2, failed: 1, cancelled: 1 });
-    for (const trace of traces) expect(session.diagnostics.copy(trace.chain, true)).not.toMatch(/TEST_PRIVATE|unsaved-test-key/);
+    expect(traces[0].response).toBe('');
+    expect(traces[1].response).toBe('TEST_PRIVATE_ERROR [redacted]');
+    expect(traces[2].response).toBe('TEST_PRIVATE_RESPONSE [redacted]');
+    expect(traces[3]).toMatchObject({ request: { model: 'fixture-model', max_tokens: 128,
+      messages: [{ role: 'user', content: expect.stringContaining('This is a connection test.') }] }, response: '{"status":"ok"}' });
+    for (const trace of traces) {
+      expect(session.diagnostics.copy(trace.chain, true)).not.toMatch(/unsaved-test-key|HIDDEN_THOUGHT/);
+      expect(session.diagnostics.copy(trace.chain, false)).not.toMatch(/TEST_PRIVATE|unsaved-test-key|This is a connection test/);
+    }
   } finally { await session.lock(); local.db.close(); vi.unstubAllGlobals(); }
 });
 

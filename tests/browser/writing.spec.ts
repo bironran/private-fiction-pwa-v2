@@ -1536,10 +1536,30 @@ test('The brass ticket crosses library, revisions, scenes, scheduling and Diagno
   expect(evidence).not.toContain('ferry sounded');
   expect(JSON.stringify(calls.map(call => call.data))).not.toContain('BLUE_COMET_47');
 
-  await page.emulateMedia({ colorScheme: 'dark' });
-  await page.setViewportSize({ width: 390, height: 525 });
-  await page.getByRole('navigation', { name: 'Panes' }).getByRole('button', { name: 'Coauthor' }).click();
-  await coauthor.getByLabel('Coauthor actions').click();
+  const coauthorActions = coauthor.getByLabel('Coauthor actions');
+  for (const { width, height, colorScheme } of [{ width: 1280, height: 860, colorScheme: 'light' },
+    { width: 320, height: 525, colorScheme: 'dark' }] as const) {
+    await page.setViewportSize({ width, height });
+    await page.emulateMedia({ colorScheme });
+    if (width < 760) await page.getByRole('navigation', { name: 'Panes' }).getByRole('button', { name: 'Coauthor' }).click();
+    const fixed = await geometry();
+    const trigger = (await coauthorActions.boundingBox())!;
+    await coauthorActions.click();
+    expect(await geometry()).toEqual(fixed);
+    expect(await coauthorActions.boundingBox()).toEqual(trigger);
+    expect(await coauthor.getByRole('heading', { name: 'Coauthor', exact: true }).evaluate(node => {
+      const text = document.createRange();
+      text.selectNodeContents(node);
+      return text.getBoundingClientRect().width <= node.getBoundingClientRect().width;
+    })).toBe(true);
+    for (const action of ['Personality', 'Mark scene']) {
+      const bounds = (await coauthor.getByRole('button', { name: action, exact: true }).boundingBox())!;
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(trigger.x);
+      expect(bounds.y + bounds.height / 2).toBeCloseTo(trigger.y + trigger.height / 2, 0);
+    }
+    await page.screenshot({ path: testInfo.outputPath(`coauthor-actions-${width}-${colorScheme}.png`) });
+    if (width >= 760) await coauthorActions.click();
+  }
   await button('Mark scene').click();
   const editor = page.getByRole('dialog', { name: 'Mark scene' });
   await expect(editor).toBeVisible();

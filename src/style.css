@@ -383,6 +383,7 @@ dialog p { overflow-wrap: anywhere; white-space: pre-wrap; }
   .app-header .wordmark { font-size: 1.35rem; }
   .workspace-tabs button { padding-inline: 4px; }
   .save-status { max-width: 68px; font-size: .69rem; }
+  .pane-heading:has(> .coauthor-menu) h2 { font-size: 1.2rem; }
 }
 
 /* Sync diagnostics uses the workspace dialog with independently scrollable evidence. */
@@ -1012,7 +1013,15 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
 .planned-scenes { padding-block: 12px; }
 
 .scene-preview { white-space: pre-wrap; overflow-wrap: anywhere; }
-.coauthor-menu { margin-inline-start: auto; }
+.pane-heading:has(> .coauthor-menu) { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 4px; }
+.coauthor-menu { position: relative; padding-inline-end: 44px; }
+.coauthor-menu[open] { display: block; }
+.coauthor-menu summary {
+  position: absolute; inset-inline-end: 0; inset-block-start: 50%; transform: translateY(-50%);
+  display: grid; place-items: center; width: 44px; height: min(44px, var(--heading));
+}
+.coauthor-menu .turn-actions { flex-wrap: nowrap; }
+.coauthor-menu .turn-actions button { white-space: nowrap; font-size: .84rem; padding-inline: 4px; }
 .scene-row { margin: 8px 0; }
 .scene-row summary { overflow-wrap: anywhere; }
 .scene-jump-highlight { animation: scene-jump 1.2s ease-out; }

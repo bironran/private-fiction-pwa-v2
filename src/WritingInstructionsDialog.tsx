@@ -159,6 +159,7 @@ export function WritingInstructionsDialog({ session, source, close }: { session:
           {advice && result && <section ref={reviewPanel} className="card writing-instructions-result" aria-label="Instructions review">
             <h3>{{ fit: 'Works as written', adjust: 'Suggested changes', clarify: 'Clarification needed' }[advice.verdict]}</h3>
             <p>{advice.summary}</p>
+            {advice.question && <p>{advice.question}</p>}
             <p className="muted">{coverage(result.foundation)}</p>
             {advice.partial && <p className="muted">Some steps could not be matched to available controls.</p>}
             {advice.steps.length > 0 && <>
