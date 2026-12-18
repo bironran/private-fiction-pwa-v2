@@ -1,9 +1,12 @@
 import { expect, test } from 'vitest';
-import { emptyDerived, initialGlobals, newSource, type Derived, type Drafts, type Message, type Partnership } from '../src/domain';
-import { requestTokens } from '../src/background';
+import { emptyDerived, emptyDrafts, initialGlobals, newSource, type Derived, type Drafts, type Message, type Partnership, type Source, type Turn } from '../src/domain';
+import { newBackgroundPart, requestTokens } from '../src/background';
 import { postGate } from '../src/participation';
 import { packet, projectSuggestionRequest } from '../src/prompts';
 import { wire } from '../src/provider';
+import { previewRequest } from '../src/requestPreview';
+import { postSceneReferences } from '../src/scenes';
+import { systemPromptVersions, type SystemPromptVersion } from '../src/writingPrompts';
 
 type Task = Parameters<typeof packet>[0];
 
@@ -149,30 +152,158 @@ test('automatic memory keeps lasting, early and recent notes within the existing
   expect(saturated.memory.map(({ id }: { id: string }) => id)).toEqual(Array.from({ length: 32 }, (_, i) => `n${i}`));
 });
 
-test('scene assessment is requested only with retained positions and fits after Memory material', () => {
-  const source = newSource('The signal desk', 'story', settings);
-  source.turns = [
-    { id: 'a', version: 'a', input: '', mode: 'write', pov: '', prose: 'They argued all the way through the doorway.' },
-    { id: 'b', version: 'b', input: '', mode: 'instruct', pov: '', prose: 'The following winter a panel in another city reviewed his case.' },
-  ];
-  const options = { scenePositions: [{ ref: 'p1', field: 'prose', left: '', right: source.turns[1].prose }] };
-  for (const systemPromptVersion of ['2.1', '2.2'] as const) {
-    const context = { post: postGate(source, Date.now()), systemPromptVersion };
-    const post = packet('post', source, emptyDerived(), undefined, undefined, options, context);
-    const rules = post.messages[0].content;
-    expect(rules).toContain('always include sceneCuts');
-    expect(rules).toContain('continuous exchange together through doorways');
-    expect(rules).toContain('a public hearing giving way to a private reckoning');
-    expect(rules).toContain('{"sceneCuts":[],"importance":"none","reply":"","ideas":[]}');
-    expect(JSON.parse(post.messages[1].content).recent).toMatchObject([{ historical: true }, { historical: false }]);
-    const base = packet('post', source, emptyDerived(), undefined, undefined, undefined, context);
-    const small = packet('post', source, emptyDerived(), undefined, undefined, options,
-      { ...context, backgroundBudget: requestTokens(JSON.stringify(base.messages)) + 120 });
-    expect(small.messages[0].content).not.toContain('sceneCuts');
-    expect(JSON.parse(small.messages[1].content)).not.toHaveProperty('scenePositions');
+const retained = (version: string, prose: string, input = '', mode: Turn['mode'] = 'write'): Turn =>
+  ({ id: `turn-${version}`, version, input, mode, pov: '', prose });
+const windowStory = (...turns: Turn[]): Source => ({ ...newSource('The crossing', 'story', settings), turns });
+const hearing = 'The chair dismissed the hearing.';
+const crossing = 'On the ferry she sat alone. A stranger handed her an envelope.';
+const windowGuidance = 'sceneWindow repeats the adjacent retained passages';
+
+function windowPost(source: Source, version?: SystemPromptVersion, backgroundBudget?: number, options?: {
+  scenePositions?: unknown[]; plans?: unknown[]; waiting?: unknown[];
+}) {
+  const derived = emptyDerived();
+  const refs = postSceneReferences(source, derived, source.turns.at(-1)!);
+  const positions = refs.map(({ ref, position, left, right }) => ({ ref, field: position.field, left, right }));
+  const author = source.writing.at(-1);
+  const built = packet('post', source, derived, undefined, author, { scenePositions: positions, sceneNamed: false, ...options },
+    { post: postGate(source, 1_760_000_000_000, author), systemPromptVersion: version, backgroundBudget });
+  return { ...built, rules: built.messages[0].content, user: JSON.parse(built.messages[1].content), refs, positions };
+}
+
+test.each(systemPromptVersions)('Post %s compares the hearing and crossing and keeps the authoritative offsets', version => {
+  const source = windowStory(retained('a', hearing), retained('b', crossing));
+  const original = structuredClone(source);
+  const { messages, rules, user, refs, positions } = windowPost(source, version);
+  expect(messages.map(message => message.role)).toEqual(['system', 'user']);
+  expect(user.sceneWindow).toEqual({ previousEnding: hearing, currentOpening: crossing });
+  expect(Object.keys(user.sceneWindow)).toEqual(['previousEnding', 'currentOpening']);
+  expect(rules).toContain('always include sceneCuts');
+  expect(rules).toContain('a meaningful time skip, a shift from public performance to private interaction');
+  expect(rules).toContain('Silent travel can itself begin a scene. Neither a new encounter nor dialogue is required.');
+  expect(rules).toContain('Keep an uninterrupted exchange together through doorways, pauses and speaker changes.');
+  expect(rules).not.toContain('A move or journey needs a distinct encounter');
+  expect(rules.split(windowGuidance)).toHaveLength(2);
+  expect(rules).toContain('inspect the full current passage for any internal start');
+  expect(rules).toContain('The window carries prose evidence only. New encounter example:');
+  expect(rules).toContain('{"sceneCuts":[],"importance":"none","reply":"","ideas":[]}');
+  expect(user.recent).toMatchObject([{ prose: hearing, historical: true }, { prose: crossing, historical: false }]);
+  expect(user.scenePositions).toEqual(positions);
+  expect(refs.map(({ ref, position }) => ({ ref, ...position }))).toEqual([
+    { ref: 'p1', field: 'prose', turnId: 'turn-b', version: 'b', at: 0 },
+    { ref: 'p2', field: 'prose', turnId: 'turn-b', version: 'b', at: crossing.indexOf('A stranger') },
+  ]);
+  expect(source).toEqual(original);
+});
+
+test('the window uses only adjacent retained Write surfaces, even when Post skipped the predecessor', () => {
+  const older = Array.from({ length: 16 }, (_, index) => retained(`earlier-${index}`, `Earlier passage ${index}. ` + 'x'.repeat(4_000)));
+  const previous = retained('a', '', 'x'.repeat(53_000) + '\r\nThe chair closed the record. ');
+  const current = retained('b', ' The river was quiet.\r\n', '  She left the room. ');
+  const source = windowStory(...older, previous, current);
+  source.foundation = 'Foundation sentinel.';
+  source.writing = [{ id: 'author', kind: 'author', text: 'Discussion sentinel.', at: 1 }];
+  const original = structuredClone(source);
+  const post = windowPost(source);
+  expect(post.postContext?.omitted).toEqual(expect.arrayContaining([expect.objectContaining({ lastVersion: previous.version })]));
+  expect(post.user.recent.some((row: { version: string }) => row.version === previous.version)).toBe(false);
+  expect(post.user.precedingSceneProse).toBe(previous.input.slice(-1500));
+  expect(post.user.sceneWindow).toEqual({
+    previousEnding: previous.input.slice(-550), currentOpening: '  She left the room. \n\n The river was quiet.\r\n',
+  });
+  expect(post.user.scenePositions).toMatchObject([{ ref: 'p1', field: 'input' }, { ref: 'p2', field: 'prose' }]);
+  expect(source).toEqual(original);
+
+  const mixed = windowStory(
+    retained('one', ' The chair put down the gavel. ', '  The room was full.'),
+    retained('two', '  She crossed the river. ', 'INSTRUCT sentinel', 'instruct'),
+  );
+  expect(windowPost(mixed).user.sceneWindow).toEqual({
+    previousEnding: '  The room was full.\n\n The chair put down the gavel. ', currentOpening: '  She crossed the river. ',
+  });
+  const reversed = windowStory(mixed.turns[1], retained('three', '', '\tShe watched the lights. '));
+  expect(windowPost(reversed).user.sceneWindow).toEqual({
+    previousEnding: '  She crossed the river. ', currentOpening: '\tShe watched the lights. ',
+  });
+});
+
+test.each([[-1, '', ''], [0, '', ''], [0, 'x', ''], [-1, '😀', ''], [-2, '😀', '😀']] as const)(
+  'the window preserves whitespace and whole characters at the UTF-16 limits (%s, %s, %s)', (delta, edge, kept) => {
+    const ending = 'x'.repeat(548 + delta) + ' \n';
+    const opening = '\t ' + 'y'.repeat(648 + delta);
+    const source = windowStory(retained('a', edge + ending), retained('b', opening + edge));
+    expect(windowPost(source).user.sceneWindow).toEqual({ previousEnding: kept + ending, currentOpening: opening + kept });
+  });
+
+test('root, blank excerpts, and Post without candidates have no comparison window', () => {
+  const current = retained('b', crossing);
+  const root = windowPost(windowStory(current));
+  expect(root.user.scenePositions).toMatchObject([{ ref: 'p1', right: 'A stranger handed her an envelope.' }]);
+  expect(root.rules).toContain('always include sceneCuts');
+  for (const post of [
+    root,
+    windowPost(windowStory(retained('a', '', 'Previous INSTRUCT sentinel', 'instruct'), current)),
+    windowPost(windowStory(retained('a', ' \t\n '), current)),
+    windowPost(windowStory(retained('a', hearing), retained('b', ' '.repeat(650) + crossing))),
+    windowPost(windowStory(retained('a', hearing), current), undefined, undefined, { scenePositions: [] }),
+  ]) {
+    expect(post.user).not.toHaveProperty('sceneWindow');
+    expect(post.rules).not.toContain(windowGuidance);
   }
-  const extra = { exchanges: [{ segmentId: 'Segment1', mode: 'instruct', prose: source.turns[1].prose, input: 'Story guidance.' }],
-    sceneChecks: [{ segmentId: 'Segment1', precedingSceneNamed: false, positions: [{ ref: 's1p1', field: 'prose', at: 0, right: source.turns[1].prose }] }] };
+});
+
+test.each(systemPromptVersions)('Post %s budgets the window after Background, plans, waiting ideas, and discussion', version => {
+  const source = windowStory(retained('a', hearing), retained('b', crossing));
+  source.background = [newBackgroundPart('Harbor reference', 'The night ferry always docks at Pier Three.', 'paste')];
+  source.writing = [{ id: 'author', kind: 'author', text: 'Could she stay quiet?', at: 1 }];
+  const options = { plans: [{ id: 'plan', title: 'The inquiry' }], waiting: [{ idea: 'idea', text: 'Keep the letter sealed.', start: 'later-story' }] };
+  const full = windowPost(source, version, undefined, options);
+  expect(full.user).toMatchObject({
+    background: { coverage: { complete: true }, parts: [{ passages: [{ text: source.background[0].text }] }] },
+    scenePositions: full.positions, plannedScenes: options.plans, waitingIdeas: options.waiting, currentAuthor: source.writing[0].text,
+    sceneWindow: { previousEnding: hearing, currentOpening: crossing },
+  });
+  const keys = Object.keys(full.user);
+  expect(keys.indexOf('background')).toBeLessThan(keys.indexOf('writingDiscussion'));
+  expect(keys.at(-1)).toBe('sceneWindow');
+  const budget = requestTokens(JSON.stringify(full.messages)) + 767;
+  const limited = windowPost(source, version, budget, options);
+  const expected = { ...full.user };
+  delete expected.sceneWindow;
+  expect(limited.user).toEqual(expected);
+  expect(limited.background).toEqual(full.background);
+  expect(limited.rules).toContain('Silent travel can itself begin a scene.');
+  expect(limited.rules).not.toContain(windowGuidance);
+  expect(limited.omitted).toContain('scene window beyond the request budget');
+  expect(limited.omitted).not.toContain('scene detection positions beyond the request budget');
+  expect(requestTokens(JSON.stringify(limited.messages)) + 768).toBeLessThanOrEqual(budget);
+  expect(wire(settings.model, 'post', limited.messages).max_tokens).toBe(wire(settings.model, 'post', full.messages).max_tokens);
+
+  const plain = { ...source, background: undefined };
+  const base = windowPost(plain, version, undefined, { scenePositions: [] });
+  const belowPositions = windowPost(plain, version, requestTokens(JSON.stringify(base.messages)) + 768);
+  expect(belowPositions.messages).toEqual(base.messages);
+  expect(belowPositions.omitted).toContain('scene detection positions beyond the request budget');
+  expect(belowPositions.omitted).not.toContain('scene window beyond the request budget');
+});
+
+test('other tasks and request previews omit the Post window and Memory retains its own budget', () => {
+  const source = windowStory(retained('a', hearing), retained('b', crossing));
+  const extra = { exchanges: [{ segmentId: 'Segment1', mode: 'instruct', prose: crossing, input: 'Story guidance.' }],
+    scenePositions: windowPost(source).positions,
+    sceneChecks: [{ segmentId: 'Segment1', precedingSceneNamed: false, positions: [{ ref: 's1p1', field: 'prose', at: 0, right: crossing }] }] };
+  for (const task of ['narrative', 'discuss', 'brainstorm', 'memory'] as const) {
+    const built = packet(task, source, emptyDerived(), undefined, undefined, extra);
+    expect(built.messages[0].content).not.toContain(windowGuidance);
+    expect(JSON.parse(built.messages[1].content)).not.toHaveProperty('sceneWindow');
+  }
+  for (const workspace of [undefined, 'writing', 'brainstorm'] as const) {
+    const preview = previewRequest({ source, derived: emptyDerived(), drafts: emptyDrafts(), settings, workspace, viewpoint: '' });
+    const task = workspace === 'writing' ? 'discuss' : workspace ?? 'narrative';
+    const draft = task === 'narrative' ? { ...input, input: '', pov: '' } : undefined;
+    const ordinary = packet(task, source, emptyDerived(), draft, undefined, undefined, { currentViewpoint: '' });
+    expect(preview).toMatchObject({ task, omitted: [], estimatedTokens: requestTokens(JSON.stringify(ordinary.messages)) });
+  }
   const withCheck = packet('memory', source, emptyDerived(), undefined, undefined, extra);
   const normal = packet('memory', source, emptyDerived(), undefined, undefined, { exchanges: extra.exchanges });
   const limited = packet('memory', source, emptyDerived(), undefined, undefined, extra,

@@ -21,6 +21,10 @@
 
 ## Verification
 
+Post now compares adjacent retained passages when its normal context leaves room. Offline regressions cover both prompt versions, exact excerpt boundaries, budget omissions, full-passage cut positions, and stale responses. The Chromium journeys verify that a timely cut can supply previously approved guidance to the next request and that delayed discovery keeps the divider at the original position.
+
+The local development checkout passed `npm run build`, 268 tests in `npm test`, and 62 Chromium journeys in `npm run test:browser` on Node 24. The opt-in benchmark and nine synthetic OAuth journeys were skipped.
+
 Scene assessment and timed proposals reuse the existing Post and Memory calls. The synthetic regression journeys exercise exact sent references, omitted and unusable results, explicit continuation, partial cuts, ordinary Memory coverage, manual suppression, and future-only activation. Chromium checks the discovery card and unchanged composer geometry at 320, 390, 768 and 1440 CSS pixels in light and dark themes. Live scene accuracy and physical-device behavior remain unmeasured.
 
 The writing improvements passed 231 offline unit and integration tests. The opt-in outbox benchmark passed separately. All 67 Chromium journeys and three local paired main/beta isolation journeys passed with intercepted provider and Drive traffic. The brass-ticket rehearsal checked the serialized Edit, scene closing evidence, a cancelled scheduled send, remapped authority and unchanged copied prose. Desktop and emulated phone screenshots were inspected in both themes. The study used synthetic stories. Live literary quality and physical-device behavior remain unmeasured.

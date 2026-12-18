@@ -122,7 +122,8 @@ test.each(scenarios)('$task with $length context admits an intercepted response 
     expect(request).toMatchObject({ model: 'google-gemma-4-31b-it', reasoning: { enabled: false }, stream: false, max_tokens: 8192 });
     const [system, user] = request.messages.map(message => message.content);
     const data = JSON.parse(user);
-    expect(Object.keys(data).slice(-2)).toEqual([discussion, 'currentAuthor']);
+    const ending = scenario.task === 'post' ? [discussion, 'currentAuthor', 'sceneWindow'] : [discussion, 'currentAuthor'];
+    expect(Object.keys(data).slice(-ending.length)).toEqual(ending);
     expect(data[discussion].filter((item: { speaker: string }) => item.speaker !== 'epoch').at(-1)).toMatchObject({ speaker: 'partner', text: scenario.prior ?? futureReferent });
     expect(data.currentAuthor).toBe(scenario.author);
     expect(data.memory).toEqual(derived.batches[0].notes);
@@ -133,7 +134,7 @@ test.each(scenarios)('$task with $length context admits an intercepted response 
     expect(trace).toMatchObject({ outcome: 'admitted', response, omitted: [] });
     if (scenario.length === 'long') {
       expect(estimatedTokens(system + user)).toBeGreaterThan(13_000);
-      expect(estimatedTokens(system + user)).toBeLessThan(21_000);
+      expect(estimatedTokens(system + user)).toBeLessThan(scenario.task === 'post' ? 21_500 : 21_000);
       expect(trace.background).toMatchObject({ complete: true, supplied: 83, total: 83, omittedBriefSections: 0, excludedBriefSections: 0 });
       expect(data.backgroundBrief.sections).toHaveLength(2);
       expect(data.writingDiscussion.concat(data.workingDiscussion ?? [])).toContainEqual(expect.objectContaining({ text: expect.stringContaining('doubts the spring trade figures') }));

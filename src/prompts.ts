@@ -244,6 +244,21 @@ function participationInstructions(gate: PostGate) {
   return `${conversation} For a nonempty reply provide a top-level importance field. Rate the reply's value to the author as none (nothing useful), trivial (filler), worthwhile (a small meaningful reaction), interesting (a distinctive contribution), important (particularly valuable now), or critical (needs immediate attention). Leave reply empty when conversation would add nothing. You can still offer an idea. ${ideas}`;
 }
 
+const sceneCriteria = ' When scenePositions are supplied, always include sceneCuts, even with no reply or ideas. Compare the end of the preceding passage with the opening, then look inside the new passage. Think like a fiction editor. Start a scene at the earliest supplied position establishing a substantially different setting after a jump, a meaningful time skip, a shift from public performance to private interaction, or a new activity after an encounter ends. Silent travel can itself begin a scene. Neither a new encounter nor dialogue is required. The same viewpoint and tension can continue across a break. Keep an uninterrupted exchange together through doorways, pauses and speaker changes. Do not split one continuous journey into stages without a new dramatic situation. Ignore predictions, plans and recalled events. If evidence is weak, return []. Use listed refs once each. Name the new scene only if clear. For an unnamed preceding scene give a short concrete previousTitle grounded in past prose. Do not announce the break in your reply.';
+const sceneExamples = ' New encounter example: {"sceneCuts":[{"ref":"p1","previousTitle":"The hearing","title":"The night ferry"}],"importance":"worthwhile","reply":"The silence gives her room to think.","ideas":[]}. Continuation example: {"sceneCuts":[],"importance":"none","reply":"","ideas":[]}.';
+const windowGuidance = ' sceneWindow repeats the adjacent retained passages for the initial comparison. Compare previousEnding with currentOpening, then inspect the full current passage for any internal start. Use only refs in scenePositions for cuts. The window carries prose evidence only.';
+
+function adjacentSceneWindow(source: Source) {
+  const previous = source.turns.at(-2);
+  const current = source.turns.at(-1);
+  if (!previous || !current) return;
+  const retained = (turn: Source['turns'][number]) =>
+    turn.mode === 'write' && turn.input ? [turn.input, turn.prose].filter(Boolean).join('\n\n') : turn.prose;
+  const previousEnding = retained(previous).slice(-550).replace(/^[\uDC00-\uDFFF]/u, '');
+  const currentOpening = retained(current).slice(0, 650).replace(/[\uD800-\uDBFF]$/u, '');
+  if (previousEnding.trim() && currentOpening.trim()) return { previousEnding, currentOpening };
+}
+
 export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Source, derived: Derived, input?: Drafts['retry'], current?: Message, extra?: unknown,
   context?: { post?: PostGate; observation?: string; revision?: EditorialRequest; revisionTurn?: string; currentViewpoint?: string; briefCandidate?: BriefCandidate;
     adaptationDiscussion?: { coverage: string; sections: { title: string; text: string }[] }; backgroundBudget?: number; characterBackground?: boolean;
@@ -433,14 +448,16 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
   }
   if (task === 'narrative' || task === 'post' || task === 'discuss' || task === 'brainstorm') {
     const budget = context?.backgroundBudget ?? fallbackBackgroundInputBudget;
+    let windowOffset: number | undefined;
     const postExtras = task === 'post' ? extra as { scenePositions?: unknown[]; waiting?: unknown[]; plans?: unknown[]; sceneNamed?: boolean } | undefined : undefined;
     if (postExtras?.scenePositions?.length) {
-      const instruction = ' When scenePositions are supplied, always include sceneCuts, even with no reply or ideas. In recent, compare the preceding ending (precedingSceneProse if needed) with the current opening, then look for breaks within the passage. Choose the earliest listed position where a new dramatic situation is established. A jump in time or place into a different encounter, a public hearing giving way to a private reckoning, or a new objective after the old encounter ends can mark a break. Viewpoint and tension can carry across a break. Keep a continuous exchange together through doorways, speakers, pauses and movement. A move or journey needs a distinct encounter to qualify. Plans, predictions and recollections never count. If evidence is weak, return []. Use listed refs once each. Name the new scene only if clear. For an unnamed preceding scene give a short concrete previousTitle grounded in past prose. Do not announce the break in your reply. New encounter example: {"sceneCuts":[{"ref":"p1","previousTitle":"The hearing","title":"The night ferry"}],"importance":"worthwhile","reply":"The silence gives her room to think.","ideas":[]}. Continuation example: {"sceneCuts":[],"importance":"none","reply":"","ideas":[]}.';
+      const instruction = sceneCriteria + sceneExamples;
       const preceding = source.turns.at(-2);
       const precedingSceneProse = preceding && (accumulated ? !accumulated.recent.some(row => row.version === preceding.version && row.prose.trim()) : !recent.at(-2)?.prose.trim())
         ? (preceding.prose || (preceding.mode === 'write' ? preceding.input : '')).slice(-1500) : undefined;
       const packet = { ...(data as Record<string, unknown>), scenePositions: postExtras.scenePositions, precedingSceneProse, precedingSceneNamed: postExtras.sceneNamed };
       if (requestTokens(JSON.stringify(prepared(system + instruction, packet).messages)) + 768 <= budget) {
+        windowOffset = system.length + sceneCriteria.length;
         system += instruction;
         data = packet;
       } else omitted.push('scene detection positions beyond the request budget');
@@ -482,6 +499,18 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
       const { writingDiscussion, workingDiscussion, currentAuthor, ...reference } = material.data;
       data = { ...reference, writingDiscussion, workingDiscussion, currentAuthor };
     } else data = material.data;
+    // Duplicate evidence only after the normal selection of background, plans and timing data.
+    if (windowOffset !== undefined && material.system.startsWith(system)) {
+      const sceneWindow = adjacentSceneWindow(source);
+      if (sceneWindow) {
+        const instructions = material.system.slice(0, windowOffset) + windowGuidance + material.system.slice(windowOffset);
+        const candidate = prepared(instructions, { ...(data as Record<string, unknown>), sceneWindow }, accumulated?.context);
+        if (requestTokens(JSON.stringify(candidate.messages)) + 768 <= budget) {
+          return { ...candidate, background: material.background };
+        }
+        omitted.push('scene window beyond the request budget');
+      }
+    }
     return { ...prepared(material.system, data, accumulated?.context), background: material.background };
   }
   return prepared(system, data, accumulated?.context);

@@ -7,10 +7,11 @@ import { discussionSummary, showStorySetup, storySetupRevision } from '../src/pr
 import { activityKey, derivedKey, draftKey, LocalDatabase, Repository, sourceKey } from '../src/repository';
 import { Session } from '../src/session';
 import { CustomAuthorization } from '../src/customAuthorization';
-import { createCompletion, type Completion, type wire } from '../src/provider';
+import { createCompletion, wire, type Completion } from '../src/provider';
 import type { Prompt } from '../src/prompts';
 import type { ValidationIssue } from '../src/responseJson';
 import { copyPortableStory, decodeTransfer, encodeBackup, encodeLibrary, encodeTransfer } from '../src/transfer';
+import { newBackgroundPart, requestTokens } from '../src/background';
 
 const emptyPost = JSON.stringify({ reply: '', ideas: [], changes: [] });
 type ReleasedSegment = { segmentId: string; part: number; count: number; input: string; prose: string; precedingProse?: string };
@@ -2513,7 +2514,9 @@ test.each([
 ] as const)('ordinary Memory after %s Post admits independent notes and only checks unresolved passages', async (name, scene, fallback) => {
   const calls: { task: Task; data: Record<string, any> }[] = [];
   let forward = 0;
-  const crossing = 'At noon a clerk arrived on the roof to audit the signal log.';
+  const continuous = name === 'continues';
+  const previous = continuous ? 'The clerk argued with the operator as they reached the doorway.' : 'The operator closed the signal room and went home.';
+  const crossing = continuous ? 'They walked through it, still arguing over the same page.' : 'At noon a clerk arrived on the roof to audit the signal log.';
   const { session, local, repo, scope } = await story(async ({ task, messages }) => {
     const data = JSON.parse(messages[1].content);
     calls.push({ task, data });
@@ -2523,18 +2526,19 @@ test.each([
       : { reply: '', importance: 'none', sceneCuts: [] });
     const expected = data.releasedExchanges.find((item: ReleasedSegment) => item.prose === crossing);
     const check = data.sceneChecks?.find((item: { segmentId: string }) => item.segmentId === expected?.segmentId);
-    return JSON.stringify({ notes: expected ? [{ text: 'The clerk audited the log.', lasting: true }] : [],
+    return JSON.stringify({ notes: expected ? [{ text: 'The clerk handled the signal log.', lasting: true }] : [],
       ...(check && { sceneAssessments: name === 'wrong shape' ? { ignored: true } : [{ segmentId: check.segmentId,
         sceneCuts: [{ ref: check.positions[0].ref, title: 'The roof', previousTitle: 'The signal room' }] }] }) });
   }, true);
   try {
-    await session.appendPassage('The operator closed the signal room and went home.');
+    await session.appendPassage(previous);
     await session.sendNarrative();
     const releasedLater = session.snapshot.source!.turns.at(-1)!;
     await vi.waitFor(() => expect(calls.filter(call => call.task === 'memory')).toHaveLength(1), { timeout: 4600 });
     expect(calls[0].task).toBe('narrative');
     expect(calls[1].task).toBe('post');
     expect(calls[1].data.scenePositions[0].right).toBe(crossing);
+    expect(calls[1].data.sceneWindow).toEqual({ previousEnding: previous, currentOpening: crossing });
     expect(session.snapshot.source!.writing.at(-1)?.proposals).toHaveLength(1);
     expect(calls[2].data).not.toHaveProperty('sceneChecks');
     expect(JSON.stringify(calls[2].data)).not.toContain(crossing);
@@ -2543,19 +2547,22 @@ test.each([
     const memories = calls.filter(call => call.task === 'memory');
     expect(memories).toHaveLength(2);
     expect(calls.map(call => call.task)).toEqual(['narrative', 'post', 'memory', 'narrative', 'post', 'memory']);
-    expect(memories[1].data.releasedExchanges[0].precedingProse).toContain('closed the signal room');
+    expect(memories[1].data.releasedExchanges[0].precedingProse).toBe(previous);
     expect(JSON.stringify(memories[1].data)).not.toContain('protected passage');
     expect(Boolean(memories[1].data.sceneChecks)).toBe(fallback);
     const saved = resolveScenes(session.snapshot.source!, session.snapshot.derived);
     if (fallback && name !== 'wrong shape') {
       expect(saved.ranges[1]).toMatchObject({ title: 'The roof', position: { version: releasedLater.version, at: 0 },
         late: { version: session.snapshot.source!.turns.at(-1)!.version } });
-    } else expect(saved.ranges[1]?.late).toBeUndefined();
+    } else if (continuous) expect(saved.ranges).toHaveLength(1);
+    else expect(saved.ranges[1]?.late).toBeUndefined();
+    expect((await repo.source(scope)).writing.filter(item => item.post === releasedLater.version).map(item => item.text))
+      .toEqual(['Let her turn the page slowly.']);
     const late = session.diagnostics.list().find(trace => trace.task === 'memory')!;
     const exported = session.diagnostics.copy(late.chain, false);
-    expect(exported).not.toMatch(/clerk|signal room|protected passage/);
+    expect(exported).not.toMatch(/clerk|signal room|protected passage/i);
     expect(automaticNotes(session.snapshot.source!, session.snapshot.derived)).toEqual(expect.arrayContaining([
-      expect.objectContaining({ text: 'The clerk audited the log.' })]));
+      expect.objectContaining({ text: 'The clerk handled the signal log.' })]));
     expect((await repo.read<import('../src/domain').Derived>(derivedKey(scope))).sceneObservations?.find(item => item.version === releasedLater.version)?.assessment)
       .toBe(fallback ? 'closed' : name);
     const id = saved.ranges[1]?.id;
@@ -2563,6 +2570,98 @@ test.each([
     await vi.waitFor(() => expect(resolveScenes(session.snapshot.source!, session.snapshot.derived).ranges[1]?.id).toBe(id));
   } finally { await session.lock(); local.db.close(); }
 }, 12_000);
+
+test.each([false, true])('Post admits both full-field cuts with constrained Background: %s', async constrained => {
+  const previous = 'The chair closed the hearing. ' + 'The staff put away the minutes. '.repeat(20);
+  const opening = 'She walked out beside Iona. ';
+  const middle = 'In her cabin she set down the papers and ' + 'watched the lights fade over the water and '.repeat(18) + 'waited.';
+  const later = 'At dawn the night clerk unlocked the archive.';
+  const passage = opening + middle + '\n\n' + later;
+  const calls: Task[] = [];
+  let sent: Prompt | undefined;
+  const { session, local, repo, scope } = await story(async ({ task, messages }) => {
+    calls.push(task);
+    if (task === 'narrative') return passage;
+    if (task !== 'post') return '{"notes":[]}';
+    sent = messages;
+    return JSON.stringify({ reply: '', sceneCuts: [{ ref: 'p3', title: 'The archive' }, { ref: 'p2', title: 'The cabin' }] });
+  });
+  try {
+    await session.appendPassage(previous);
+    if (constrained) {
+      const settings = session.snapshot.globals.settings;
+      await session.settings({ ...settings, model: { ...settings.model, id: 'synthetic-model' } });
+      await session.changeSource(source => ({ ...source,
+        background: [newBackgroundPart('Harbor reference', ('The tide leaves shells on the lower steps. '.repeat(4) + '\n\n').repeat(500), 'paste')],
+      }));
+    }
+    await session.sendNarrative();
+    await vi.waitFor(() => expect(sent).toBeDefined(), { timeout: 4000 });
+    const data = JSON.parse(sent![1].content);
+    expect(data.scenePositions).toMatchObject([{ ref: 'p1', field: 'prose', right: expect.stringContaining(opening) },
+      { ref: 'p2', field: 'prose', right: expect.stringContaining('In her cabin') }, { ref: 'p3', field: 'prose', right: later }]);
+    await vi.waitFor(() => expect(session.busy('post')).toBe(false), { timeout: 4000 });
+    const trace = session.diagnostics.list().find(record => record.task === 'post')!;
+    expect(trace.outcome).toBe('admitted');
+    expect(trace.scenes).toMatchObject([{ stage: 'post', outcome: 'detected', candidates: 3, sent: 3, committed: 2 }]);
+    const diagnostic = (trace.request as { messages: [{ content: string }, { content: typeof data }] }).messages;
+    expect(diagnostic[1].content.scenePositions).toEqual(data.scenePositions);
+    expect(diagnostic[1].content.sceneWindow).toEqual(data.sceneWindow);
+    expect(trace.estimatedInput).toBe(requestTokens(JSON.stringify(wire(session.snapshot.globals.settings.model, 'post', sent!))));
+    if (constrained) {
+      expect(data.background.coverage.complete).toBe(false);
+      expect(trace.omitted).toContain('scene window beyond the request budget');
+      expect(data).not.toHaveProperty('sceneWindow');
+      expect(sent![0].content).not.toContain('sceneWindow repeats');
+    } else {
+      expect(data.sceneWindow).toEqual({ previousEnding: previous.trimEnd().slice(-550), currentOpening: passage.slice(0, 650) });
+      expect(data.sceneWindow.currentOpening).not.toContain(later);
+    }
+    expect(passage.indexOf(later)).toBeGreaterThan(650);
+    expect(calls).toEqual(['narrative', 'post']);
+    const source = await repo.source(scope);
+    const [, turn] = source.turns;
+    const saved = resolveScenes(source, session.snapshot.derived);
+    expect(saved.ranges.slice(1).map(range => [range.title, range.position])).toEqual([
+      ['The cabin', { field: 'prose', at: opening.length, turnId: turn.id, version: turn.version }],
+      ['The archive', { field: 'prose', at: passage.indexOf(later), turnId: turn.id, version: turn.version }],
+    ]);
+    expect(saved.ranges.flatMap(range => range.spans).filter(span => span.position.version === turn.version)
+      .map(span => span.text).join('')).toBe(passage);
+    expect(turn.prose).toBe(passage);
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test.each(['removed', 'replaced'])('a held Post cut cannot publish after the assessed turn is %s', async change => {
+  const held: { finish?: (response: string) => void } = {};
+  let returned = false;
+  const previous = 'The hearing ended without a verdict.';
+  const passage = 'She took the night ferry alone.';
+  const { session, local, repo, scope } = await story(async ({ task, messages }) => {
+    if (task !== 'post') return task === 'narrative' ? passage : '{"notes":[]}';
+    expect(JSON.parse(messages[1].content).sceneWindow).toEqual({ previousEnding: previous, currentOpening: passage });
+    const response = await new Promise<string>(resolve => { held.finish = resolve; });
+    returned = true;
+    return response;
+  });
+  const stale = JSON.stringify({ reply: 'Let the silence linger.', importance: 'critical', sceneCuts: [{ ref: 'p1', title: 'Night crossing' }] });
+  try {
+    await session.appendPassage(previous);
+    await session.sendNarrative();
+    await vi.waitFor(() => expect(held.finish).toBeDefined());
+    const obsolete = session.snapshot.source!.turns.at(-1)!;
+    if (change === 'removed') expect(await session.removeLatestTurn(session.removalPreview()!)).toBe(true);
+    else await session.editTurn(obsolete.version, '', 'She stayed in the hearing room.');
+    held.finish!(stale);
+    await vi.waitFor(() => expect(returned).toBe(true));
+    expect(session.diagnostics.list().find(trace => trace.task === 'post')?.outcome).toBe('cancelled or superseded');
+    const source = await repo.source(scope);
+    expect(resolveScenes(source, session.snapshot.derived).ranges).toHaveLength(1);
+    expect(source.writing).toEqual([]);
+    expect(source.turns.map(turn => turn.prose)).toEqual(change === 'removed' ? [previous] : [previous, 'She stayed in the hearing room.']);
+    expect(session.snapshot.derived.sceneObservations ?? []).toEqual([]);
+  } finally { held.finish?.(stale); await session.lock(); local.db.close(); }
+});
 
 test('split Memory keeps segment references local, preserves a later cut, and respects a concurrent manual decision', async () => {
   const calls: Record<string, any>[] = [];

@@ -1474,6 +1474,10 @@ test('The brass ticket crosses library, revisions, scenes, scheduling and Diagno
     return value;
   });
   expect(copied).toBe(transition);
+  expect(calls.filter(call => call.task === 'post').at(-1)!.data.sceneWindow).toEqual({
+    previousEnding: 'Mira’s wrist was splinted. Jo alone heard a rumor about Tomas.',
+    currentOpening: 'A quiet kitchen.\n\n' + transition,
+  });
   const edit = calls.filter(call => call.task === 'narrative').at(-1)!.data;
   expect(edit.revision).toMatchObject({ earlierAttempts: [{ reply: 'A detective walked into the kitchen.', feedback: 'Keep the two alone.' }],
     previousReply: 'They embraced and made peace.', instructions: 'Leave the argument unresolved.' });
@@ -1545,6 +1549,60 @@ test('The brass ticket crosses library, revisions, scenes, scheduling and Diagno
   await expect(editor).toBeHidden();
 });
 
+test('a timely opening cut marks the silent crossing and supplies the next eligible request', async ({ page }) => {
+  const hearing = 'The chair dismissed the hearing.';
+  const crossing = 'On the ferry she sat alone.';
+  const continuation = 'The harbor lights dimmed.';
+  const idea = 'Let her count the harbor lights.';
+  const calls: { task: string; data: Record<string, any> }[] = [];
+  let forward = 0;
+  await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/, async route => {
+    if (!route.request().url().startsWith('https://api.venice.ai/')) return route.abort();
+    const { messages, stream } = route.request().postDataJSON();
+    const system = messages[0].content as string;
+    const data = JSON.parse(messages[1].content);
+    const task = stream ? 'narrative' : system.startsWith('Interpret the supplied') ? 'memory' : system.includes('After writing') ? 'post' : 'discuss';
+    calls.push({ task, data });
+    const result = task === 'narrative' ? (++forward === 1 ? crossing : continuation)
+      : JSON.stringify(task === 'discuss' ? { reply: '', ideas: [{ text: `next-scene: ${idea}` }] }
+        : task === 'memory' ? { notes: [] }
+          : { reply: '', sceneCuts: forward === 1 ? [{ ref: 'p1', previousTitle: 'The hearing', title: 'The night ferry' }] : [] });
+    await route.fulfill({ json: { choices: [{ message: { content: result }, finish_reason: 'stop' }] } });
+  });
+  await setup(page, 'The night ferry');
+  await addPassage(page, hearing);
+  const story = page.getByTestId('story-pane');
+  const coauthor = page.getByTestId('coauthor-pane');
+  await coauthor.getByLabel('Writing Coauthor draft').fill('What can she do in the next scene?');
+  await coauthor.getByRole('button', { name: 'Discuss', exact: true }).click();
+  await coauthor.getByRole('button', { name: 'Activate next scene' }).click();
+  await expect(coauthor.getByText('Scheduled for next scene · 3 turns')).toBeAttached();
+
+  await story.locator('.submit').click();
+  const card = coauthor.locator('.scene-change-card');
+  await expect(card).toHaveCount(1);
+  await expect(card.getByText('Scene change detected', { exact: true })).toBeAttached();
+  await expect(card).toContainText('The hearing');
+  await expect(card).toContainText('The night ferry');
+  const divider = story.getByRole('separator', { name: 'The night ferry' });
+  await expect(divider).toBeAttached();
+  expect(await divider.evaluate(element => [element.previousSibling?.textContent, element.nextSibling?.textContent]))
+    .toEqual([undefined, crossing]);
+  expect(calls.find(call => call.task === 'post')?.data).toMatchObject({
+    sceneWindow: { previousEnding: hearing, currentOpening: crossing },
+    scenePositions: [{ ref: 'p1', field: 'prose', left: '', right: crossing }],
+  });
+
+  await expect.poll(() => calls.filter(call => call.task === 'memory').length).toBe(1);
+  await story.locator('.submit').click();
+  await expect(story.getByText(continuation)).toBeVisible();
+  await expect.poll(() => calls.filter(call => call.task === 'post').length).toBe(2);
+  await expect.poll(() => calls.filter(call => call.task === 'memory').length).toBe(2);
+  expect(calls.filter(call => call.task === 'narrative').map(call => call.data.activeIdeas)).toEqual([[], [idea]]);
+  expect(calls.filter(call => call.task === 'memory').every(call => !call.data.sceneChecks && !call.data.sceneWindow)).toBe(true);
+  await expect(card).toHaveCount(1);
+});
+
 test('late scene discovery keeps the proposal, story divider and current reading position separate', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const first = 'At noon a records clerk met Mina on the roof to inspect the signal log.';
@@ -1601,6 +1659,10 @@ test('late scene discovery keeps the proposal, story divider and current reading
     await expect(story.getByText(second)).toBeVisible();
     await expect.poll(() => calls.some(call => call.task === 'memory' && call.data.sceneChecks)).toBe(true);
     expect(calls.filter(call => call.task === 'narrative').map(call => call.data.activeIdeas)).toEqual([[], []]);
+    expect(calls.filter(call => call.task === 'post').map(call => call.data.sceneWindow)).toEqual([
+      { previousEnding: 'The keeper closed the signal room for the night.', currentOpening: first },
+      { previousEnding: first, currentOpening: second },
+    ]);
     await draft.fill('Hold this unsent discussion.');
     await draft.evaluate((element: HTMLTextAreaElement) => element.setSelectionRange(5, 10));
     await reading.evaluate(element => { element.scrollTop = 0; });
