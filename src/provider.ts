@@ -48,7 +48,7 @@ function completionBody(model: Model, messages: Prompt, stream: boolean, maxToke
   };
 }
 
-export type Usage = { input?: number; output?: number; costUsd?: number };
+export type Usage = { input?: number; output?: number; cachedInput?: number; costUsd?: number; cost?: { amount: number; currency: string } };
 export type CustomDispatch = { endpoint: string; check: (endpoint: string, key: string) => void };
 type Options = { custom?: CustomDispatch; model: Model; task: Task; key: string; messages: Prompt; signal: AbortSignal;
   onText?: (text: string) => void; onUsage?: (usage: Usage) => void; onDispatch?: () => void };
@@ -57,11 +57,14 @@ export type Completion = (options: Options) => Promise<string>;
 const trackedCompletions = new WeakSet<Completion>();
 export const tracksProviderDispatch = (complete: Completion) => trackedCompletions.has(complete);
 export class IncompleteStructuredResponse extends Error {}
+export class ProviderHttpError extends Error {
+  constructor(readonly status: number, model: Model) { super(providerHttpStatus(status, model)); }
+}
 export class MissingAIConnection extends Error {
   constructor(message = 'Add an API key in Settings to use Coauthor') { super(message); }
 }
 type WireResponse = {
-  error?: unknown; cost?: { usd?: unknown }; usage?: { prompt_tokens?: unknown; completion_tokens?: unknown; cost?: unknown; currency?: unknown };
+  error?: unknown; cost?: { usd?: unknown }; usage?: { prompt_tokens?: unknown; completion_tokens?: unknown; cost?: unknown; currency?: unknown; prompt_tokens_details?: { cached_tokens?: unknown } };
   choices?: { finish_reason?: string | null; message?: { content?: unknown }; delta?: { content?: unknown } }[];
 };
 export const visibleText = (text: string) => text.replace(/<(?:think|thinking|reasoning)\b[^>]*>[\s\S]*?(?:<\/(?:think|thinking|reasoning)>|$)/gi, '')
@@ -112,48 +115,72 @@ const connectionTestPrompt: Prompt = [{ role: 'user', content: 'This is a connec
 const invalidTestResponse = 'Connected, but the model did not return the expected JSON.';
 const unreachableProvider = 'Could not reach the provider to complete the test. Try again.';
 
-export async function testAIConnection(model: Model, key: string, signal: AbortSignal, fetcher: typeof fetch = fetch, custom?: CustomDispatch): Promise<string> {
+export const connectionTestAllowance = 128;
+export const connectionTestBody = (model: Model) => completionBody(model, connectionTestPrompt, false, connectionTestAllowance);
+type TestOutcome = 'completed' | 'invalid payload' | 'timeout' | 'cancelled' | 'network failure' | 'skipped' | `HTTP ${number}`;
+export async function testAIConnection(model: Model, key: string, signal: AbortSignal, fetcher: typeof fetch = fetch, custom?: CustomDispatch,
+  observer?: { begin: () => void; usage: (usage: Usage) => void; result: (outcome: TestOutcome) => void }): Promise<string> {
   const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+  let outcome: TestOutcome = 'invalid payload';
   try {
     requestSignal.throwIfAborted();
-    const response = await requestCompletion(fetcher, model, key, completionBody(model, connectionTestPrompt, false, 128), requestSignal, custom);
+    const response = await requestCompletion(fetcher, model, key, connectionTestBody(model), requestSignal, custom, observer?.begin);
     requestSignal.throwIfAborted();
     if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
+      outcome = `HTTP ${response.status}`;
+      await errorUsage(response, model, observer?.usage);
       return providerHttpStatus(response.status, model);
     }
     try {
       const payload: WireResponse = await response.json();
       requestSignal.throwIfAborted();
+      reportedUsage(payload, model, observer?.usage);
       if (!payload || !Array.isArray(payload.choices)) return invalidTestResponse;
       const choice = completionChoice(payload);
       const content = choice?.message?.content;
       if (typeof content !== 'string' || (choice?.finish_reason != null && choice.finish_reason !== 'stop')) return invalidTestResponse;
       const parsed: unknown = JSON.parse(visibleText(content).trim());
-      return parsed && typeof parsed === 'object' && Object.keys(parsed).length === 1 && 'status' in parsed && parsed.status === 'ok'
-        ? 'Connection and JSON response verified.' : invalidTestResponse;
+      if (!parsed || typeof parsed !== 'object' || Object.keys(parsed).length !== 1 || !('status' in parsed) || parsed.status !== 'ok') return invalidTestResponse;
+      outcome = 'completed';
+      return 'Connection and JSON response verified.';
     } catch (error) {
       if (requestSignal.aborted || error instanceof TypeError) throw error;
       return invalidTestResponse;
     }
   } catch (error) {
+    outcome = signal.aborted ? 'cancelled' : requestSignal.aborted ? 'timeout' : error instanceof MissingAIConnection ? 'skipped' : 'network failure';
     if (signal.aborted) return 'Test cancelled.';
     if (error instanceof MissingAIConnection) return error.message;
     return model.provider === 'custom' ? customNetworkFailure : unreachableProvider;
-  }
+  } finally { observer?.result(outcome); }
 }
 
 function reportedUsage(response: WireResponse, model: Model, capture?: (usage: Usage) => void) {
-  if (!capture) return;
+  if (!capture || !response) return;
   const { usage } = response;
   const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
   const input = count(usage?.prompt_tokens), output = count(usage?.completion_tokens);
   const usd = response.cost?.usd ?? ((typeof usage?.currency === 'string' && usage.currency.toUpperCase() === 'USD') ||
     (model.provider === 'openrouter' && usage?.currency == null) ? usage?.cost : undefined);
   const costUsd = typeof usd === 'number' && Number.isFinite(usd) && usd >= 0 ? usd : undefined;
-  if (input !== undefined || output !== undefined || costUsd !== undefined) capture({
+  const currency = typeof usage?.currency === 'string' && /^[A-Z]{3}$/iu.test(usage.currency) ? usage.currency.toUpperCase() : undefined;
+  const cost = currency && currency !== 'USD' && typeof usage?.cost === 'number' && Number.isFinite(usage.cost) && usage.cost >= 0
+    ? { amount: usage.cost, currency } : undefined;
+  const cached = count(usage?.prompt_tokens_details?.cached_tokens);
+  const cachedInput = cached !== undefined && input !== undefined && cached <= input ? cached : undefined;
+  if (input !== undefined || output !== undefined || costUsd !== undefined || cost || cachedInput !== undefined) capture({
     ...(input !== undefined && { input }), ...(output !== undefined && { output }), ...(costUsd !== undefined && { costUsd }),
+    ...(cost && { cost }), ...(cachedInput !== undefined && { cachedInput }),
   });
+}
+
+async function errorUsage(response: Response, model: Model, capture?: (usage: Usage) => void) {
+  if (!capture || !response.headers.get('content-type')?.includes('json') || Number(response.headers.get('content-length')) > 65536) {
+    void response.body?.cancel().catch(() => {});
+    return;
+  }
+  try { reportedUsage(await response.json(), model, capture); }
+  catch { /* The HTTP status remains the outcome even if its body is absent or unreadable. */ }
 }
 
 export function createCompletion(fetcher: typeof fetch = fetch): Completion {
@@ -163,8 +190,8 @@ export function createCompletion(fetcher: typeof fetch = fetch): Completion {
       AbortSignal.any([signal, AbortSignal.timeout(150_000)]), custom, onDispatch);
     signal.throwIfAborted();
     if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
-      throw new Error(providerHttpStatus(response.status, model));
+      await errorUsage(response, model, onUsage);
+      throw new ProviderHttpError(response.status, model);
     }
     if (task !== 'narrative' || !response.headers.get('Content-Type')?.includes('text/event-stream')) {
       const payload: WireResponse = await response.json();

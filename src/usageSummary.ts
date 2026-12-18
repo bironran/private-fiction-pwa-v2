@@ -2,10 +2,11 @@ import type { Task } from './domain';
 import type { Usage } from './provider';
 
 type Sample = { samples: number; sum: number };
-type Result = 'received' | 'failed' | 'cancelled';
+export type AttemptResult = 'received' | 'failed' | 'cancelled';
+export type DiagnosticTask = Task | 'connection-test';
 type TaskUsage = { attempts: number; received: number; failed: number; cancelled: number;
   input: Sample; output: Sample; usd: Sample; elapsed: Sample };
-export type UsageSummary = Partial<Record<Task, TaskUsage>>;
+export type UsageSummary = Partial<Record<DiagnosticTask, TaskUsage>>;
 
 const empty = (): TaskUsage => ({
   attempts: 0, received: 0, failed: 0, cancelled: 0, input: { samples: 0, sum: 0 }, output: { samples: 0, sum: 0 },
@@ -14,9 +15,9 @@ const empty = (): TaskUsage => ({
 
 const metrics = ['input', 'output', 'usd', 'elapsed'] as const;
 const counts = ['attempts', 'received', 'failed', 'cancelled'] as const;
-const tasks: Task[] = ['narrative', 'post', 'discuss', 'brainstorm', 'summary', 'memory', 'foundation', 'background-analysis'];
+const tasks: DiagnosticTask[] = ['narrative', 'post', 'discuss', 'brainstorm', 'summary', 'memory', 'foundation', 'background-analysis', 'instruction-analysis', 'connection-test'];
 
-export function countedAttempt(task: Task, result: Result, usage: Usage | undefined, elapsed: number): UsageSummary {
+export function countedAttempt(task: DiagnosticTask, result: AttemptResult, usage: Usage | undefined, elapsed: number): UsageSummary {
   const row = empty();
   row.attempts = 1;
   row[result] = 1;

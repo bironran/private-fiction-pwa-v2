@@ -250,7 +250,9 @@ test('Revise keeps independent drafts, targets the retained turn and recovers a 
   await submit('Restore turn').click();
   await expect(story.locator('.turn')).toHaveCount(1);
   await expect(story.getByText('Recover removed turn')).toHaveCount(0);
-  await expect(coauthor.getByRole('textbox')).toHaveValue('');
+  await expect(coauthor.getByRole('textbox')).toHaveValue('Independent Coauthor draft.');
+  await page.getByRole('button', { name: 'Use drafts', exact: true }).click();
+  await expect(story.getByLabel('Story draft')).toHaveValue('Independent instruction draft.');
   expect(mock.calls.filter(call => call.task === 'narrative' || call.task === 'post')).toHaveLength(callsBeforeRemoval);
 
   await submit('Add passage').click();
@@ -369,7 +371,6 @@ for (const format of ['Export story', 'Export library', 'Export encrypted backup
     await recovery.reload();
     await recovery.getByLabel('Vault passphrase').fill('v');
     await recovery.getByRole('button', { name: 'Unlock', exact: true }).click();
-    await recovery.getByRole('button', { name: 'The keeper’s map', exact: true }).click();
     await openMemory(recovery);
     await expect(recovery.getByRole('textbox', { name: 'From the story' })).toHaveValue('Orla folded the map.');
     await expect(recovery.getByLabel('Review Brainstorm summary')).toHaveValue('Keep the key as an unresolved possibility.');
@@ -622,11 +623,11 @@ test('story and generator removal requires confirmation and persists across unlo
   await removeAction.click();
   await confirmation.getByRole('button', { name: 'Remove', exact: true }).click();
   await expect(confirmation).toBeHidden();
-  await expect(page.getByText('Your library is empty.')).toBeVisible();
+  await expect(page.getByText('No stories here.')).toBeVisible();
   await page.reload();
   await page.getByLabel('Vault passphrase').fill(passphrase);
   await page.getByRole('button', { name: 'Unlock', exact: true }).click();
-  await expect(page.getByText('Your library is empty.')).toBeVisible();
+  await expect(page.getByText('No stories here.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Pier generator', exact: true })).toHaveCount(0);
   expect(fake.calls).toEqual([]);
 });
@@ -690,8 +691,7 @@ test('desktop writes, accepts, combines, recovers and reopens encrypted', async 
   await page.reload();
   await page.getByLabel('Vault passphrase').fill(passphrase);
   await page.getByRole('button', { name: 'Unlock' }).click();
-  await page.getByRole('button', { name: 'The salt map', exact: true }).click();
-  await expect(story).toHaveValue('');
+  await expect(story).toHaveValue('An unsent local line.');
   await expect(page.getByText('The signal flickered once.', { exact: false })).toHaveCount(2);
 });
 
@@ -709,7 +709,7 @@ test('Brainstorm retains epochs, saves an idea-only answer and shares the accept
   await page.getByLabel('Brainstorm draft').press('Control+Enter');
   await expect(page.getByRole('button', { name: /^Turn 1:/ })).toBeVisible();
   await expect(page.getByText('The brass key once belonged to a pilot.', { exact: true })).toBeVisible();
-  await expect(page.getByRole('region', { name: 'Ideas' }).getByText('Next few turns', { exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Ideas' }).getByText('3 turns', { exact: true })).toBeVisible();
   expect(fake.calls.filter(call => call.task === 'brainstorm')).toHaveLength(1);
   await expect(page.getByText('Summary recommended', { exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('brainstorm-summary-recommended.png') });
@@ -803,6 +803,7 @@ test('tests a key, resumes a rebuild after reload, and displays current foundati
   startScanner!();
   await page.getByLabel('Vault passphrase').fill(passphrase);
   await page.getByRole('button', { name: 'Unlock' }).click();
+  await page.getByRole('button', { name: 'Open library', exact: true }).click();
   await page.getByRole('button', { name: 'A canal crossing', exact: true }).click();
   await openMemory();
   await expect(inProgress).toBeDisabled();
@@ -865,6 +866,7 @@ test('follows the latest text in each transcript while Ideas and Memory stay put
   await atLatestText(conversation);
 
   await workspaces.getByRole('button', { name: 'Brainstorm' }).click();
+  await page.getByLabel('Add', { exact: true }).click();
   await page.getByRole('button', { name: 'Add idea' }).click();
   const addIdea = page.getByRole('dialog', { name: 'Add idea' });
   await addIdea.getByRole('textbox', { name: 'Idea' }).fill(paragraph);
@@ -1253,6 +1255,7 @@ test('phone keeps fixed geometry across combined labels, focus, dark theme and k
   const materialGeometry = await metrics();
   await expect(page.getByRole('button', { name: 'Ideas', exact: true })).toHaveCount(1);
   await expect(page.getByRole('button', { name: 'Memory', exact: true })).toHaveCount(1);
+  await ideas.getByLabel('Add', { exact: true }).tap();
   await ideas.getByRole('button', { name: 'Add idea', exact: true }).tap();
   const ideaEditor = page.getByRole('dialog', { name: 'Add idea' });
   const idea = 'Leave a lamp on the pier for the returning boats.';
@@ -1303,6 +1306,7 @@ test('a reusable project creates independent stories and the built shell reopens
   await page.reload();
   await page.getByLabel('Vault passphrase').fill(passphrase);
   await page.getByRole('button', { name: 'Unlock' }).click();
+  await page.getByRole('button', { name: 'Open library', exact: true }).click();
   await page.getByRole('button', { name: 'The lamp keeper', exact: true }).click();
   await expect(page.getByTestId('story-pane').getByText('The ferry passed the smallest island.', { exact: true })).toBeVisible();
 });
@@ -1346,7 +1350,7 @@ test('NanoGPT uses its preset for Test, streamed Narrative, Coauthor and admitte
   await page.reload();
   await page.getByLabel('Vault passphrase').fill(passphrase);
   await page.getByRole('button', { name: 'Unlock', exact: true }).click();
-  await page.getByRole('button', { name: 'NanoGPT station', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Writing', exact: true }).click();
   await expect(story.locator('.turn:not(.streaming)')).toHaveCount(2);
   await page.getByLabel('App menu').click();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
@@ -1358,6 +1362,7 @@ test('NanoGPT uses its preset for Test, streamed Narrative, Coauthor and admitte
 
 test('The brass ticket crosses library, revisions, scenes, scheduling and Diagnostics', async ({ page }, testInfo) => {
   test.setTimeout(60_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
   const calls: { task: string; data: Record<string, any> }[] = [];
   let hold: Promise<void> | undefined;
   let release = () => {};
@@ -1392,45 +1397,40 @@ test('The brass ticket crosses library, revisions, scenes, scheduling and Diagno
   await setup(page, 'Night crossing');
   await button('Open library').click();
   const shelf = page.getByRole('region', { name: 'Stories' });
-  await shelf.getByRole('button', { name: 'New folder' }).click();
-  await page.getByLabel('Folder name').fill('Drafts');
-  await button('Save folder').click();
   const actions = shelf.getByRole('button', { name: 'Library actions for Night crossing' });
+  await actions.hover();
   await actions.click();
-  await page.getByLabel('Move to').selectOption({ label: 'Drafts' });
+  await page.getByLabel('Move to').selectOption({ label: 'New folder…' });
+  await page.getByLabel('Folder name').fill('Drafts');
+  await button('Create and move').click();
   await actions.click();
   await button('Favorite').click();
-  await shelf.getByLabel('Folder').selectOption({ label: 'Drafts' });
+  await page.getByLabel('Folder', { exact: true }).selectOption({ label: 'Drafts' });
   await button('Night crossing').click();
   await page.getByLabel('App menu').click();
   await button('Settings').click();
-  await page.getByLabel('Recover unsent drafts on this device').click();
   await expect(page.getByLabel('Recover unsent drafts on this device')).toBeChecked();
   await page.keyboard.press('Escape');
   await addPassage(page, 'Mira’s wrist was splinted. Jo alone heard a rumor about Tomas.');
   const writing = page.getByRole('navigation', { name: 'Workspaces' });
   await writing.getByRole('button', { name: 'Brainstorm', exact: true }).click();
-  async function addIdea(text: string, options: { director?: boolean; timing?: string; replace?: string } = {}) {
-    await button('Add idea').click();
-    const editor = page.getByRole('dialog', { name: 'Add idea' });
-    if (options.director) await editor.getByLabel('Kind').selectOption('director');
+  async function addIdea(text: string, options: { director?: boolean; timing?: string; automatic?: boolean } = {}) {
+    await page.getByLabel('Add', { exact: true }).click();
+    await button(options.director ? 'Add director instructions' : 'Add idea').click();
+    const editor = page.getByRole('dialog', { name: options.director ? 'Add Director instructions' : 'Add idea' });
     await editor.locator('textarea[name="idea"]').fill(text);
     if (options.timing) {
-      await editor.getByText('When…', { exact: true }).click();
-      await editor.getByLabel('Start', { exact: true }).selectOption(options.timing);
-      if (options.timing === 'next-scene') {
-        await editor.getByLabel('Permission').selectOption('automatic');
-        await editor.getByLabel('Timeline').selectOption('few-turns');
-      }
+      await editor.getByLabel('Activate', { exact: true }).selectOption(options.timing);
+      if (options.automatic) await editor.getByLabel('Activate automatically when the scene begins').check();
+      await editor.getByLabel('Active for').selectOption('few-turns');
     }
-    if (options.replace) await editor.getByLabel('Replace when this starts').selectOption({ label: options.replace });
-    await editor.getByRole('button', { name: 'Save idea', exact: true }).click();
+    await editor.getByRole('button', { name: options.director ? 'Save Director instructions' : 'Save idea', exact: true }).click();
     await expect(editor).toBeHidden();
   }
   const a = 'Keep the kitchen conversation quiet.';
   const b = 'Let the ferry noise interrupt the dialogue.';
   await addIdea(a, { director: true });
-  await addIdea(b, { director: true, timing: 'next-scene', replace: a });
+  await addIdea(b, { director: true, timing: 'next-scene', automatic: true });
   await addIdea('Show the brass ticket.', { timing: 'next-scene' });
   await addIdea('BLUE_COMET_47', { timing: 'maybe' });
   await writing.getByRole('button', { name: 'Writing', exact: true }).click();
@@ -1451,12 +1451,21 @@ test('The brass ticket crosses library, revisions, scenes, scheduling and Diagno
   await button('Edit').click();
   await expect(storyPane.getByText('They embraced and made peace.')).toBeVisible();
   await storyPane.getByLabel('Revision instructions').fill('Leave the argument unresolved.');
+  const geometry = () => page.locator('.app-header,.pane-heading,.reading,.composer').evaluateAll(nodes =>
+    nodes.map(node => [node.getBoundingClientRect().top, node.getBoundingClientRect().height]));
+  const beforeCut = await geometry();
   await button('Edit').click();
   const divider = storyPane.getByRole('separator', { name: 'The morning ferry' });
   await expect(divider).toBeAttached();
+  const card = coauthor.locator('.scene-change-card');
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText('Scene change detected');
+  await expect(card).toContainText('Now · The morning ferry');
+  expect(await geometry()).toEqual(beforeCut);
+  await page.screenshot({ path: testInfo.outputPath('brass-ticket-scene-1440.png') });
   const copied = await divider.evaluate(element => {
     const range = document.createRange();
-    range.selectNodeContents(element.parentElement!);
+    range.selectNodeContents(element.closest('[data-story-field]')!);
     const selection = window.getSelection()!;
     selection.removeAllRanges();
     selection.addRange(range);
@@ -1474,13 +1483,17 @@ test('The brass ticket crosses library, revisions, scenes, scheduling and Diagno
   await button('Memory').click();
   await page.getByText('Remembered details', { exact: true }).click();
   await page.getByText('Scenes', { exact: true }).click();
-  await page.getByText('Scene 1', { exact: true }).click();
+  await page.locator('.scene-row > summary').first().click();
   await button('End').click();
   await button('Back to scenes').click();
   await expect(button('End')).toBeFocused();
-  await button('Let’s plan').click();
+  await button('Discuss with Coauthor').click();
+  const sceneDiscussion = page.getByRole('dialog', { name: 'Discuss with Coauthor' });
+  await expect(sceneDiscussion.getByLabel('Question')).toBeFocused();
+  await sceneDiscussion.getByLabel('Question').fill('What happened around the cup?');
+  await sceneDiscussion.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await writing.getByRole('button', { name: 'Writing', exact: true }).click();
   await expect(coauthor.getByLabel('Writing Coauthor draft')).toHaveValue('What did Jo hear?');
-  await button('Clear target').click();
   await coauthor.getByLabel('Writing Coauthor draft').fill('');
   await mode('Write').click();
   await storyPane.getByLabel('Story draft').focus();
@@ -1503,7 +1516,7 @@ test('The brass ticket crosses library, revisions, scenes, scheduling and Diagno
   await expect.poll(() => calls.filter(call => call.task === 'narrative').length).toBe(beforePreview + 1);
   const cancelled = calls.filter(call => call.task === 'narrative').at(-1)!.data;
   expect(cancelled.directorInstructions).toEqual([b]);
-  expect(cancelled.activeIdeas).toEqual(['Show the brass ticket.']);
+  expect(cancelled.activeIdeas).toEqual([]);
   await storyPane.getByRole('button', { name: 'Cancel', exact: true }).click();
   release();
   await storyPane.locator('.submit').click();

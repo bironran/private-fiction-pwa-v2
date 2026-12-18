@@ -43,9 +43,9 @@ test('model resolver takes internal identity, diagnostic export omits content an
 test.each([
   ['openrouter', { usage: { cost: 0 } }, { costUsd: 0 }],
   ['nanogpt', { usage: { cost: 0.0012, currency: 'USD' } }, { costUsd: 0.0012 }],
-  ['nanogpt', { usage: { cost: 0.0012, currency: 'XNO', prompt_tokens: 30 } }, { input: 30 }],
+  ['nanogpt', { usage: { cost: 0.0012, currency: 'XNO', prompt_tokens: 30 } }, { input: 30, cost: { amount: 0.0012, currency: 'XNO' } }],
   ['venice', { cost: { usd: -1 }, usage: { prompt_tokens: 30 } }, { input: 30 }],
-] as const)('reports USD only when %s identifies a valid amount', async (provider, metadata, expected) => {
+] as const)('reports billed amounts in their reported currency for %s', async (provider, metadata, expected) => {
   const onUsage = vi.fn();
   const completion = createCompletion(async () => Response.json({ ...metadata, choices: [{ message: { content: '{}' }, finish_reason: 'stop' }] }));
   await completion({ model: { provider, id: 'synthetic-model' }, task: 'background-analysis', messages: [], key: 'test-key',

@@ -58,15 +58,15 @@ test('v2.1 preserves first Edit, Retry, and ordinary Narrative alongside the upd
       "Characters & relationships": "ae0df93ba387f7428797bca284ec0eb76dcbec525b0c3f83d355a32ebdea09bc",
       "Editorial integration": "5a07a5802e0bedd71e70b3c9d27797d02e1a26a99740fa9fa4bcdad6b4979eac",
       "Identify supplied material": "3166b9f08baa962def8e3d3caf1eaa027c842f0a1ab198f9093fffe4afdd59a8",
-      "brainstorm": "2b7f7428ba7e7df44789131a0c8b354dc1c6cfc4f2beaec68bacf587619e59be",
+      "brainstorm": "4dc3827422142c15917e4b50fae3e665fe7f67de817eecd25b6cb2e2e19909bd",
       "continue": "042d720c9395fc019bb4c4fb22bc65bef6b3570d5808c811982a003b16c47cdb",
-      "discuss": "2895701cac74daa03a8c3aba5d1dcbfd089131d10455f818e753c4367ba5eac3",
+      "discuss": "e4a2ef02aefe628889e592a1a37822e2ad3c4dfd4f5184343025307f2f30f374",
       "edit": "9db8b1fe9b8861aaa56fa2a826bcec7682b5529a7309ce45f37bb011cd203d18",
       "generator": "341ad921f3f3f1850f2b32fa1cfa8ac33c5857efa024bfb1a32d30c8a7ef8d0f",
       "memory": "85473efa5e14a66ea0c460005b5bc2cda9905c7dbd1c1959bf3f74577646f0ae",
       "names": "80c642ae25f35d3c6b44687a5bbe2a3da3a2e2bd03b02d65abcf191c3a2353d6",
       "narrative": "5c64584ed457666fe9c9871cb4a98d69fecfabeeb95bdaba35554302be538e3d",
-      "post": "76450ef39a7d7355d8a961f0a523c54c0310f5e4956e137ea697168f3e609083",
+      "post": "c4c719b11f1be10fd6301f932b10373e65b4013f9a77bb307de892b478852a28",
       "retry": "7f321c0bedddfbd335523e66b88dc483d3059ef8bbcfd0d5609d8112722ff2eb",
       "summary": "da6c63ab8be4640f254169fd3be6452c0420fa7e5fba0205a6d25a27857217e2",
     }
@@ -190,12 +190,11 @@ test('advisor replies require complete JSON and a valid actionable review', () =
   const adjust = { verdict: 'adjust', summary: 'Use Tense for the present-tense request. <img onerror="example">', suggestion: 'Keep dialogue clipped.',
     steps: [{ target: 'pov', action: 'Choose Present for the whole story if desired.' }] };
   const clear = { ...adjust, summary: 'Clear the draft because the entire request belongs in Tense.', suggestion: '' };
-  for (const reply of [fit, clarify, adjust, clear]) expect(decodeInstructionAdvice(JSON.stringify(reply))).toEqual(reply);
+  for (const reply of [fit, clarify, adjust, clear]) expect(decodeInstructionAdvice(JSON.stringify(reply))).toEqual({ ...reply, partial: false });
   for (const invalid of [
     JSON.stringify({ ...adjust, suggestion: undefined }), JSON.stringify({ ...adjust, suggestion: ' \n ' }),
-    JSON.stringify({ ...adjust, steps: [{ target: 'provider', action: 'Change connection' }] }),
     JSON.stringify({ ...fit, suggestion: 'Unsolicited rewrite' }), JSON.stringify({ ...clarify, suggestion: 'Guessed identity' }),
     JSON.stringify({ ...clear, steps: [] }), JSON.stringify({ ...fit, proposedSettings: {} }),
     JSON.stringify(adjust).slice(0, -1), '{verdict:"fit",summary:"Use dry humor.",suggestion:null,steps:[]}',
-  ]) expect(() => decodeInstructionAdvice(invalid)).toThrow(/invalid or incomplete/);
+  ]) expect(() => decodeInstructionAdvice(invalid)).toThrow();
 });

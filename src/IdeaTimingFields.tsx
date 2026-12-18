@@ -1,27 +1,57 @@
-import { useState } from 'react';
-import { timingOptions, type TimingChoice } from './ideaTiming';
-import type { SceneRange } from './scenes';
+import { ideaDurations, type IdeaDuration } from './domain';
+import { scheduleForm, timingOptions, type ScheduleForm } from './ideaTiming';
+import type { PlannedScene } from './scenes';
 
-export function IdeaTimingFields({ timing, scenes = [] }: { timing?: TimingChoice; scenes?: SceneRange[] }) {
-  const [kind, setKind] = useState(timing?.kind ?? '');
-  const [scene, setScene] = useState(timing?.target?.id ?? '');
-  return <details className="card" open={timing?.kind ? true : undefined}>
-    <summary>When…</summary>
-    <label>Start <select aria-label="Start" name="idea-start" value={kind} onChange={event => setKind(event.target.value as typeof kind)}>
-      <option value="">Use selected timing</option>
-      <option value="now">Now</option>
-      {Object.entries(timingOptions).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-    </select></label>
-    {kind === 'upcoming' && <>
-      {scenes.length > 0 && <label>Scene <select name="idea-scene" value={scene} onChange={event => setScene(event.target.value)}>
-        <option value="">Describe the occasion</option>
-        {scenes.map((item, index) => <option value={item.id} key={item.id}>{item.title || `Scene ${index + 1}`}</option>)}
-      </select></label>}
-      {!scene && <label>Occasion <input name="idea-occasion" maxLength={300} defaultValue={timing?.description} /></label>}
-    </>}
-    {kind && kind !== 'maybe' && kind !== 'now' && <label>Permission <select aria-label="Permission" name="idea-permission" defaultValue={timing?.automatic ? 'automatic' : 'review'}>
-      <option value="review">Ask me first</option>
-      {(kind === 'next-scene' || (kind === 'upcoming' && scene)) && <option value="automatic">Start automatically</option>}
+export function IdeaTimingFields({ value, change, plans, retainedPlan, hasOrigin, director, project, done }: {
+  value: ScheduleForm; change: (value: ScheduleForm) => void; plans: PlannedScene[]; retainedPlan?: PlannedScene;
+  hasOrigin: boolean; director: boolean; project: boolean; done: boolean;
+}) {
+  const automatic = value.kind === 'next-scene' ? hasOrigin : value.kind === 'upcoming' && value.selection !== 'occasion';
+  const noun = director ? 'direction' : 'idea';
+  return <>
+    {!done && <label>Activate <select aria-label="Activate" name="idea-start" value={value.kind} onChange={event => {
+      const kind = event.target.value as ScheduleForm['kind'];
+      change(scheduleForm(kind === 'now' ? 'now' : 'later', value.duration,
+        kind === 'now' || kind === 'unscheduled' ? undefined : { kind }));
+    }}>
+      {(!director || !project) && <option value="now">Now</option>}
+      {value.kind === 'unscheduled' && <option value="unscheduled">Later · No schedule</option>}
+      {Object.entries(timingOptions).filter(([kind]) => !project || !['this-scene', 'next-scene', 'upcoming'].includes(kind))
+        .map(([kind, label]) => <option key={kind} value={kind}>{label}{kind === 'upcoming' ? '…' : ''}</option>)}
     </select></label>}
-  </details>;
+    {!done && value.kind === 'upcoming' && <>
+      <label>Upcoming scene <select aria-label="Upcoming scene" name="idea-scene" value={value.selection === 'plan' ? 'plan:' + value.planId : value.selection} onChange={event => {
+        const selected = event.target.value;
+        const base = { kind: 'upcoming' as const, duration: value.duration };
+        change(selected === 'new' ? { ...base, selection: 'new', title: '', description: '', automatic: false } :
+          selected === 'occasion' ? { ...base, selection: 'occasion', description: '' } :
+            { ...base, selection: 'plan', planId: selected.slice(5), automatic: false });
+      }}>
+        <option value="occasion">Describe the occasion</option>
+        {plans.map(plan => <option key={plan.id} value={'plan:' + plan.id}>{plan.title}</option>)}
+        {value.selection === 'plan' && !plans.some(plan => plan.id === value.planId) && <option value={'plan:' + value.planId} disabled>
+          {retainedPlan?.title ?? 'Unavailable plan'}
+        </option>}
+        <option value="new">New planned scene…</option>
+      </select></label>
+      {value.selection === 'occasion' && <label>Occasion <input required name="idea-occasion" maxLength={300} value={value.description}
+        onChange={event => change({ ...value, description: event.target.value })} /></label>}
+      {value.selection === 'new' && <>
+        <label>Planned scene name <input required name="plan-name" maxLength={100} value={value.title}
+          onChange={event => change({ ...value, title: event.target.value })} /></label>
+        <label>Plan description (optional) <input name="plan-description" maxLength={500} value={value.description}
+          onChange={event => change({ ...value, description: event.target.value })} /></label>
+      </>}
+    </>}
+    <label>Active for <select aria-label="Active for" name="duration" value={value.duration} onChange={event => change({ ...value, duration: event.target.value as IdeaDuration })}>
+      {Object.entries(ideaDurations).filter(([duration]) => !project || !director || duration !== 'scene')
+        .map(([duration, label]) => <option value={duration} key={duration}>{label}</option>)}
+    </select></label>
+    {!done && value.kind !== 'now' && <>
+      {automatic && 'automatic' in value && <label className="check"><input type="checkbox" name="idea-automatic" checked={value.automatic}
+        onChange={event => change({ ...value, automatic: event.target.checked })} /> Activate automatically when the scene begins</label>}
+      {value.kind === 'maybe' || value.kind === 'unscheduled' ? <p className="muted">Only you can activate this {noun}.</p> :
+        !(automatic && 'automatic' in value && value.automatic) && <p className="muted">Coauthor will ask before activating this {noun}.</p>}
+    </>}
+  </>;
 }

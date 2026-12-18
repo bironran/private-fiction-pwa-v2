@@ -9,6 +9,7 @@ const paths = {
   cloudAlert: 'M8 18H6a4 4 0 1 1 .7-7.9A6 6 0 1 1 18 18h-2m-4-6v4m0 3v.1',
   database: 'M20 6c0 2-3.6 3.5-8 3.5S4 8 4 6s3.6-3.5 8-3.5S20 4 20 6ZM4 6v12c0 2 3.6 3.5 8 3.5s8-1.5 8-3.5V6M4 12c0 2 3.6 3.5 8 3.5s8-1.5 8-3.5',
   activity: 'M2 12h5l3-7 4 14 3-7h5',
+  folder: 'M3 5h6l2 3h10v11H3z',
   folderMinus: 'M3 5h6l2 3h10v11H3zM9 14h6',
   lock: 'M7 10V7a5 5 0 0 1 10 0v3M5 10h14v11H5zm7 4v3',
   key: 'M10 14 20 4l2 2-2 2 1 1-3 3-1-1-5 5m0 1a5 5 0 1 1-10 0 5 5 0 0 1 10 0Z',

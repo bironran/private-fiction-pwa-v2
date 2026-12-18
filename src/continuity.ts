@@ -7,34 +7,39 @@ export type DeviceContinuity = { resume?: boolean; recovery?: boolean; target?: 
 type Unsent = { at: number; version?: string; mode: Mode; slots: Partial<Record<ComposerSlot, string>>; stamps?: DraftStamps; revision?: Drafts['revision'] };
 export const continuityKey = 'device/continuity-v1';
 
+const effective = (value: DeviceContinuity = {}) => ({ ...value, resume: value.resume ?? true, recovery: value.recovery ?? true });
+
 export class Continuity {
-  value: DeviceContinuity = {};
-  private tail = Promise.resolve();
+  value = effective();
+  private loaded = false;
+  get available() { return this.loaded && this.enabled && !this.closed; }
   private opened = new Map<string, number>();
   private pending = new Map<string, { timer: ReturnType<typeof setTimeout>; value: Unsent }>();
   private closed = false;
-  constructor(private repo: Repository, private warning: (text: string) => void, readonly enabled: boolean) {}
+  constructor(private repo: Repository, private warning: (text: string) => void, readonly enabled: boolean,
+    private write: (apply: (value: DeviceContinuity) => DeviceContinuity, guard: () => boolean) => Promise<void>) {}
 
   async load() {
     const value = await this.repo.read<DeviceContinuity>(continuityKey);
-    if (!this.closed) this.value = value;
+    if (!value || typeof value !== 'object' || (value.resume != null && typeof value.resume !== 'boolean') ||
+        (value.recovery != null && typeof value.recovery !== 'boolean')) throw new Error('Invalid saved device preferences');
+    if (!this.closed) { this.value = effective(value); this.loaded = true; }
   }
 
-  change(apply: (value: DeviceContinuity) => DeviceContinuity) {
-    if (this.closed || !this.enabled) return Promise.resolve(false);
-    const task = this.tail.then(async () => {
-      if (this.closed) return false;
-      try {
-        await this.repo.update(continuityKey, [{ apply: value => apply(value as DeviceContinuity), guard: () => !this.closed }]);
-        this.value = await this.repo.read<DeviceContinuity>(continuityKey);
-        return !this.closed;
-      } catch {
-        if (!this.closed) this.warning('Device continuity could not be saved. Any current text is still available to copy.');
-        return false;
-      }
-    });
-    this.tail = task.then(() => {});
-    return task;
+  async change(apply: (value: DeviceContinuity) => DeviceContinuity) {
+    if (!this.available) return false;
+    try {
+      await this.write(value => apply(effective(value)), () => !this.closed);
+      if (!this.closed) this.value = effective(await this.repo.read<DeviceContinuity>(continuityKey));
+      return !this.closed;
+    } catch {
+      if (!this.closed) this.warning('Device continuity could not be saved. Any current text is still available to copy.');
+      return false;
+    }
+  }
+
+  flushAll() {
+    for (const id of this.pending.keys()) this.flush(id);
   }
 
   visit(id: string, workspace: Workspace) {
@@ -53,7 +58,7 @@ export class Continuity {
   }
 
   queue(source: Source, drafts: Drafts, immediate: boolean) {
-    if (!this.enabled || !this.value.recovery || this.closed) return;
+    if (!this.available || !this.value.recovery) return;
     const slots = {
       [drafts.mode]: drafts.story, [drafts.mode === 'write' ? 'instruct' : 'write']: drafts.otherStory,
       writing: drafts.writing, brainstorm: drafts.brainstorm,
@@ -81,6 +86,16 @@ export class Continuity {
     });
   }
 
+  forgetRevision(id: string, turnId: string) {
+    const pending = this.pending.get(id);
+    if (pending?.value.revision?.turnId === turnId) pending.value = { ...pending.value, revision: undefined };
+    return this.change(value => {
+      const draft = value.drafts?.[id];
+      if (draft?.revision?.turnId !== turnId) return value;
+      return { ...value, drafts: { ...value.drafts, [id]: { ...draft, revision: undefined } } };
+    });
+  }
+
   forget(id: string) {
     clearTimeout(this.pending.get(id)?.timer);
     this.pending.delete(id);
@@ -95,7 +110,7 @@ export class Continuity {
 
   recover(entry: Entry, source: Source, submitted: Drafts): { drafts: Drafts; stale?: Unsent } {
     const saved = this.value.recovery && this.value.drafts?.[entry.id];
-    if (!saved || !this.enabled) return { drafts: submitted };
+    if (!saved || !this.available) return { drafts: submitted };
     const { slots, mode } = saved;
     const retired = (slot: ComposerSlot, stamp = saved.stamps?.[slot]) => Boolean(stamp && submitted.retiredDraftStamps?.[slot] === stamp);
     const forward = (slot: Mode) => {
@@ -106,7 +121,7 @@ export class Continuity {
     const discussion = (workspace: Workspace, value?: string) => !value || retired(workspace) ||
       (workspace === 'writing' && saved.stamps?.writing && submitted.retry?.combinedDraftStamp === saved.stamps.writing) ||
       source[workspace].some(message => message.kind === 'author' && message.at >= saved.at && message.text === value.trim()) ? '' : value;
-    const revision = saved.revision && !(retired('revision', saved.revision.stamp) || submitted.revisionRetry?.draftStamp === saved.revision.stamp)
+    const revision = saved.revision && source.turns.some(turn => turn.id === saved.revision?.turnId) && !(retired('revision', saved.revision.stamp) || submitted.revisionRetry?.draftStamp === saved.revision.stamp)
       ? saved.revision : undefined;
     const basis = saved.version === latest(source.turns)?.version;
     const other = mode === 'write' ? 'instruct' : 'write';
@@ -119,11 +134,15 @@ export class Continuity {
     };
   }
 
-  close() {
-    this.closed = true;
+  clearPendingDrafts() {
     for (const { timer } of this.pending.values()) clearTimeout(timer);
     this.pending.clear();
+  }
+
+  close() {
+    this.closed = true;
+    this.clearPendingDrafts();
     this.opened.clear();
-    this.value = {};
+    this.value = effective();
   }
 }

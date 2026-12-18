@@ -759,13 +759,13 @@ test('Filing and scene authority travel independently across two encrypted profi
   try {
     const catalog = await a.globals();
     const entry = catalog.entries.find(item => item.id === selected.id)!;
-    await session.fileLibrary({ action: 'folder', kind: 'story', name: 'Drafts' }, () => {});
-    const folder = (await a.globals()).folders![0];
-    await session.fileLibrary({ action: 'item', item: entry.id, move: folder.id, archived: true }, () => {});
+    const folder = 'Drafts';
+    await session.fileLibrary({ action: 'item', item: entry.id, move: folder, create: true, archived: true }, () => {});
+    await session.fileLibrary({ action: 'item', item: entry.id, archived: false }, () => {});
     server.events.length = 0;
     expect(await left.flush()).toEqual([]);
     await right.refresh('1');
-    expect((await b.globals()).entries.find(item => item.id === entry.id)).toMatchObject({ folderId: folder.id, archived: true });
+    expect((await b.globals()).entries.find(item => item.id === entry.id)).toMatchObject({ folder, archived: false });
     expect(server.events.filter(event => event.slot === stream)).toEqual([]);
     const head = (await a.snapshot('1'))!.head;
     expect('format' in head && head.format).toBe(2);
@@ -783,11 +783,11 @@ test('Filing and scene authority travel independently across two encrypted profi
     const copied = await b.source(entry.id);
     expect(copied.sceneMarks?.[0]).toMatchObject({ title: 'Ferry', position: { version: retained.version, at: retained.prose.indexOf('A later') } });
     const { fileLibrary } = await import('../src/library');
-    await b.update('1', [{ apply: value => fileLibrary(value as Globals, { action: 'remove', kind: 'story', folder: folder.id }) }]);
+    await b.update('1', [{ apply: value => fileLibrary(value as Globals, { action: 'remove', folder }) }]);
     await right.flush();
     await left.refresh('1');
-    expect((await a.globals()).entries.find(item => item.id === entry.id)).toMatchObject({ archived: true });
-    expect((await a.globals()).entries.find(item => item.id === entry.id)?.folderId).toBeUndefined();
+    expect((await a.globals()).entries.find(item => item.id === entry.id)).toMatchObject({ archived: false });
+    expect((await a.globals()).entries.find(item => item.id === entry.id)?.folder).toBeUndefined();
   } finally {
     await session.lock(); left.close(); right.close(); a.local.db.close(); b.local.db.close();
   }

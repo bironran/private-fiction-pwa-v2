@@ -54,7 +54,7 @@ npm ci
 npm run dev
 ```
 
-Open the localhost URL printed by Vite. Create a vault and save a passage to write offline. To use Coauthor, choose an AI provider and enter its API key in Settings. Using AI sends the selected provider relevant unencrypted writing context and may incur charges. Localhost and a secure web origin both support the browser cryptography used by the vault. Each origin and browser profile has its own local vault.
+Open the localhost URL printed by Vite. Create a vault and save a passage to write offline. To use Coauthor, choose an AI provider and enter its API key in Settings. Using AI sends the selected provider relevant unencrypted writing context and may incur charges. Localhost and a secure web origin both support the browser cryptography used by the vault. Each origin and browser profile has its own local vault. Draft recovery and reopening the last item are enabled by default. You can change either under **Settings → This device**. Drafts are encrypted and stored only on this device.
 
 For the installable app and offline shell, run the production build and preview.
 

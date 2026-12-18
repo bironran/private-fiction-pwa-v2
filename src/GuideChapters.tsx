@@ -25,8 +25,8 @@ export function GuideChapter({ chapter, existingMaterial }: { chapter: number; e
       <h4>Set how you want the story to read</h4>
       <p>Open <strong>Settings → Writing partnership → System prompt version</strong> from a story or the Library. The app defaults to v2.1. Try v2.2 (Beta) for more distinct character voices, motives and beliefs across stories and generators. Save your choice in Settings. You can select v2.1 again for future requests.</p>
       <p>In a saved story, open <strong>Settings → This story’s partnership → Custom writing instructions</strong>. For example, “Keep the humor dry. Let people talk over each other when they’re nervous.” Use <strong>Foundation</strong> for story facts and lasting constraints, and <strong>POV &amp; agency</strong> for perspective, tense and who writes whom. A longer description you request for one turn takes precedence over a standing preference for brevity. The writing agreement and established story still apply.</p>
-      <p><strong>Analyze instructions</strong> optionally sends the current draft, your saved writing agreement and Foundation when it fits to your selected AI. <strong>Use suggestion</strong> changes the draft, and you can undo it before saving. Save to apply your instructions to future prose in this story. Clear the field and save to remove them. Saved instructions go to your provider for narrative requests and are included in encrypted story backups. Plain exports omit them.</p>
-      <p>Use a story’s Library actions to move it into a folder, favorite it or archive it. In <strong>Settings → This device</strong>, you can turn on encrypted unsent draft recovery or resume your last open item after unlock.</p>
+      <p><strong>Analyze instructions</strong> optionally sends the current draft, your saved writing agreement and Foundation when it fits to your selected AI. <strong>Use suggestion</strong> or <strong>Clear draft</strong> changes the editor and can be undone before saving. The review can make one extra request to repair malformed JSON. Diagnostics records attempt metadata. Save to apply your instructions to future prose in this story. Clear the field and save to remove them. Saved instructions go to your provider for narrative requests and are included in encrypted story backups. Plain exports omit them.</p>
+      <p>Use a story’s Library actions to move it into a folder, favorite it or archive it. In <strong>Settings → This device</strong>, draft recovery and resuming the last open item are on by default and can be switched off independently. Drafts are encrypted and stored only on this device.</p>
       <h4>Revise the last reply</h4>
       <p>Choose <strong>Revise</strong> next to Write and Instruction. You can leave the box empty or tell Coauthor what to change.</p>
       <p><strong>Edit</strong> uses the existing reply as a starting point. While you keep editing the same reply, it can use your earlier corrections. For example, “Keep the conversation, but make her response more restrained.”</p>
@@ -41,21 +41,21 @@ export function GuideChapter({ chapter, existingMaterial }: { chapter: number; e
         <p><strong>Coauthor</strong><br />Perhaps Mara notices a second cup of coffee, still warm. That creates tension without revealing too much.</p>
       </div>
       <p><strong>Discuss</strong> sends your message without advancing the story. To use your direction for the next passage, leave it in the Coauthor composer and submit the Story composer with <strong>Discuss and write</strong>, <strong>Discuss and instruct</strong> or <strong>Discuss and continue</strong>. This uses your direction without a separate discussion request. In <strong>Revise</strong>, <strong>Edit</strong> and <strong>Retry</strong> use the revision box and keep your Coauthor draft in its own composer.</p>
-      <p>Use <strong>Mark scene</strong> in Coauthor actions to place a boundary in the retained prose. Open <strong>Memory → Remembered details → Scenes</strong> to revisit a range, review its summary or choose <strong>Let’s plan</strong>.</p>
+      <p>Use <strong>Mark scene</strong> in Coauthor actions to place a boundary in the retained prose. Open <strong>Memory → Remembered details → Scenes</strong> to revisit a range, review its summary, name a planned scene, or choose <strong>Discuss with Coauthor</strong> to send a question about one retained range.</p>
       <p>Use <strong>Coauthor personality</strong> to customize how Coauthor speaks and suggests ideas.</p>
     </>;
     case 2: return <>
       <p>Ideas are possibilities for your story. Add your own or let Coauthor suggest them.</p>
       <div className="card guide-example">
         <p>The second cup of coffee belongs to someone Mara thought had disappeared.</p>
-        <p><small>Next few turns · Use now / Save for later / Dismiss</small></p>
+        <p><small>3 turns · Use now / Save for later / Dismiss</small></p>
       </div>
       <p><strong>Now</strong> ideas can guide upcoming passages within their chosen timeline. The story can still develop in another direction.</p>
       <p><strong>Later</strong> holds possibilities for the future without steering the current narrative.</p>
-      <p>Use <strong>When…</strong> to record a future start. <strong>Ask me first</strong> leaves the decision with you. An automatic Next scene start counts from the first matching reply you keep, and Maybe stays waiting until you start it.</p>
-      <p>In <strong>Add idea</strong>, choose <strong>Director instruction</strong> for temporary pacing, focus or style. You can schedule it and choose which earlier instruction it replaces.</p>
+      <p>Choose when to <strong>Activate</strong> an idea. Use <strong>Upcoming scene…</strong> to pick or create a planned scene, or describe an occasion. Review is the default. You can allow automatic activation for the next scene or a confirmed planned scene. Someday / Maybe waits for you to activate it.</p>
+      <p>Choose <strong>+ Add → Add director instructions</strong> for temporary pacing, focus or style. One direction can be active at a time. A successor replaces the earlier direction when it takes effect. Use Foundation for lasting guidance.</p>
       <p><strong>Done</strong> holds completed or retired ideas.</p>
-      <p>Choose a timeline of <strong>Next few turns</strong>, <strong>This scene</strong> or <strong>Permanent</strong>. You can accept or dismiss Writing suggestions, and edit, activate or retire saved ideas.</p>
+      <p>Set <strong>Active for</strong> to 3 turns, Until the scene ends or Until I deactivate it. You can accept or dismiss Writing suggestions, and edit, activate or retire saved ideas.</p>
     </>;
     case 3: return <>
       <p>Explore the bigger picture with Coauthor without advancing the story. Develop plotlines, characters and possible endings.</p>

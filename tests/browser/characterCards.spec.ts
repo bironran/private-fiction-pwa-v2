@@ -79,7 +79,6 @@ test('starts from a PNG with a reviewed opening and retains fixed POV on reopen'
   await page.reload();
   await page.getByLabel('Vault passphrase', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Unlock', exact: true }).click();
-  await page.getByRole('button', { name: 'Elara Voss', exact: true }).click();
   await expect(page.getByText(opening, { exact: true })).toBeVisible();
   expect(network).toEqual([]);
   const { story, text } = await exportedStory(page);

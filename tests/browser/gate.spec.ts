@@ -89,7 +89,7 @@ test('confirmed locked-vault deletion is local, password-free and scoped to the 
   await page.getByLabel('Passage', { exact: true }).fill('The spare radio was on the shelf.');
   await page.getByRole('button', { name: 'Save passage' }).click();
   await expect(page.getByText('The spare radio was on the shelf.')).toBeVisible();
-  await page.getByLabel('Story draft').fill('A session-only draft.');
+  await page.getByLabel('Story draft').fill('An encrypted local draft.');
   await lockVault(page);
   await expect(page.getByLabel('Vault passphrase')).toHaveValue('');
   await expect(page.getByRole('contentinfo').getByRole('link')).toHaveCount(3);
@@ -111,9 +111,8 @@ test('confirmed locked-vault deletion is local, password-free and scoped to the 
   await other.goto('/');
   await other.getByLabel('Vault passphrase').fill(passphrase);
   await other.getByRole('button', { name: 'Unlock', exact: true }).click();
-  await other.getByRole('button', { name: 'Disposable story', exact: true }).click();
   await expect(other.getByText('The spare radio was on the shelf.')).toBeVisible();
-  await expect(other.getByLabel('Story draft')).toHaveValue('');
+  await expect(other.getByLabel('Story draft')).toHaveValue('An encrypted local draft.');
   await deleteAction(page).click();
   await confirmDelete(page);
   await expect(page.getByRole('alert')).toContainText('Another tab is using this vault.');

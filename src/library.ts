@@ -1,55 +1,69 @@
-import { id, type Entry, type Globals, type Source } from './domain';
+import type { Entry, Globals, Source } from './domain';
 
-export type Folder = { id: string; kind: Entry['kind']; name: string };
-export type LibrarySort = 'updated' | 'written' | 'opened' | 'title' | 'created';
+export type LibraryFilter = { kind: 'all' | 'unfiled' | 'archived' } | { kind: 'folder'; name: string };
 export type Filing =
-  | { action: 'folder'; kind: Entry['kind']; folder?: string; name: string }
-  | { action: 'remove'; kind: Entry['kind']; folder: string }
-  | { action: 'item'; item: string; move?: string; favorite?: boolean; archived?: boolean };
+  | { action: 'rename' | 'remove'; folder: string; name?: string }
+  | { action: 'item'; item: string; move?: string; create?: boolean; favorite?: boolean; archived?: boolean };
 
-export function catalogEntries(globals: Globals, kind: Entry['kind'], filter: string, sort: LibrarySort, pin: boolean,
-  updated: (entry: Entry) => number, opened: (entry: Entry) => number | undefined) {
-  const folders = new Set(globals.folders?.filter(folder => folder.kind === kind).map(folder => folder.id));
-  const key = (entry: Entry) => sort === 'updated' ? updated(entry) : sort === 'written' ? entry.lastWrittenAt :
-    sort === 'opened' ? opened(entry) : sort === 'created' ? entry.createdAt : undefined;
-  return globals.entries.filter(entry => {
-    if (entry.kind !== kind || entry.deleted || Boolean(entry.archived) !== (filter === 'archived')) return false;
-    const membership = entry.folderId && folders.has(entry.folderId) ? entry.folderId : undefined;
-    return filter === 'all' || filter === 'archived' || (filter === 'unfiled' ? !membership : membership === filter);
-  }).sort((a, b) => {
-    const favorite = pin ? Number(Boolean(b.favorite)) - Number(Boolean(a.favorite)) : 0;
-    const date = (key(b) ?? -1) - (key(a) ?? -1);
-    return favorite || date || a.title.localeCompare(b.title) || a.id.localeCompare(b.id);
-  });
+export function folderName(value: unknown) {
+  if (typeof value !== 'string' || /\p{Cc}/u.test(value)) return undefined;
+  const name = value.trim().normalize('NFC');
+  return name && name.length <= 150 ? name : undefined;
+}
+
+export function catalogForStorage(globals: Globals): Globals {
+  const next = { ...globals, entries: globals.entries.map(entry => {
+    const next = { ...entry };
+    Reflect.deleteProperty(next, 'folderId');
+    const name = folderName(next.folder);
+    if (name) next.folder = name;
+    else delete next.folder;
+    return next;
+  }) };
+  Reflect.deleteProperty(next, 'folders');
+  return next;
+}
+
+export function libraryFolders(entries: Entry[]) {
+  return [...new Set(entries.flatMap(entry => !entry.deleted && !entry.archived && entry.folder ? [entry.folder] : []))]
+    .sort((a, b) => a.localeCompare(b));
+}
+
+export function catalogEntries(entries: Entry[], kind: Entry['kind'], filter: LibraryFilter, updated: (entry: Entry) => number) {
+  return entries.filter(entry => entry.kind === kind && !entry.deleted && Boolean(entry.archived) === (filter.kind === 'archived') &&
+    (filter.kind === 'unfiled' ? !entry.folder : filter.kind === 'folder' ? entry.folder === filter.name : true))
+    .sort((a, b) => Number(Boolean(b.favorite)) - Number(Boolean(a.favorite)) ||
+      (updated(b) || -1) - (updated(a) || -1) || a.id.localeCompare(b.id));
 }
 
 export function fileLibrary(globals: Globals, change: Filing): Globals {
-  const folders = globals.folders ?? [];
+  const folders = libraryFolders(globals.entries);
   const stale = () => new DOMException('That folder changed. Choose another.', 'InvalidStateError');
+  const requireName = (value?: string) => {
+    const name = folderName(value);
+    if (!name) throw new DOMException('Enter a folder name of up to 150 characters without control characters.', 'InvalidStateError');
+    return name;
+  };
   if (change.action === 'item') {
     const entry = globals.entries.find(item => item.id === change.item && !item.deleted);
     if (!entry) throw new DOMException('This item is no longer in the library.', 'InvalidStateError');
-    if (change.move && !folders.some(folder => folder.id === change.move && folder.kind === entry.kind)) throw stale();
+    const name = change.move ? requireName(change.move) : undefined;
+    if (change.create && !name) requireName(change.move);
+    if (name && !change.create && !folders.includes(name)) throw stale();
     const next = {
-      ...entry, ...(change.move !== undefined && { folderId: change.move || undefined }),
+      ...entry, ...(change.move !== undefined && { folder: name }),
       ...(change.favorite !== undefined && { favorite: change.favorite }),
       ...(change.archived !== undefined && { archived: change.archived }),
     };
     return { ...globals, entries: globals.entries.map(item => item.id === entry.id ? next : item) };
   }
-  const current = folders.find(folder => folder.id === change.folder && folder.kind === change.kind);
-  if (change.folder && !current) throw stale();
-  if (change.action === 'remove') {
-    return { ...globals, folders: folders.filter(folder => folder.id !== change.folder),
-      entries: globals.entries.map(entry => entry.kind === change.kind && entry.folderId === change.folder ? { ...entry, folderId: undefined } : entry) };
+  if (!folders.includes(change.folder)) throw stale();
+  const name = change.action === 'rename' ? requireName(change.name) : undefined;
+  if (name && name !== change.folder && globals.entries.some(entry => !entry.deleted && entry.folder === name)) {
+    throw new DOMException('A folder already has that name.', 'InvalidStateError');
   }
-  const name = change.name.trim();
-  if (!name) throw new DOMException('Enter a folder name.', 'InvalidStateError');
-  if (folders.some(folder => folder.kind === change.kind && folder.id !== change.folder && folder.name.toLowerCase() === name.toLowerCase())) {
-    throw new DOMException('A folder with that name already exists here.', 'InvalidStateError');
-  }
-  return { ...globals, folders: current ? folders.map(folder => folder.id === current.id ? { ...folder, name } : folder) :
-    [...folders, { id: id(), kind: change.kind, name }] };
+  return { ...globals, entries: globals.entries.map(entry => !entry.deleted && entry.folder === change.folder ?
+    { ...entry, folder: name } : entry) };
 }
 
 export function wordCount(source: Source) {

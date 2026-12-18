@@ -205,7 +205,7 @@ test('onboarding and Guide playback preserve setup, reading position and story s
   await openDemo(page, guide(page).getByRole('link', { name: /Try it.*Build a story/ }), 'story-builder');
   await guide(page).getByRole('button', { name: 'Close dialog' }).click();
   await expect(page.getByLabel('Story draft')).toHaveValue('An unsubmitted draft.');
-  expect(await writes.jsonValue()).toEqual([]);
+  expect((await writes.jsonValue()).filter(key => key !== 'device/continuity-v1')).toEqual([]);
   expect(requests.map(({ url }) => url.split('?')[0])).toEqual([films[0], ...films].map(([, id]) => playerUrl + id));
 
   await openGuide(page);
@@ -233,9 +233,8 @@ test('onboarding and Guide playback preserve setup, reading position and story s
   await page.getByLabel('Vault passphrase', { exact: true }).fill(password);
   await unlock.click();
   await expect(onboarding).toHaveCount(0);
-  await press(page, 'A synthetic showcase story');
   await expect(page.getByText('The library opened just before dawn.')).toBeVisible();
-  await expect(page.getByLabel('Story draft')).toHaveValue('');
+  await expect(page.getByLabel('Story draft')).toHaveValue('An unsubmitted draft.');
 });
 
 test('offline playback has a local fallback and leaves onboarding and the Guide usable', async ({ page, context }) => {

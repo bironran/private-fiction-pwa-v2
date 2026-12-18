@@ -1,7 +1,6 @@
 import type { UsageSummary } from './usageSummary';
 import { remapIdeaTiming, resolveSceneLink, type IdeaActivation, type IdeaSwap, type IdeaTiming, type Replacement, type TimingChoice, type TimingMatch } from './ideaTiming';
-import { remapSceneMark, remapSceneSummary, resolveScenes, type SceneMark, type SceneObservation, type SceneSummary } from './scenes';
-import type { Folder } from './library';
+import { remapSceneMark, remapSceneSummary, remapPlannedScene, remapPlannedSceneLink, resolveScenes, type PlannedScene, type PlannedSceneLink, type SceneMark, type SceneObservation, type SceneSummary } from './scenes';
 import { backgroundBasis, remapBackground, remapBackgroundProposal, type BackgroundBrief, type BackgroundPart, type BackgroundProposal, type BriefBasis, type BriefSection } from './background';
 
 import { providers, type CustomConnection, type GenerationParameters, type Provider } from './providerConfig';
@@ -28,7 +27,7 @@ export const storyAgencies = { minimal: 'Minimal · you write meaningful choices
   broad: 'Broad · substantial co-writing' } as const;
 export type Tense = 'text' | 'past' | 'present';
 export type IdeaState = 'now' | 'later' | 'done';
-export const ideaDurations = { 'few-turns': 'Next few turns', scene: 'This scene', permanent: 'Permanent' } as const;
+export const ideaDurations = { 'few-turns': '3 turns', scene: 'Until the scene ends', permanent: 'Until I deactivate it' } as const;
 export type IdeaDuration = keyof typeof ideaDurations;
 export const conversationModes = ['quiet', 'natural', 'chatty'] as const;
 export const ideaModes = ['selective', 'natural', 'inventive'] as const;
@@ -63,7 +62,7 @@ export interface Entry {
   kind: 'story' | 'project';
   updated: number;
   deleted?: boolean;
-  folderId?: string;
+  folder?: string;
   favorite?: boolean;
   archived?: boolean;
   createdAt?: number;
@@ -71,7 +70,7 @@ export interface Entry {
   counts?: { words: number; turns: number; scenes?: number };
   drivePurge?: 'pending' | 'complete';
 }
-export interface Globals { settings: Settings; entries: Entry[]; folders?: Folder[] }
+export interface Globals { settings: Settings; entries: Entry[] }
 export interface Activity {
   opened: Record<string, { time: number; stamp: string }>;
   memoryRebuilds?: Record<string, string>;
@@ -128,7 +127,7 @@ export interface Turn {
 export const generatedReply = (turn: Turn) => Boolean(turn.generated || turn.operation);
 export interface Idea { id: string; text: string; state: IdeaState; duration?: IdeaDuration; startsAfter?: string | null; proposal?: string; source?: string; updated: number; ideaType?: IdeaType;
   revision?: string; timing?: IdeaTiming; activation?: IdeaActivation; role?: 'director'; pendingReview?: true;
-  replaces?: Replacement; replacedBy?: string; swap?: IdeaSwap }
+  replaces?: Replacement | null; replacedBy?: string; swap?: IdeaSwap }
 export const proposalIdeaDuration = (target?: Idea): IdeaDuration => target ? target.duration ?? 'permanent' : 'few-turns';
 export interface Fact { id: string; text: string; suppresses?: string; suppressesId?: string; legacy?: boolean }
 export type Proposal =
@@ -180,13 +179,16 @@ export interface Source {
   directions: Direction[];
   opening: string;
   released: string[];
+  rootSceneTitle?: string;
+  plannedScenes?: PlannedScene[];
+  plannedSceneLinks?: PlannedSceneLink[];
   sceneMarks?: SceneMark[];
   sceneSummaryEdits?: SceneSummary[];
   legacy?: string[];
 }
 export function usesSceneAuthority(source: Source) {
   const extended = (proposal: Proposal) => proposal.kind === 'idea' && (proposal.role || proposal.timing);
-  return source.sceneMarks !== undefined || source.sceneSummaryEdits !== undefined ||
+  return source.rootSceneTitle !== undefined || source.plannedScenes !== undefined || source.plannedSceneLinks !== undefined || source.sceneMarks !== undefined || source.sceneSummaryEdits !== undefined ||
     source.ideas.some(idea => idea.timing || idea.role || (idea.duration === 'scene' && idea.activation?.scene)) ||
     source.writing.some(message => message.proposals?.some(extended)) ||
     source.brainstorm.some(message => message.proposals?.some(extended)) ||
@@ -342,11 +344,16 @@ export function currentSummaryRevision(source: Pick<Source, 'turns' | 'brainstor
 export function ideaInScope(idea: Idea, source: Source, derived: Derived, revisingTurn?: string) {
   const first = idea.activation?.firstUsed;
   if (first && first !== revisingTurn && !source.turns.some(turn => turn.id === first)) return false;
-  if (!idea.duration || idea.duration === 'permanent') return true;
+  const duration = idea.duration ?? (idea.role === 'director' ? 'few-turns' : 'permanent');
+  if (duration === 'permanent') return true;
   const start = idea.startsAfter ? source.turns.findIndex(turn => turn.id === idea.startsAfter) : -1;
   if (idea.startsAfter && start === -1) return false;
   const future = source.turns.slice(start + 1);
-  if (idea.duration === 'few-turns') return future.length < 3;
+  if (duration === 'few-turns') {
+    const uses = idea.activation?.usedTurns;
+    if (uses) return Boolean(revisingTurn && uses.includes(revisingTurn)) || future.filter(turn => uses.includes(turn.id)).length < 3;
+    return future.length < 3;
+  }
   const scenes = resolveScenes(source, derived);
   if (idea.activation?.scene) return Boolean(scenes.current && resolveSceneLink(scenes, idea.activation.scene)?.id === scenes.current.id);
   const futureVersions = new Set(future.map(turn => turn.version));
@@ -417,7 +424,7 @@ export function remapSourceIds(source: Omit<Source, 'id'>, assign = storyIdRemap
   const remapIdea = (idea: Idea) => ({ ...remapIdeaTiming(idea, assign), id: assign(idea.id), proposal: optional(idea.proposal), source: optional(idea.source),
     startsAfter: idea.startsAfter ? assign(idea.startsAfter) : idea.startsAfter });
   const remapProposal = (item: Proposal) => item.kind === 'idea'
-    ? { ...item, id: assign(item.id), target: optional(item.target), beforeRevision: optional(item.beforeRevision),
+    ? { ...item, timing: item.timing && { ...item.timing, planId: optional(item.timing.planId) }, id: assign(item.id), target: optional(item.target), beforeRevision: optional(item.beforeRevision),
         replaces: item.replaces && { id: assign(item.replaces.id), expectedRevision: assign(item.replaces.expectedRevision) } }
     : item.kind === 'background-brief' || item.kind === 'background-supplement' || item.kind === 'background-replace'
       ? remapBackgroundProposal(item, assign) : { ...item, id: assign(item.id) };
@@ -437,6 +444,8 @@ export function remapSourceIds(source: Omit<Source, 'id'>, assign = storyIdRemap
     facts: source.facts.map(fact => ({ ...fact, id: assign(fact.id), suppressesId: optional(fact.suppressesId) })),
     directions: source.directions.map(direction => ({ ...direction, id: assign(direction.id), consumed: optional(direction.consumed) })),
     released: source.released.map(assign),
+    plannedScenes: source.plannedScenes?.map(plan => remapPlannedScene(plan, assign)),
+    plannedSceneLinks: source.plannedSceneLinks?.map(link => remapPlannedSceneLink(link, assign)),
     sceneMarks: source.sceneMarks?.map(mark => remapSceneMark(mark, assign)),
     sceneSummaryEdits: source.sceneSummaryEdits?.map(summary => remapSceneSummary(summary, assign)),
     ideas: source.ideas.map(remapIdea),

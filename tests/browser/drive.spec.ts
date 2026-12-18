@@ -127,10 +127,12 @@ test('opening and typing stay read-only on Drive until Foundation is explicitly 
   const foundation = page.getByLabel('Foundation', { exact: true });
   await foundation.pressSequentially('The harbor', { delay: 300 });
   await page.waitForTimeout(1200);
-  expect(await writes()).toEqual(initial);
+  const afterDrafts = await writes();
+  expect(afterDrafts.draft).toBeGreaterThan(initial.draft);
+  expect(afterDrafts).toMatchObject({ source: initial.source, globals: initial.globals, activity: initial.activity });
   expect(driveMutations()).toBe(initialMutations);
   await foundation.press('Control+Enter');
-  await expect.poll(writes).toEqual({ ...initial, source: initial.source + 1 });
+  await expect.poll(writes).toEqual({ ...afterDrafts, source: initial.source + 1 });
   await expect.poll(sourceUploads).toBe(initialUploads + 1);
 });
 
@@ -157,7 +159,7 @@ test('a completed Drive purge disappears from Settings and stays hidden after un
   fixture.purgeSlots.add(saved.slot!);
 
   await removeStory(page);
-  await expect(page.getByText('Your library is empty.')).toBeVisible();
+  await expect(page.getByText('No stories here.')).toBeVisible();
   const options = await settings(page);
   await options.getByText('Recover removed stories').click();
   const purge = options.getByRole('button', { name: 'Purge from Drive', exact: true });
@@ -591,7 +593,6 @@ test('vault unlock reuses encrypted Drive authorization and the header recovers 
   await failure.click();
   await expect(diagnostics.getByRole('region', { name: 'Causal evidence' }).getByText('Drive connection · Failed')).toBeVisible();
   await diagnostics.getByRole('button', { name: 'Close dialog' }).click();
-  await page.getByRole('button', { name: 'The keeper', exact: true }).click();
   await expect(page.getByText('The light reached the far shore.')).toBeVisible();
   await expect(connect).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('drive-reconnect-desktop.png') });
@@ -875,7 +876,6 @@ test('dirty unlock verifies the uncertain file and drains saved work without hyd
   await expect(storage.getByText('granted', { exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('phone-local-sync-storage-dark.png') });
   await page.getByRole('dialog', { name: 'Sync diagnostics' }).getByRole('button', { name: 'Close dialog' }).click();
-  await page.getByRole('button', { name: 'Offline story', exact: true }).click();
   await expect(page.getByText('A later passage stays on this device until reconnect.')).toBeVisible();
 });
 

@@ -1,3 +1,4 @@
+import { catalogForStorage } from './library';
 import { continuityKey } from './continuity';
 import { environment } from './environment';
 import { customAuthorizationStorageKey } from './providerConfig';
@@ -550,7 +551,7 @@ export class Repository {
 
   sealRemote(stream: string, file: string, value: unknown) { return this.cipher.seal(`drive/${stream}/${file}`, 1, value); }
   openRemote<T>(stream: string, file: string, value: Envelope) { return this.cipher.open<T>(value, `drive/${stream}/${file}`, 1); }
-  openCatalog(value: Envelope) { return this.cipher.open<Globals>(value, globalsKey); }
+  async openCatalog(value: Envelope) { return catalogForStorage(await this.cipher.open<Globals>(value, globalsKey)); }
 
   async snapshot(stream: Stream): Promise<Snapshot | undefined> {
     if (stream === activityKey) return { stream, head: await this.read<Activity>(stream), packs: [] };
@@ -567,7 +568,7 @@ export class Repository {
       return { value: head, records: [[stream, head]] as [string, RecordValue][], reused: 0 };
     }
     if (!('data' in head)) throw new Error('Invalid encrypted Drive snapshot');
-    const value = await this.cipher.open(head, stream);
+    const value = stream === globalsKey ? await this.openCatalog(head) : await this.cipher.open(head, stream);
     const records: [string, RecordValue][] = [[stream, head]];
     if (!stream.startsWith('2.1/')) {
       if (packs.length) throw new Error('Unexpected Drive packs');
@@ -749,7 +750,7 @@ export class Repository {
       if (source.writingInstructions === null) delete source.writingInstructions;
       value = source;
     } else {
-      value = await this.cipher.open(envelope, key);
+      value = key === globalsKey ? await this.openCatalog(envelope) : await this.cipher.open(envelope, key);
     }
     const result = { revision: envelope.revision, value, packs };
     this.cache.set(key, result);
@@ -819,8 +820,9 @@ export class Repository {
       packs = [...(compact ? [] : current.packs ?? []), reference];
       records.push([packKey, await this.cipher.seal(packKey, revision, pack)]);
     }
-    const protectedCatalog = key === globalsKey && ((value as Globals).folders !== undefined ||
-      (value as Globals).entries.some(entry => entry.folderId !== undefined || entry.favorite !== undefined || entry.archived !== undefined));
+    if (key === globalsKey) value = catalogForStorage(value as Globals);
+    const protectedCatalog = key === globalsKey && (value as Globals).entries.some(entry =>
+      entry.folder !== undefined || entry.favorite !== undefined || entry.archived !== undefined);
     const protectedSource = Boolean(packs && usesSceneAuthority(value as Source));
     records.push([key, await this.cipher.seal(key, revision, packs ? { packs } : value, protectedCatalog || protectedSource ? 2 : undefined)]);
     return { records, next: { revision, value, packs } };

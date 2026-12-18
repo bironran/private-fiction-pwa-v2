@@ -1,6 +1,6 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
 
-const widths = [1280, 840, 581, 580, 540, 430, 390, 375, 320];
+const widths = [1440, 1280, 840, 768, 581, 580, 540, 430, 390, 375, 320];
 const storyAction = 'New story';
 const generatorAction = 'New story generator';
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
@@ -33,7 +33,7 @@ async function checkLayout(page: Page, testInfo: TestInfo, state: string) {
       headingAndImportAlign: true, actionsAlign: true, actionsBesideImport: !narrow, actionsBelowImport: narrow,
       buttonsFit: true, noOverflow: true,
     });
-    if ([1280, 581, 580, 390, 320].includes(width)) {
+    if ([1440, 768, 390, 320].includes(width)) {
       await page.screenshot({ path: testInfo.outputPath(`library-${state}-${width}.png`) });
     }
   }
@@ -81,6 +81,41 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await expect(page.locator('.shelf').filter({ has: page.getByRole('heading', { name: 'Reusable story generators', exact: true }) })
       .getByRole('button', { name: 'Islands after dark', exact: true })).toBeVisible();
     await checkLayout(page, testInfo, 'populated');
+    const actions = button(page, 'Library actions for Lantern at the ferry');
+    await actions.focus();
+    await expect(actions).toBeFocused();
+    await actions.press('Enter');
+    await page.getByLabel('Move to').selectOption({ label: 'New folder…' });
+    await expect(page.getByLabel('Folder name')).toBeFocused();
+    await page.getByLabel('Folder name').fill('Unused');
+    await button(page, 'Cancel').press('Enter');
+    await expect(page.getByLabel('Move to')).toBeFocused();
+    await expect(page.getByLabel('Move to')).toHaveValue('');
+    await page.getByLabel('Move to').selectOption({ label: 'New folder…' });
+    await page.getByLabel('Folder name').fill('Archived');
+    await button(page, 'Create and move').press('Enter');
+    await expect(actions).toBeFocused();
+    const generatorActions = button(page, 'Library actions for Islands after dark');
+    await generatorActions.focus();
+    await generatorActions.press('Enter');
+    await page.getByLabel('Move to').selectOption('folder:Archived');
+    const filter = page.getByLabel('Folder', { exact: true });
+    await filter.selectOption('folder:Archived');
+    await expect(page.locator('.book')).toHaveCount(2);
+    await button(page, 'Rename folder').click();
+    await page.getByLabel('Folder name').fill('Coast');
+    await page.getByRole('dialog', { name: 'Rename folder' }).getByRole('button', { name: 'Rename folder' }).click();
+    await expect(filter).toHaveValue('folder:Coast');
+    await page.screenshot({ path: testInfo.outputPath('library-filtered-320.png') });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.screenshot({ path: testInfo.outputPath('library-filtered-1440.png') });
+    await page.evaluate(() => { document.documentElement.style.zoom = '2'; });
+    expect(await page.locator('.library').evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await page.screenshot({ path: testInfo.outputPath('library-filtered-200-percent.png') });
+    await page.evaluate(() => { document.documentElement.style.zoom = ''; });
+    await button(page, 'Remove folder').click();
+    await page.getByRole('dialog', { name: 'Remove folder' }).getByRole('button', { name: 'Remove folder' }).click();
+    await expect(filter).toHaveCount(0);
     expect(external).toEqual([]);
   });
 }

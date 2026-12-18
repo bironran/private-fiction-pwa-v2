@@ -46,7 +46,7 @@ async function intercept(page: Page) {
     const body = request.postDataJSON();
     const rules = body.messages[0].content;
     const data = JSON.parse(body.messages[1].content);
-    const task = body.stream ? 'narrative' : data.draft ? 'advisor' : rules.startsWith('Extract only') ? 'names' : 'coauthor';
+    const task = body.stream ? 'narrative' : (data.draft || data.malformed) ? 'advisor' : rules.startsWith('Extract only') ? 'names' : 'coauthor';
     requests.push({ task, rules, data, model: body.model });
     const current = task === 'advisor' ? next : undefined;
     if (task === 'advisor') next = undefined;
@@ -222,4 +222,32 @@ test('phone editor keeps save reachable and ignores late analysis after draft ed
   expect(mock.requests.filter(item => item.task === 'advisor')).toHaveLength(3);
   expect(mock.unhandled).toEqual([]);
   expect(mock.violations).toEqual([]);
+});
+
+test('instruction review repairs syntax once and exposes only structural diagnostics', async ({ page }) => {
+  const mock = await intercept(page);
+  await vault(page);
+  const panel = await settings(page);
+  await openEditor(page);
+  await textarea(page).fill(draft);
+  const result = JSON.stringify({ verdict: 'fit', summary: 'PRIVATE-REVIEW-CANARY', suggestion: null, steps: [] });
+  mock.reply({ text: result.replace(',"summary"', ',,"summary"') });
+  // The fixture response for the repair preserves the original fields and values.
+  await page.route('https://api.venice.ai/api/v1/chat/completions', async route => {
+    const body = route.request().postDataJSON();
+    if (!body.messages[0].content.startsWith('You repair structured-output formatting only.')) return route.fallback();
+    expect(JSON.parse(body.messages[1].content)).toEqual({ malformed: result.replace(',"summary"', ',,"summary"') });
+    await route.fulfill({ json: { choices: [{ message: { content: result }, finish_reason: 'stop' }], usage: { prompt_tokens: 30, completion_tokens: 8 } } });
+  });
+  await editor(page).getByRole('button', { name: 'Analyze instructions' }).click();
+  await expect(editor(page).getByText('PRIVATE-REVIEW-CANARY')).toBeVisible();
+  await editor(page).getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.getByRole('button', { name: 'Discard draft' }).click();
+  await panel.getByRole('button', { name: 'Close dialog' }).click();
+  await page.getByLabel('App menu').click();
+  await page.getByRole('button', { name: 'Diagnostics', exact: true }).click();
+  const diagnostics = page.getByRole('dialog', { name: 'Action diagnostics' });
+  await expect(diagnostics.getByRole('heading', { name: 'Analyze instructions · Format repair' })).toBeVisible();
+  await expect(diagnostics.locator('.diagnostic-step')).toHaveCount(2);
+  expect(await diagnostics.textContent()).not.toMatch(/PRIVATE-REVIEW-CANARY|STYLE-SENTINEL|synthetic-writing-preferences-key/);
 });

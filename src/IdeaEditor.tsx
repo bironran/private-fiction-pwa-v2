@@ -1,65 +1,79 @@
 import { useState } from 'react';
-import { id, ideaDurations, type Idea, type IdeaDuration, type Source } from './domain';
-import { activeIdeas, readTimingChoice, sceneLink } from './ideaTiming';
+import { id, proposalIdeaDuration, same, type Idea, type Proposal, type Source } from './domain';
+import { directorConsent, readSchedule, scheduleForm } from './ideaTiming';
 import { IdeaTimingFields } from './IdeaTimingFields';
 import type { Session } from './session';
 import { resolveScenes } from './scenes';
 import { Dialog } from './ui';
 
-export function IdeaEditor({ session, source, idea, close }: { session: Session; source: Source; idea?: Idea; close: () => void }) {
-  const [role, setRole] = useState(idea?.role ?? 'ordinary');
-  const [state, setState] = useState(idea?.state ?? 'later');
-  const [duration, setDuration] = useState(idea?.duration ?? 'permanent');
+export function IdeaEditor({ session, source, idea, proposal, role, reactivate, close }: {
+  session: Session; source: Source; idea?: Idea; proposal?: Extract<Proposal, { kind: 'idea' }>; role?: 'director'; reactivate?: boolean; close: () => void;
+}) {
+  const director = Boolean(idea?.role || role || proposal?.role);
+  const project = source.kind === 'project';
+  const target = proposal?.target ? source.ideas.find(item => item.id === proposal.target) : undefined;
+  const [baseline] = useState(target);
+  const [initial] = useState(() => {
+    const duration = idea?.duration ?? (director ? target?.duration ?? 'few-turns' : proposal ? proposal.duration ?? proposalIdeaDuration(target) : 'permanent');
+    const state = reactivate || !project && director && !idea && !proposal?.timing ? 'now' :
+      idea?.state ?? (proposal?.timing ? 'later' : proposal ? 'now' : 'later');
+    return scheduleForm(project && director && state === 'now' ? 'later' : state,
+      director && project && duration === 'scene' ? 'few-turns' : duration, proposal?.timing ?? idea?.timing);
+  });
+  const [schedule, change] = useState(initial);
   const [saving, setSaving] = useState(false);
-  const scenes = resolveScenes(source, session.snapshot.derived);
-  const directors = activeIdeas(source, session.snapshot.derived).filter(item => item.role === 'director' && item.id !== idea?.id && item.revision);
-  return <Dialog title={idea ? 'Edit idea' : 'Add idea'} close={close}>
+  const [error, setError] = useState('');
+  const { derived } = session.snapshot;
+  const scenes = resolveScenes(source, derived);
+  const [consent] = useState(() => directorConsent(source, derived, idea?.id ?? target?.id));
+  const [excerpts] = useState(() => consent.flatMap(binding => source.ideas.find(item => item.id === binding.id)?.text.slice(0, 160) ?? []));
+  const done = idea?.state === 'done' && !reactivate;
+  const noun = director ? 'Director instructions' : 'idea';
+  const heading = proposal ? `Review ${noun}` : reactivate ? `Reactivate ${noun}` : idea ? `Edit ${noun}` : `Add ${noun}`;
+  return <Dialog title={heading} close={close}>
     <form className="form-stack" onSubmit={async event => {
       event.preventDefault();
       if (saving) return;
-      const data = new FormData(event.currentTarget);
-      const field = (name: string) => String(data.get(name) ?? '');
-      const start = field('idea-start');
-      const choice = readTimingChoice(start, field('idea-occasion'), field('idea-permission') === 'automatic');
-      const timing = choice && { ...choice, target: sceneLink(scenes.find(field('idea-scene'))) };
-      const nextState = start === 'now' ? 'now' : state;
-      const unchanged = timing && idea?.timing && timing.kind === idea.timing.kind &&
-        Boolean(timing.automatic) === Boolean(idea.timing.automatic) && (timing.description?.trim() || undefined) === idea.timing.description && timing.target?.id === idea.timing.target?.id;
-      const replace = directors.find(item => item.id === field('director-replace'));
+      const text = String(new FormData(event.currentTarget).get('idea') ?? '');
+      let timing;
+      try { timing = done || (idea && !reactivate && same(initial, { ...schedule, duration: initial.duration })) ?
+        undefined : readSchedule(schedule, Boolean(scenes.current)); }
+      catch (error) { setError((error as Error).message); return; }
+      const state = done ? 'done' : schedule.kind === 'now' ? 'now' : 'later';
       setSaving(true);
-      const ok = await session.updateIdea({ ...idea, id: idea?.id ?? id(), text: field('idea'), state: nextState,
-        duration, role: role === 'director' ? 'director' : undefined, updated: Date.now(),
-        replaces: role === 'director' && replace?.revision ? { id: replace.id, expectedRevision: replace.revision } : undefined,
-      }, false, start === 'now' ? null : state === 'done' || unchanged || (!timing && !idea?.timing) ? undefined : timing ?? null);
-      setSaving(false);
-      if (ok) close();
+      setError('');
+      try {
+        const reviewed = proposal && baseline ? { ...proposal, before: baseline.text, beforeState: baseline.state, beforeRevision: baseline.revision } : proposal;
+        const ok = reviewed
+          ? await session.decide(reviewed, 'accepted', state, text, schedule.duration, timing, director ? consent : undefined)
+          : await session.updateIdea({ ...idea, id: idea?.id ?? id(), text, state, duration: schedule.duration,
+            role: director ? 'director' : undefined, updated: Date.now() }, reactivate, timing, director ? consent : undefined);
+        if (ok) close();
+        else setError('The change could not be saved. Review the current idea or timing and try again.');
+      } finally { setSaving(false); }
     }}>
-      <label>Kind <select name="idea-kind" value={role} onChange={event => {
-        const next = event.target.value === 'director' ? 'director' : 'ordinary';
-        setRole(next);
-        if (!idea && next === 'director') { setState(source.kind === 'story' ? 'now' : 'later'); setDuration('few-turns'); }
-      }}><option value="ordinary">Idea</option><option value="director">Director instruction</option></select></label>
-      <label>{role === 'director' ? 'Direction' : 'Idea'}<textarea autoFocus name="idea" defaultValue={idea?.text}
-        maxLength={role === 'director' ? 2000 : 8000} required /></label>
-      <label>Timing <select name="state" value={state} onChange={event => setState(event.target.value as Idea['state'])}>
-        {(role !== 'director' || source.kind === 'story') && <option value="now">Now</option>}<option value="later">Later</option><option value="done">Done</option>
-      </select></label>
-      <label>Timeline <select name="duration" value={duration} onChange={event => setDuration(event.target.value as IdeaDuration)}>
-        {Object.entries(ideaDurations).filter(([key]) => role !== 'director' || source.kind === 'story' || key !== 'scene')
-          .map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-      </select></label>
-      <IdeaTimingFields timing={idea?.timing} scenes={scenes.ranges} />
-      {role === 'director' && source.kind === 'story' && (directors.length > 0 || idea?.replaces) &&
-        <label>Replace when this starts <select aria-label="Replace when this starts" name="director-replace" defaultValue={idea?.replaces?.id ?? ''}>
-          <option value="">Keep other instructions</option>
-          {directors.map(item => <option key={item.id} value={item.id}>{item.text}</option>)}
-        </select></label>}
-      <div className="actions"><button type="submit" className="primary" disabled={session.readOnly || saving}>Save idea</button>
-        {idea && <button type="button" disabled={session.readOnly} onClick={() =>
+      {director && <p className="muted">Guide how Coauthor writes the next few turns. Put lasting rules in Foundation.</p>}
+      {baseline && <div className="card"><small>Current wording</small><p>{baseline.text}</p></div>}
+      <label>{director ? 'Instructions' : 'Idea'}<textarea data-dialog-focus name="idea" defaultValue={proposal?.text ?? idea?.text}
+        maxLength={director ? 2000 : 8000} required /></label>
+      {!done && director && !project && excerpts.length > 0 && <>
+        <p>{excerpts.length > 1 ? 'These instructions will replace the conflicting Director instructions.' :
+          'These instructions will replace the current Director instructions when activated.'}</p>
+        {excerpts.map((text, index) => <blockquote key={index}>{text}</blockquote>)}
+      </>}
+      <IdeaTimingFields value={schedule} change={change} plans={scenes.plans} director={director} project={project} done={done}
+        retainedPlan={source.plannedScenes?.find(plan => schedule.kind === 'upcoming' && schedule.selection === 'plan' && plan.id === schedule.planId)}
+        hasOrigin={Boolean(scenes.current)} />
+      {done && <p className="muted">Done. Use Reactivate from Ideas to start again.</p>}
+      {error && <p role="alert">{error}</p>}
+      <div className="actions"><button type="submit" className="primary" disabled={session.readOnly || saving}>
+        {proposal ? `Accept ${noun}` : reactivate ? `Activate ${noun}` : `Save ${noun}`}</button>
+        <button type="button" disabled={saving} onClick={close}>Cancel</button>
+        {idea && !reactivate && <button type="button" disabled={session.readOnly || saving} onClick={() =>
           void session.changeSource(value => {
             if (value.ideas.find(item => item.id === idea.id)?.revision !== idea.revision) throw new Error('This idea changed.');
             return { ...value, ideas: value.ideas.filter(item => item.id !== idea.id) };
-          }).then(ok => { if (ok) close(); })}>Delete idea</button>}</div>
+          }).then(ok => { if (ok) close(); })}>Delete {noun}</button>}</div>
     </form>
   </Dialog>;
 }

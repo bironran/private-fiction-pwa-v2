@@ -116,16 +116,9 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
     session.checkpoint();
   }
 
-  function plan(id: string) {
-    session.planScene(id);
-    switchWorkspace('writing');
-    setMobile('coauthor');
-    requestAnimationFrame(() => shell.current?.querySelector<HTMLTextAreaElement>('[name="writing-coauthor-draft"]')?.focus({ preventScroll: true }));
-  }
-
-  function jumpScene(position: ScenePosition, trigger: HTMLElement) {
+  function jumpScene(position: ScenePosition, trigger?: HTMLElement) {
     if (!source) return;
-    setSceneReturn({ scope: source.id, trigger: trigger.dataset.sceneJump ?? '', top: session.readingPosition('memory') });
+    if (trigger) setSceneReturn({ scope: source.id, trigger: trigger.dataset.sceneJump ?? '', top: session.readingPosition('memory') });
     switchWorkspace('writing');
     requestAnimationFrame(() => {
       const story = shell.current?.querySelector<HTMLElement>('.story-reading');
@@ -391,8 +384,8 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
           </button>
         </div>
       </div>
-      {(['story', 'project'] as const).map(kind => <LibraryShelf key={kind} session={session} globals={globals} kind={kind}
-        open={entry => void openSource(entry)} remove={entry => openPanel({ kind: 'remove-source', entry })} />)}
+      <LibraryShelf session={session} globals={globals}
+        open={entry => void openSource(entry)} remove={entry => openPanel({ kind: 'remove-source', entry })} />
     </section> : <>
       {state.staleForwardDraft && <div className="error-toast recovery-toast" role="status">
         <span>The story changed since these drafts were saved.</span>
@@ -421,9 +414,9 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
               setSplit(value => ({ ...value, [work]: Math.max(35, Math.min(66, width + (event.key === 'ArrowLeft' ? -2 : 2))) }));
             }
           }} />
-        {work === 'writing' ? <ConversationPane key="writing" session={session} source={source} active={pane === 'coauthor'} open={openPanel} workspace="writing" jump={jump} plan={plan} /> :
+        {work === 'writing' ? <ConversationPane key="writing" session={session} source={source} active={pane === 'coauthor'} open={openPanel} workspace="writing" jump={jump} sceneJump={jumpScene} /> :
           <DevelopmentPane key={view} session={session} source={source} active={pane === 'ideas' || pane === 'memory'} open={openPanel} view={view} choose={choose}
-            foundationView={foundationView} selectFoundation={selectFoundation} sceneJump={jumpScene} plan={plan} />}
+            foundationView={foundationView} selectFoundation={selectFoundation} sceneJump={jumpScene} />}
       </div>
     </>}
     {source && state.driveConflicts[`2.1/${source.id}`] && !state.error && !state.syncNotice && !session.draftSaveFailed && !session.editSaveFailed && <div className="error-toast" role="status">

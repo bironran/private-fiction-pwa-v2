@@ -1,16 +1,16 @@
 import { useState } from 'react';
 import type { Source } from './domain';
 import { resolveSceneLink } from './ideaTiming';
-import type { Panel } from './Panes';
+import { markForScene, type Panel } from './Panes';
 import { resolveScenes, sceneBasis, sceneRoot, summaryForScene, type ScenePosition } from './scenes';
 import type { Session } from './session';
 
-export function SceneMemory({ source, session, open, jump, plan }: {
-  source: Source; session: Session; open: (panel: Panel) => void; jump: (position: ScenePosition, trigger: HTMLElement) => void; plan: (id: string) => void;
+export function SceneMemory({ source, session, open, jump }: {
+  source: Source; session: Session; open: (panel: Panel) => void; jump: (position: ScenePosition, trigger: HTMLElement) => void;
 }) {
   const { derived } = session.snapshot;
   const scenes = resolveScenes(source, derived);
-  if (!scenes.ranges.length && !scenes.unresolved.length && !source.sceneSummaryEdits?.length) return null;
+  if (source.kind !== 'story') return null;
   const turn = (position: ScenePosition) => source.turns.findIndex(turn => turn.version === position.version) + 1;
   return <details className="card scene-list"><summary>Scenes</summary>
     {scenes.ranges.map((scene, index) => {
@@ -18,8 +18,8 @@ export function SceneMemory({ source, session, open, jump, plan }: {
       const end = scene.spans.findLast(span => span.text.trim());
       const summary = summaryForScene(source, derived, scene);
       const basis = sceneBasis(scene);
-      const mark = source.sceneMarks?.find(item => item.id === scene.id) ?? { ...scene, revision: '' };
-      const ideas = source.ideas.filter(idea => [idea.timing?.target, idea.activation?.scene].some(link =>
+      const mark = markForScene(source, scene);
+      const ideas = source.ideas.filter(idea => [idea.activation?.scene].some(link =>
         resolveSceneLink(scenes, link)?.id === scene.id));
       const pending = scene.end && !source.released.includes(scene.end.version);
       return <details className="scene-row" key={scene.id}>
@@ -29,14 +29,29 @@ export function SceneMemory({ source, session, open, jump, plan }: {
           {end && <button type="button" data-scene-jump={scene.id + '-end'} onClick={event => jump({
             ...end.position, at: end.position.at + end.text.trimEnd().length - 1,
           }, event.currentTarget)}>End</button>}
-          <button type="button" disabled={session.readOnly} onClick={() => plan(scene.id)}>Let’s plan</button>
-          {scene.id !== sceneRoot && <button type="button" disabled={session.readOnly} onClick={() => open({ kind: 'scene', mark })}>Edit boundary</button>}
+          <button type="button" disabled={session.readOnly} onClick={() => open({ kind: 'scene-discussion', reference: scene })}>Discuss with Coauthor</button>
+          <button type="button" disabled={session.readOnly} onClick={() => open({ kind: 'scene', mark })}>{scene.id === sceneRoot ? 'Rename' : 'Edit scene'}</button>
+          {scene.id !== sceneRoot && <>
+            <button type="button" disabled={session.readOnly} onClick={() => open({ kind: 'scene', mark, remove: true })}>Remove scene break…</button>
+            {(scene.plan || scenes.plans.length > 0) && <button type="button" disabled={session.readOnly}
+              onClick={() => open({ kind: 'scene-link', reference: scene })}>{scene.plan ? 'Unlink planned scene…' : 'Link planned scene…'}</button>}
+          </>}
         </div>
+        {scene.suggestedPlan && <p>Possible match · {scene.suggestedPlan.title}</p>}
         {ideas.length > 0 && <details><summary>Related ideas</summary><ul>{ideas.map(idea => <li key={idea.id}>{idea.text}</li>)}</ul></details>}
         {basis && <SceneSummaryEditor key={JSON.stringify([basis, summary.text, summary.stale])} session={session} scene={scene.id} basis={basis}
           state={pending && summary.state === 'Summary unavailable' ? 'Waiting for the next saved turn' : summary.state} text={summary.text ?? summary.stale} />}
       </details>;
     })}
+    {session.canUndoScene && <button type="button" disabled={session.readOnly} onClick={() => void session.undoScene()}>Undo scene edit</button>}
+    <section className="planned-scenes" aria-label="Planned scenes">
+      <h3>Planned scenes</h3>
+      <button type="button" disabled={session.readOnly} onClick={() => open({ kind: 'scene-plan' })}>Add planned scene</button>
+      {scenes.plans.map(plan => <div key={plan.id} className="scene-row">
+        <strong>{plan.title}</strong>{plan.description && <p>{plan.description}</p>}
+        <button type="button" disabled={session.readOnly} onClick={() => open({ kind: 'scene-plan', plan })}>Edit plan</button>
+      </div>)}
+    </section>
     {scenes.unresolved.map(mark => <p key={mark.id}>
       <button type="button" disabled={session.readOnly} onClick={() => open({ kind: 'scene', mark })}>Repair {mark.title || 'boundary'}</button>
       {' '}The passage changed.

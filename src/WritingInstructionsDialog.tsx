@@ -160,9 +160,10 @@ export function WritingInstructionsDialog({ session, source, close }: { session:
             <h3>{{ fit: 'Works as written', adjust: 'Suggested changes', clarify: 'Clarification needed' }[advice.verdict]}</h3>
             <p>{advice.summary}</p>
             <p className="muted">{coverage(result.foundation)}</p>
+            {advice.partial && <p className="muted">Some steps could not be matched to available controls.</p>}
             {advice.steps.length > 0 && <>
               <h4>Changes you can make in Private Fiction</h4>
-              <ul>{advice.steps.map(({ target, action }, index) => <li key={index}><strong>{instructionTargets[target]}</strong><p>{action}</p></li>)}</ul>
+              <ul>{advice.steps.map(({ target, action }, index) => <li key={index}>{target && <strong>{instructionTargets[target]}</strong>}<p>{action}</p></li>)}</ul>
             </>}
             {suggestion !== undefined && suggestion !== null && <div className="writing-instructions-comparison">
               <section><h4>Current draft</h4><pre>{draft || 'Empty draft'}</pre></section>
@@ -176,7 +177,7 @@ export function WritingInstructionsDialog({ session, source, close }: { session:
                   setStatus('Draft updated. Save to keep this change.');
                   input.current?.focus();
                 }}>{suggestion === '' ? 'Clear draft' : 'Use suggestion'}</button>}
-              <button type="button" onClick={() => { stopReview(); setStatus('Review dismissed.'); }}>Keep mine</button>
+              <button type="button" onClick={() => { stopReview(); setStatus('Review dismissed.'); }}>Keep current instructions</button>
             </div>
           </section>}
           {error && <p className="warning" role="alert">{error}</p>}

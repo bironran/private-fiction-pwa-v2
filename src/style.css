@@ -222,7 +222,7 @@ p.epoch { color: var(--muted); }
 .material-editor-actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin: .55rem 0 1rem; }
 .material-editor-actions a { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); margin-inline-end: auto; }
 .library { min-width: 0; overflow: auto; overflow-x: hidden; overscroll-behavior: contain; padding: clamp(22px, 6vw, 92px); }
-.library-heading { max-width: 1050px; margin: 0 auto 32px; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: end; gap: 6px; }
+.library-heading { max-width: 1150px; margin: 0 auto 32px; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: end; gap: 6px; }
 .library-heading h1 { margin-top: 12px; }
 .library-heading button { min-height: 44px; }
 .library-create { display: grid; grid-auto-flow: column; gap: 6px; }
@@ -235,11 +235,11 @@ p.epoch { color: var(--muted); }
   .generator-label-full { display: none; }
   .generator-label-short { display: inline; }
 }
-.shelf { max-width: 1050px; margin: 0 auto 32px; border-top: 1px solid var(--border); padding-top: 20px; }
+.shelf { max-width: 1150px; margin: 0 auto 32px; }
 .shelf p { color: var(--muted); margin-top: 12px; }
-.books { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 225px), 1fr)); gap: 12px; margin-top: 14px; }
-.book { display: flex; gap: 14px; align-items: center; width: 100%; min-height: 75px; padding: 9px; text-align: left; border-color: var(--border); background: var(--surface); overflow-wrap: anywhere; }
-.book-mark { display: grid; place-items: center; flex: 0 0 52px; height: 57px; border-radius: 5px; color: var(--accent); background: var(--accent-soft); font: 1.6rem Georgia, serif; }
+.books { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr)); gap: 16px; margin-top: 14px; }
+.book { display: flex; gap: 14px; align-items: center; width: 100%; min-height: 88px; padding: 10px 47px 10px 12px; text-align: left; border-color: var(--border); background: var(--surface); overflow-wrap: anywhere; }
+.book-mark { display: grid; place-items: center; flex: 0 0 52px; height: 52px; border-radius: 6px; color: var(--accent); background: var(--accent-soft); font: 1.6rem Georgia, serif; }
 .tone-1 { filter: hue-rotate(38deg); }
 .tone-2 { filter: hue-rotate(-54deg); }
 .error-toast { position: fixed; z-index: 15; left: 50%; top: calc(var(--header) + 10px); transform: translateX(-50%); width: max-content; max-width: calc(100% - 24px); padding: 5px 8px 5px 14px; display: flex; align-items: center; gap: 6px; border: 1px solid var(--warn); color: var(--warn); border-radius: 9px; background: var(--surface); box-shadow: 0 5px 18px #0002; }
@@ -969,17 +969,42 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
   .background-sheet-footer button { flex: 1 1 auto; }
 }
 
-.library-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
-.library-filters label { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.library-filters select, .library-item .book { min-width: 0; }
-.library-filters select { max-width: min(220px, 66vw); }
-.library-item { display: flex; align-items: stretch; gap: 5px; min-width: 0; }
-.library-item .book { flex: 1; }
-.library-item .book small { display: block; color: var(--muted); }
+.library-filter-row { max-width: 1150px; margin: 0 auto 20px; border-top: 1px solid var(--border); padding-top: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.library-filter-row:empty { padding-top: 0; }
+.library-folder-filter { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); }
+.library-folder-filter select { min-height: 44px; max-width: min(240px, 68vw); background: transparent; }
+.library-item { position: relative; min-width: 0; }
+.library-item .book { height: 100%; border-radius: 12px; }
+.book-title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.book-favorite { position: absolute; right: 15px; bottom: 10px; font-size: .8rem; color: #ab7524; }
+[data-theme="dark"] .book-favorite { color: #eab564; }
+.library-overflow { position: absolute; top: 0; right: 0; width: 44px; height: 44px; padding: 0; border-color: transparent; background: transparent; }
+@media (hover: hover) and (pointer: fine) {
+  .library-item:not(:hover):not(:focus-within) .library-overflow { opacity: 0; }
+}
+@media (any-pointer: coarse) {
+  .library-item .library-overflow { opacity: 1 !important; }
+}
+@media (max-width: 580px) {
+  .books { grid-template-columns: 1fr; }
+}
 .scene-divider { position: relative; }
 .scene-divider::before { content: ""; position: absolute; pointer-events: none; inset-inline-start: 0; top: 0; height: 1em; border-inline-start: 1px solid var(--border); }
 .scene-divider.paragraph::before { top: -.65em; width: min(16rem, 30vw); height: 0; border: 0; border-top: 1px solid var(--border); }
-.scene-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 0; }
+.scene-divider.paragraph { display: inline-block; width: 100%; text-align: center; }
+.scene-divider.paragraph::before { inset: 50% 0 auto; width: auto; }
+.scene-edit-target { position: relative; z-index: 1; min-width: 44px; min-height: 26px; margin-inline: 3px; border: 0; padding: 0 8px; color: var(--muted); font-size: .78rem; background: var(--surface); }
+.scene-edit-target::after { content: attr(data-title); }
+@media (max-width: 760px) { .scene-edit-target { min-height: 44px; } }
+.scene-change-card { padding: 10px 12px; margin-block: 10px; overflow-anchor: none; }
+.scene-change-card p { margin-block: 5px; }
+.idea-add-menu { position: relative; z-index: 2; }
+.idea-add-menu summary { min-height: 44px; display: flex; align-items: center; letter-spacing: normal; }
+.idea-add-menu .turn-actions { position: absolute; top: 100%; right: 0; width: max-content; max-width: 85vw; display: grid; padding: 6px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
+.idea-add-menu .turn-actions button { min-height: 44px; text-align: left; }
+.scene-change-card .turn-actions { justify-content: flex-start; }
+.planned-scenes { padding-block: 12px; }
+
 .scene-preview { white-space: pre-wrap; overflow-wrap: anywhere; }
 .coauthor-menu { margin-inline-start: auto; }
 .scene-row { margin: 8px 0; }

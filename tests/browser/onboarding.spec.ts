@@ -115,7 +115,7 @@ test('onboarding saves only the chosen connection, keeps drafts on Back, and pre
   await press(page, 'Create and reuse story generators with your Coauthor');
   await press(page, 'Finish');
   await expect(gettingStarted(page)).toHaveCount(0);
-  await expect(page.getByText('Your library is empty.')).toBeVisible();
+  await expect(page.getByText('No stories here.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'New story', exact: true })).toBeFocused();
 
   await page.reload();

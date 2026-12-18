@@ -1,7 +1,7 @@
-import { countedAttempt, mergeUsage, type UsageSummary } from './usageSummary';
+import { countedAttempt, mergeUsage, type AttemptResult, type DiagnosticTask, type UsageSummary } from './usageSummary';
 import type { BackgroundCoverage } from './backgroundPrompts';
 import type { Usage } from './provider';
-import type { Model, Task } from './domain';
+import type { Model } from './domain';
 import type { classifyIdea, PostGate, ReplyAdmission } from './participation';
 import type { packet } from './prompts';
 
@@ -13,7 +13,7 @@ type PostTrace = {
   ideas?: ReturnType<typeof classifyIdea>[];
   observation?: ObservationStatus;
 };
-export type Trace = { id: string; chain: string; task: Task; stage?: string; attempt?: 'format repair' | 'second chance'; model?: Pick<Model, 'provider' | 'id'>; started: number; providerStarted?: number; providerMs?: number; actionMs?: number; writingAnchor?: string; first?: number; ms?: number; outcome: string; omitted: string[]; before?: { turns: number; derivedBatches: number; founded: boolean }; request: unknown; response: string; after?: string; detail?: string; post?: PostTrace; returnedImportance?: string; background?: BackgroundCoverage; usage?: Usage };
+export type Trace = { id: string; chain: string; task: DiagnosticTask; stage?: string; attempt?: 'format repair' | 'second chance'; model?: Pick<Model, 'provider' | 'id'>; started: number; providerStarted?: number; providerMs?: number; transport?: AttemptResult; estimatedInput?: number; allowance?: number; actionMs?: number; writingAnchor?: string; first?: number; ms?: number; outcome: string; omitted: string[]; before?: { turns: number; derivedBatches: number; founded: boolean }; request: unknown; response: string; after?: string; detail?: string; post?: PostTrace; returnedImportance?: string; background?: BackgroundCoverage; usage?: Usage };
 
 function decodedContainer(text: string): unknown {
   try {
@@ -30,14 +30,44 @@ export class Diagnostics {
   private observations: UsageSummary = {};
   private pending = new Map<string, UsageSummary>();
   private folds = new Map<string, Set<UsageSummary>>();
+  private generation = 0;
 
-  observed(scope: string, trace: Trace, outcome: 'received' | 'failed' | 'cancelled', duration: number) {
+  private observed(scope: string | undefined, trace: Trace, outcome: AttemptResult, duration: number) {
     if (trace.providerStarted === undefined || trace.providerMs !== undefined) return;
     trace.providerMs = Math.max(0, duration);
+    trace.transport = outcome;
     const delta = countedAttempt(trace.task, outcome, trace.usage, trace.providerMs);
     this.observations = mergeUsage(this.observations, delta);
+    if (!scope || trace.task === 'instruction-analysis') return;
     this.pending.set(scope, mergeUsage(this.pending.get(scope), delta));
     if (this.pending.size > 20) this.pending.delete(this.pending.keys().next().value!);
+  }
+
+  attempt(scope: string | undefined, trace: Trace, keys: string[], signal: AbortSignal) {
+    const generation = this.generation;
+    const current = () => generation === this.generation;
+    const finish = (result: AttemptResult) => {
+      signal.removeEventListener('abort', abort);
+      if (current() && trace.providerStarted !== undefined) {
+        this.observed(scope, trace, result, performance.now() - trace.providerStarted);
+      }
+    };
+    const abort = () => {
+      if (trace.outcome === 'requested') trace.outcome = 'cancelled or superseded';
+      finish('cancelled');
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    return {
+      begin: () => {
+        if (!current() || signal.aborted || trace.providerStarted !== undefined) return;
+        trace.providerStarted = performance.now();
+        this.start(trace, keys);
+      },
+      usage: (usage: Usage) => {
+        if (current() && trace.providerStarted !== undefined && trace.providerMs === undefined) trace.usage = { ...trace.usage, ...usage };
+      },
+      finish,
+    };
   }
 
   usage() { return this.observations; }
@@ -109,11 +139,12 @@ export class Diagnostics {
     const post = this.entries.find(trace => trace.id === id)?.post;
     if (post) post.observation = status;
   }
-  clear() { this.entries = []; this.observations = {}; this.pending.clear(); this.folds.clear(); }
+  clear() { this.generation++; this.entries = []; this.observations = {}; this.pending.clear(); this.folds.clear(); }
 
   copy(chain: string, content: boolean) {
     return JSON.stringify(this.entries.filter(trace => trace.chain === chain).map(trace => ({
-      action: trace.task, stage: trace.stage, attempt: trace.attempt, provider: trace.model?.provider, model: trace.model?.id, elapsedMs: trace.ms,
+      id: trace.id, action: trace.task, stage: trace.stage, attempt: trace.attempt, provider: trace.model?.provider, model: trace.model?.id, elapsedMs: trace.ms,
+      estimatedInput: trace.estimatedInput, completionAllowance: trace.allowance, transport: trace.transport,
       firstTextMs: trace.first, providerElapsedMs: trace.providerMs, actionElapsedMs: trace.actionMs, outcome: trace.outcome, omitted: trace.omitted, before: trace.before, receipt: trace.after,
       post: trace.post, background: trace.background, usage: trace.usage,
       ...(content ? { request: trace.request, response: trace.response, detail: trace.detail, returnedImportance: trace.returnedImportance } : {}),

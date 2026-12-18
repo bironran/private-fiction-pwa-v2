@@ -427,8 +427,7 @@ test('mixed Background and Brief survive generator setup and reach first writing
   await page.reload();
   await page.getByLabel('Vault passphrase').fill(password);
   await button(page, 'Unlock').click();
-  await page.locator('.shelf').filter({ has: page.getByRole('heading', { name: 'Stories', exact: true }) })
-    .getByRole('button', { name: 'The Shoreward Archipelago', exact: true }).click();
+  await expect(page.getByTestId('coauthor-pane')).toBeVisible();
   await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm' }).click();
   await button(page, 'Memory').click();
   await chooseMaterial(page, 'Background');

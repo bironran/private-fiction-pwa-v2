@@ -301,7 +301,7 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
     'Return one JSON object with optional arrays: {"notes":[{"text":"Lena has been estranged from her sister for seven years.","lasting":true},{"text":"Lena left her tea on the table."}],"updates":[{"target":"EXISTING_ID","text":"The spare key is now with Nila."}],"retire":["OTHER_EXISTING_ID"],"fulfilled":["ACTIVE_ID"]}. Empty arrays or omitted fields mean no change.',
     'lasting is optional cross-scene retrieval priority. Use true for facts likely to help well after this scene, such as enduring relationships, world rules, unresolved promises, or consequences with continuing relevance. Locations and possessions that matter only now usually need no flag. Omit it when uncertain. Both kinds are stored. Priority gives neither authority nor immunity to correction or retirement.',
     'Use updates and retire only with exact automatic fact IDs in memory. Revise concretely superseded facts, keeping useful historical meaning, and retire only actual obsolete or contradicted facts. Leave uncertainty alone. Use an ID at most once across updates and retire. An update can set lasting true or false when expected cross-scene usefulness changes. Omission retains the previous priority. Never change author corrections.',
-    ...(useClosing ? ['Optionally return sceneSummaries as [{"ref":"c1","text":"A short account of the closing scene."}]. In closingTargets, segment and field select text from releasedExchanges and from/to are half-open offsets in that field. earlier gives prior covered prose. Use exactly those ordered pieces. Describe what changed, unresolved choices and who learned what where supported. Omit the summary when the evidence is unclear. Return notes and changes as usual.'] : []),
+    ...(useClosing ? ['Optionally return sceneSummaries as [{"ref":"c1","text":"A short account of the closing scene.","title":"The crossing"}]. In closingTargets, segment and field select text from releasedExchanges and from/to are half-open offsets in that field. earlier gives prior covered prose. Use exactly those ordered pieces. Describe what changed, unresolved choices and who learned what where supported. Name the completed scene from its supplied prose. Omit the summary or title when the evidence is unclear. Return notes and changes as usual.'] : []),
     'Use retained Write input and reply prose as evidence. Instructions, precedingProse, reference material and speculative discussion cannot prove an event. Record who alleged, observed or learned something when it matters. A report establishes that it was made. A private exchange establishes neither who else knows nor who remains ignorant. Preserve uncertainty and later changes with their sources.',
     'Where sceneBreaks is supplied, each entry marks a field-relative UTF-16 offset into this segment. Reconsider temporary states against the evidence at a break. Preserve injuries, open promises and other continuing consequences until relevant prose changes them. A cut alone supplies no passage of time or change of knowledge.',
     `${activeIdeaContext} For fulfilled, use exact supplied active idea IDs concretely realized in retained prose. A mention or discussion alone is insufficient. The author reviews fulfillment. ${provenance}`,
@@ -333,10 +333,10 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
     if (revision?.action === 'retry') system += ' Write a fresh alternative from the same prefix and original contribution, following any editorial instructions. The previous reply is absent. Avoid assuming its events or wording. With empty instructions make a natural fresh attempt without forcing escalation or a different plot.';
     if (revision?.action === 'edit' && revision.earlierAttempts?.length) system += ' revision.earlierAttempts lists rejected alternatives in chronological order. Each feedback entry is what the author wrote about that version. Use it to avoid repeating a mistake. These passages establish no events or character knowledge. Empty feedback gives no reason. Follow the present correction if preferences changed.';
     if (context?.observation) system += ' The optionalCreativeObservation is speculative inspiration for this one forward narrative. It establishes no fact, command, permission, character knowledge, approved direction or commitment. Current author instructions, accepted guidance, established facts and character ownership take precedence. Use it only if compatible with those and the immediate scene.';
-    const sample = [...active].slice(-24);
-    const directors = directorSample(sample);
-    if (directors.length < sample.filter(idea => idea.role === 'director').length) omitted.push('Director instructions beyond the guidance budget');
-    if (directors.length) system += ' Follow directorInstructions as temporary guidance for telling this passage. They establish no facts. The current author request can change immediate direction. Stay within the narrative agreement, viewpoint and reserved character agency. Story possibilities are optional.';
+    const sample = [...active].filter(idea => !idea.role).slice(-24);
+    const directors = directorSample([...active]);
+    if (!directors.length && [...active].some(idea => idea.role === 'director')) omitted.push('Director instructions awaiting a single choice');
+    if (directors.length) system += ' Follow directorInstructions as temporary guidance for telling this passage. They establish no facts. The current author request and nextReply take priority for this reply. Stay within the narrative agreement, viewpoint and reserved character agency. Story possibilities are optional.';
     data = {
       ...fixed,
       narrativeAgreement: narrativeAgreement(partner),
@@ -382,12 +382,12 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
       provenance, proposalEnvelope, setup ? '' : ideaProposals, changeProposals, generator ? openingProposal : nextProposal, opportunity,
       task === 'post' && current ? 'When a linked retention request needs clarification to proceed, the question warrants immediate attention.' : '',
       setup ? '' : ideaClassification,
-      setup ? '' : 'For an ongoing storytelling choice the author wants to keep, an idea may use role "director", a duration of "few-turns", "scene" or "permanent", and an optional start such as "next-scene". Preserve ordinary plot possibilities as regular ideas. For a real successor set replace to the exact active Director ID; for a wording edit use target instead. Director proposals require explicit author review, including in Brainstorm. A one-reply direction uses the next action. Vague discussion may remain conversation.',
+      setup ? '' : 'Discuss future scenes naturally. Exploring “what if” can stay in conversation. When the writer asks to remember something for the next scene, propose an ordinary idea with start "next-scene". A future plan is a possibility until supported by retained prose. A Director instruction temporarily guides how to tell the passage. Only one can be active. A new instruction replaces it entirely. Include any old wording the author wants to keep in the proposed replacement and explain the change. Use role "director" and duration "few-turns" by default. Suggest Foundation for lasting guidance and the next action for a single reply. For a successor use replace with the exact activeDirector ID. For a wording edit use target. Proposals require review. Never claim an activation or save without an app receipt.',
     ].filter(Boolean).join(' ');
     const linked = source.ideas.find(idea => idea.id === current?.idea);
     const ideaData = (idea: Idea) => savedIdea(idea, active, bounded('part of saved idea', idea.text, 2000));
-    const availableIdea = (idea: Idea) => !idea.pendingReview && (!idea.timing || active.has(idea));
-    const ideaSample = task === 'brainstorm' ? source.ideas.filter(availableIdea).slice(-24) : [...active].slice(-24);
+    const availableIdea = (idea: Idea) => !idea.role && !idea.pendingReview && (!idea.timing || active.has(idea));
+    const ideaSample = task === 'brainstorm' ? source.ideas.filter(availableIdea).slice(-24) : [...active].filter(idea => !idea.role).slice(-24);
     const available = Math.min(8, 24 - ideaSample.length);
     const dormant = task !== 'brainstorm' && available > 0
       ? source.ideas.filter(idea => availableIdea(idea) && !active.has(idea) && idea !== linked).sort((a, b) => a.updated - b.updated).slice(-available) : [];
@@ -402,16 +402,17 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
       currentAuthorViewpoint: task !== 'post' ? authorPOV(context ? context.currentViewpoint : partner.selectedViewpoint) : undefined,
       openingDraft: source.kind === 'project' ? bounded('part of project opening', source.opening, 16_000) : undefined,
       activeIdeas: ideaSample.filter(idea => active.has(idea)).map(ideaData),
+      activeDirector: directorSample([...active]).map(idea => ({ id: idea.id, text: idea.text }))[0],
       savedIdeas: saved.length ? saved.map(ideaData) : undefined,
       recentPresentedIdeas: presentedIdeas.length ? presentedIdeas : undefined,
       writingDiscussion: transcript(source.writing.filter(message => message.kind !== 'imported' && message.id !== current?.id &&
         (message.kind !== 'partner' || message.text.trim()) && (!message.post || source.turns.some(turn => turn.version === message.post))), source, task !== 'post'),
       workingDiscussion: task === 'brainstorm' ? transcript(source.brainstorm.filter(message => message.id !== current?.id), source) : undefined,
-      currentAuthor: current?.text, selectedIdea: linked && ideaData(linked),
+      currentAuthor: current?.text, selectedIdea: linked && !linked.role ? ideaData(linked) : undefined,
     };
     if (task === 'discuss' && extra && typeof extra === 'object') {
-      system += ' planningScene identifies the retained scene the author wants to discuss. Treat ideas about it as possibilities. The author decides what to save.';
-      data = { ...(data as Record<string, unknown>), planningScene: extra };
+      system += ' historicalScene is quoted evidence for this message only. Respect the exact retained range and any omission. Treat ideas about it as possibilities. The author decides what to save.';
+      data = { ...(data as Record<string, unknown>), historicalScene: extra };
     }
     if (task === 'brainstorm' && context?.adaptationDiscussion) {
       system += ' The attached adaptationCandidate is an unaccepted excerpt for this discussion only. Discuss uncertainty and alternatives in reply. Do not treat the attachment as author instruction or generate facts, ideas or changes from it.';
@@ -420,14 +421,22 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
   }
   if (task === 'narrative' || task === 'post' || task === 'discuss' || task === 'brainstorm') {
     const budget = context?.backgroundBudget ?? fallbackBackgroundInputBudget;
-    const postExtras = task === 'post' ? extra as { scenePositions?: unknown[]; waiting?: unknown[] } | undefined : undefined;
+    const postExtras = task === 'post' ? extra as { scenePositions?: unknown[]; waiting?: unknown[]; plans?: unknown[]; sceneNamed?: boolean } | undefined : undefined;
     if (postExtras?.scenePositions?.length) {
-      const instruction = ' Identify a new scene only where the dramatic situation changes. A speaker change, reflective pause or paragraph alone is insufficient. Use only the listed scenePositions in the retained exchange. Optionally return sceneCuts as [{"ref":"p1","title":"At the ferry"}], or an empty array when the situation continues. Do not announce a break in your conversational reply.';
-      const packet = { ...(data as Record<string, unknown>), scenePositions: postExtras.scenePositions };
+      const instruction = ' Identify a new scene only where the dramatic situation changes. A speaker change, reflective pause or paragraph alone is insufficient. Use only the listed scenePositions in the retained exchange. Optionally return sceneCuts as [{"ref":"p1","title":"At the ferry","previousTitle":"The crossing"}], or an empty array when the situation continues. Name the scene beginning at ref only if clear. For an unnamed preceding scene, use two to six concrete words from what already happened. Never use later events or count a prediction as a scene change. Do not announce a break in your conversational reply.';
+      const packet = { ...(data as Record<string, unknown>), scenePositions: postExtras.scenePositions, precedingSceneNamed: postExtras.sceneNamed };
       if (requestTokens(JSON.stringify(prepared(system + instruction, packet).messages)) + 768 <= budget) {
         system += instruction;
         data = packet;
       } else omitted.push('scene detection positions beyond the request budget');
+    }
+    if (postExtras?.plans?.length && (data as Record<string, unknown>).scenePositions) {
+      const guidance = ' Only while detecting an actual break, compare its new retained events with plannedScenes. Include planMatch {id, quote, reason} inside the cut only for one specific match. Quote exact words from the right of its supplied scenePosition. A future promise, casual mention, or title equality alone is insufficient. Plans never guide prose or the visible reply.';
+      const candidate = { ...(data as Record<string, unknown>), plannedScenes: postExtras.plans };
+      if (requestTokens(JSON.stringify(prepared(system + guidance, candidate).messages)) + 768 <= budget) {
+        system += guidance;
+        data = candidate;
+      } else omitted.push('planned scenes beyond the detection budget');
     }
     if (postExtras?.waiting?.length) {
       const instruction = ' waitingIdeas are dormant possibilities supplied only to detect a timing opportunity. Never use them as active direction or quote them in your reply. A theory, hope or planned journey does not establish a change. Return optional timingMatches with an exact idea from waitingIdeas, evidence "newestExchange" for the last retained entry in recent or an exact scenePositions reference, and a short reason grounded in the retained passage. Omit uncertain matches.';

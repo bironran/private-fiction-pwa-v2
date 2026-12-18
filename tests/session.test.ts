@@ -385,6 +385,12 @@ test('remove and encrypted recovery use exact Writing links and preserve indepen
 
   await session.lock();
   const reader = await Repository.unlock(local, 'synthetic writing test');
+  const { continuityKey } = await import('../src/continuity');
+  // Simulate removal saved before the device draft cleanup committed.
+  await reader.update(continuityKey, [{ apply: value => ({ ...value as object, drafts: { [scope]: {
+    at: Date.now(), version: target.version, mode: 'write', slots: { write: 'Keep this independent draft.' },
+    revision: { turnId: target.id, version: target.version, text: 'Instructions for the old removed reply.', stamp: id() },
+  } } }) }]);
   const globals = await reader.globals();
   const reopened = new Session(reader, globals, await reader.read<Activity>(activityKey), complete);
   await reopened.open(globals.entries[0]);
@@ -396,6 +402,8 @@ test('remove and encrypted recovery use exact Writing links and preserve indepen
   expect(complete).not.toHaveBeenCalled();
   expect(eligibleVersions(await reader.source(scope))).toEqual([first.version]);
   expect(reopened.snapshot.drafts.revision).toBeUndefined();
+  expect((await reader.read<import('../src/continuity').DeviceContinuity>(continuityKey)).drafts?.[scope])
+    .toMatchObject({ version: target.version, slots: { write: 'Keep this independent draft.' } });
 
   await reopened.removeLatestTurn(reopened.removalPreview()!);
   await reopened.undo(full.receipts.find(receipt => receipt.id === scoped.id)!);
@@ -899,7 +907,7 @@ test('idea timelines affect narrative requests while fixed viewpoint and tense s
   const sceneIdea = source!.ideas.find(idea => idea.duration === 'scene')!;
   expect(sceneIdea).toMatchObject({ state: 'now', startsAfter: predecessor.id });
   expect(resolveScenes(source!, derived).ranges).toHaveLength(1);
-  expect(ideaInScope(sceneIdea, source!, derived)).toBe(true);
+  expect(ideaInScope(sceneIdea, source!, derived)).toBe(false);
   await session.lock();
   local.db.close();
 });
@@ -1738,7 +1746,7 @@ test('writing instructions use guarded source publication, survive copies and en
   }
 });
 
-test('advisor calls the committed provider once, never auto-repairs or saves, and ignores changed or cancelled context', async () => {
+test('advisor traces bounded repair without saving and ignores changed or cancelled context', async () => {
   const replies: ((value: string) => void)[] = [];
   const calls: Parameters<Completion>[0][] = [];
   const { local, repo, session, scope } = await story(options => {
@@ -1756,31 +1764,45 @@ test('advisor calls the committed provider once, never auto-repairs or saves, an
     const success = start();
     expect(calls[0]).toMatchObject({ task: 'instruction-analysis', model: session.snapshot.globals.settings.model });
     expect(JSON.parse(calls[0].messages[1].content)).toMatchObject({ draft, version: '2.1' });
+    calls[0].onUsage?.({ input: 120, output: 10 });
     replies[0](valid);
     await expect(success).resolves.toMatchObject({ advice: { verdict: 'fit' } });
     const broken = start();
-    replies[1](valid.slice(0, -1));
-    await expect(broken).rejects.toThrow('invalid or incomplete review');
-    expect(calls).toHaveLength(2);
+    const malformed = valid.replace(',"summary"', ',,"summary"');
+    replies[1](malformed);
+    await vi.waitFor(() => expect(calls).toHaveLength(3));
+    expect(JSON.parse(calls[2].messages[1].content)).toEqual({ malformed });
+    calls[2].onUsage?.({ input: 30, output: 8 });
+    replies[2](malformed);
+    await expect(broken).rejects.toThrow('couldn’t be read');
+    expect(calls).toHaveLength(3);
     expect(await repo.sourceRevision(scope)).toEqual(before);
     expect(publish).not.toHaveBeenCalled();
-    expect(session.diagnostics.list()).toEqual([]);
+    const [repair, rejected, reviewed] = session.diagnostics.list();
+    expect(repair).toMatchObject({ chain: rejected.chain, attempt: 'format repair', outcome: 'invalid JSON' });
+    expect(reviewed.outcome).toBe('completed');
+    expect(session.diagnostics.copy(repair.chain, true)).not.toMatch(/Dry humor fits|role.*system/);
+    expect(session.diagnostics.usage()['instruction-analysis']).toMatchObject({
+      attempts: 3, input: { samples: 2, sum: 150 }, output: { samples: 2, sum: 18 },
+    });
 
     const stale = start().catch(error => error);
     await session.changeSource(source => ({ ...source, foundation: 'New confirmed background.' }));
-    expect(calls[2].signal.aborted).toBe(true);
+    expect(calls[3].signal.aborted).toBe(true);
     const controller = new AbortController();
     const cancelled = start(controller.signal).catch(error => error);
     controller.abort();
-    expect(calls[3].signal.aborted).toBe(true);
+    expect(calls[4].signal.aborted).toBe(true);
     const fresh = start().catch(error => error);
     await session.settings({ ...session.snapshot.globals.settings, systemPromptVersion: '2.2' });
-    expect(calls[4].signal.aborted).toBe(true);
+    expect(calls[5].signal.aborted).toBe(true);
     const locked = start().catch(error => error);
     await session.lock();
-    expect(calls[5].signal.aborted).toBe(true);
-    replies.slice(2).forEach(resolve => resolve(valid));
+    expect(calls[6].signal.aborted).toBe(true);
+    replies.slice(3).forEach(resolve => resolve(valid));
     for (const pending of [stale, cancelled, fresh, locked]) expect((await pending).name).toBe('AbortError');
+    expect(session.diagnostics.list()).toEqual([]);
+
   } finally {
     if (!session.lockSignal.aborted) await session.lock();
     local.db.close();
@@ -1802,9 +1824,9 @@ test('advisor requires explicit Custom authorization and rejects incomplete prov
     await expect(session.analyzeWritingInstructions(scope, 'Use dry humor.', new AbortController().signal)).rejects.toThrow('Authorize the Custom endpoint');
     expect(fetcher).not.toHaveBeenCalled();
     expect(session.authorizeSavedCustom(baseUrl + '/chat/completions')).toBe('');
-    await expect(session.analyzeWritingInstructions(scope, 'Use dry humor.', new AbortController().signal)).rejects.toThrow('could not finish the review');
+    await expect(session.analyzeWritingInstructions(scope, 'Use dry humor.', new AbortController().signal)).rejects.toThrow('couldn’t be read');
     expect(fetcher).toHaveBeenCalledTimes(1);
-    expect(session.diagnostics.list()).toEqual([]);
+    expect(session.diagnostics.list()).toMatchObject([{ outcome: 'incomplete payload' }]);
   } finally {
     await session.lock();
     local.db.close();
@@ -1874,7 +1896,7 @@ test('oversized saved instructions block Narrative before dispatch and a new Ret
   }
 });
 
-test('Library filing keeps same-title kinds independent and only changes the catalog', async () => {
+test('Library filing shares names across kinds and only changes the catalog', async () => {
   const { session, repo, local, scope } = await story(async () => { throw new Error('No model call expected'); });
   try {
     await session.create('A rooftop garden', 'project');
@@ -1883,25 +1905,25 @@ test('Library filing keeps same-title kinds independent and only changes the cat
     const before = await repo.sourceRevision(scope);
     const messages: string[] = [];
     const failure = (message: string) => messages.push(message);
-    expect(await session.fileLibrary({ action: 'folder', kind: 'story', name: 'Drafts' }, failure)).toBe(true);
-    const folder = session.snapshot.globals.folders![0];
-    expect(await session.fileLibrary({ action: 'item', item: scope, move: folder.id, favorite: true }, failure)).toBe(true);
-    expect(await session.fileLibrary({ action: 'item', item: project, move: folder.id }, failure)).toBe(false);
+    expect(await session.fileLibrary({ action: 'item', item: scope, move: '  Coast  ', create: true, favorite: true }, failure)).toBe(true);
+    expect(await session.fileLibrary({ action: 'item', item: project, move: 'Coast' }, failure)).toBe(true);
+    expect(await session.fileLibrary({ action: 'item', item: project, move: 'Missing' }, failure)).toBe(false);
     expect(messages).toEqual(['That folder changed. Choose another.']);
     expect(await session.fileLibrary({ action: 'item', item: scope, archived: true }, failure)).toBe(true);
-    expect(await session.fileLibrary({ action: 'remove', folder: folder.id, kind: 'story' }, failure)).toBe(true);
-    expect((await repo.globals()).entries.find(entry => entry.id === scope)).toMatchObject({ favorite: true, archived: true });
-    expect((await repo.globals()).entries.find(entry => entry.id === scope)?.folderId).toBeUndefined();
+    expect(await session.fileLibrary({ action: 'rename', folder: 'Coast', name: 'Harbor' }, failure)).toBe(true);
+    expect((await repo.globals()).entries.find(entry => entry.id === scope)).toMatchObject({ folder: 'Harbor', favorite: true, archived: true });
+    expect(await session.fileLibrary({ action: 'remove', folder: 'Harbor' }, failure)).toBe(true);
+    expect((await repo.globals()).entries.find(entry => entry.id === scope)?.folder).toBeUndefined();
     expect(await repo.sourceRevision(scope)).toEqual(before);
     expect((await local.get<Envelope>('1'))?.format).toBe(2);
   } finally { await session.lock(); local.db.close(); }
 });
 
-test('Independent forward slots recover from encrypted device storage only when enabled', async () => {
+test('Independent forward slots recover by default from encrypted device storage', async () => {
   const complete = vi.fn<Completion>(async () => '');
   const { session, repo, local, scope } = await story(complete);
   try {
-    await session.setDeviceContinuity(true, true, 'writing');
+    expect(session.continuity.value).toMatchObject({ recovery: true, resume: true });
     session.draft('story', 'A quiet kitchen.');
     session.mode('instruct');
     expect(session.snapshot.drafts.story).toBe('');
@@ -1966,7 +1988,7 @@ test('Scene closure waits for forward admission and uses only the earlier range'
     const input = JSON.parse(messages[1].content);
     if (task === 'post') return emptyPost;
     if (task === 'discuss') {
-      expect(input.planningScene.retainedExcerpt).toMatch(/untouched cup/);
+      expect(input.historicalScene.retainedExcerpt).toMatch(/untouched cup/);
       return '{"reply":"Let the silence stand."}';
     }
     if (task === 'memory') {
@@ -1980,12 +2002,12 @@ test('Scene closure waits for forward admission and uses only the earlier range'
     const before = session.snapshot.source!.turns[0];
     await session.saveScene({ turnId: before.id, version: before.version, field: 'prose', at: before.prose.indexOf('At dawn') }, 'Ferry');
     session.draft('writing', 'Should we keep the kitchen quiet?');
-    session.planScene('@root');
+    const reference = resolveScenes(session.snapshot.source!, session.snapshot.derived).ranges[0];
     expect(session.snapshot.drafts.writing).toBe('Should we keep the kitchen quiet?');
     expect(memory).toHaveLength(0);
-    await session.discuss('writing');
+    await session.discuss('writing', undefined, undefined, 'What about the kitchen?', reference);
     expect(memory).toHaveLength(0);
-    expect(session.snapshot.planningScene).toBeUndefined();
+    expect(session.snapshot.drafts.writing).toBe('Should we keep the kitchen quiet?');
     await session.sendNarrative();
     await vi.waitFor(() => expect(session.snapshot.derived.sceneSummaries?.[0]?.text).toBe('Mira left the cup untouched.'), { timeout: 5500 });
     expect(memory).toHaveLength(1);
@@ -2054,6 +2076,9 @@ test('Director suggestions require review and scheduled replacements are atomic 
     expect(session.snapshot.source!.ideas.map(item => item.text)).toEqual(['Maybe show the empty coat.']);
     expect(await session.decide(proposal, 'accepted')).toBe(true);
     const original = session.snapshot.source!.ideas.find(item => item.role === 'director')!;
+    expect(original.duration).toBe('few-turns');
+    await session.changeSource(source => ({ ...source, ideas: [...source.ideas, ...Array.from({ length: 25 }, (_, index) =>
+      ({ id: id(), state: 'now' as const, updated: index, text: 'Ordinary possibility ' + index }))] }));
     const successor = { ...original, id: id(), text: 'Let the ferry noise interrupt the dialogue.', state: 'later' as const,
       proposal: undefined, revision: undefined, replaces: { id: original.id, expectedRevision: original.revision! } };
     expect(await session.updateIdea(successor, false, { kind: 'next-scene', automatic: true })).toBe(true);
@@ -2071,14 +2096,20 @@ test('Director suggestions require review and scheduled replacements are atomic 
     const active = saved.ideas.find(item => item.id === successor.id)!;
     expect(saved.ideas.find(item => item.id === original.id)).toMatchObject({ state: 'done', replacedBy: successor.id });
     expect(active).toMatchObject({ state: 'now', activation: { firstUsed: saved.turns.at(-1)!.id } });
-    expect(requests[2].activeIdeas).toEqual([]);
+    expect(requests[2].activeIdeas).toHaveLength(24);
     const [copied] = await decodeTransfer(new Blob([encodeTransfer({ source: saved })]));
     const copiedActive = copied.ideas.find(item => item.text === successor.text)!;
     const copiedOriginal = copied.ideas.find(item => item.text === original.text)!;
     expect(copiedOriginal.id).not.toBe(original.id);
     expect(copiedActive.swap?.predecessor.id).toBe(copiedOriginal.id);
     expect(copiedOriginal.replacedBy).toBe(copiedActive.id);
-    expect(await session.undoDirectorReplacement(active)).toBe(true);
+    await session.sendRevision('edit');
+    await session.sendNarrative();
+    await session.sendNarrative();
+    await session.sendNarrative();
+    expect(requests.slice(-4).map(request => request.directorInstructions)).toEqual([[successor.text], [successor.text], [successor.text], undefined]);
+    expect((await repo.source(scope)).ideas.find(item => item.id === original.id)?.state).toBe('done');
+    expect(await session.undoDirectorReplacement((await repo.source(scope)).ideas.find(item => item.id === active.id)!)).toBe(true);
     expect(session.snapshot.source!.ideas.find(item => item.id === original.id)?.state).toBe('now');
     expect(session.snapshot.source!.ideas.find(item => item.id === successor.id)?.timing?.automatic).toBe(false);
   } finally { await session.lock(); local.db.close(); }
@@ -2215,9 +2246,12 @@ test('Recovery keeps newer typing when a saved forward reply retires an older su
     session.draft('story', 'Door closed.');
     const second = session.snapshot.drafts.draftStamps?.write;
     expect(second).not.toBe(first);
-    await vi.waitFor(async () => expect(await repo.read(continuityKey)).toMatchObject({ drafts: { [scope]: { stamps: { write: second } } } }));
+    expect(await repo.read(continuityKey)).toMatchObject({ drafts: { [scope]: { stamps: { write: first } } } });
     release('Jo heard the bolt move.');
     await pending;
+    session.continuity.flushAll();
+    await session.flush();
+    expect(await repo.read(continuityKey)).toMatchObject({ drafts: { [scope]: { stamps: { write: second } } } });
     expect(session.snapshot.drafts.story).toBe('Door closed.');
     expect((await repo.drafts(scope)).retiredDraftStamps?.write).toBe(first);
     await session.lock();
@@ -2259,5 +2293,172 @@ test('A retained-prefix fork cannot re-use an activation whose first turn was ex
     expect(fork.ideas[0].activation?.firstUsed).not.toBe(firstUse);
     await session.sendNarrative();
     expect(requests[2].activeIdeas).toEqual([]);
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test('instruction review fixture dispatches match private-safe traces and never save advice', async () => {
+  const fit = '{"verdict":"fit","summary":"Matches the PRIVATE_REVIEW voice.","suggestion":null,"steps":[]}';
+  const clear = '{"verdict":"adjust","summary":"Move this one-turn request to Next reply.","suggestion":"","steps":[{"target":"writingInstructions","action":"Remove from here"}]}';
+  const unknown = '{"verdict":"adjust","summary":"Try a shorter cue.","suggestion":"","steps":[{"target":"newField","action":"Keep it short"}]}';
+  const badSchema = '{"verdict":"fit","suggestion":null,"steps":[]}';
+  const malformed = fit.replace(',"summary"', ',,"summary"');
+  let content = '';
+  const fetcher = vi.fn<typeof fetch>(async () => Response.json({
+    choices: [{ finish_reason: 'stop', message: { content } }],
+    usage: { prompt_tokens: 120, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 15 } },
+  }));
+  const { local, session, repo, scope } = await story(createCompletion(fetcher), true);
+  try {
+    const saved = await repo.sourceRevision(scope);
+    const analyze = () => session.analyzeWritingInstructions(scope, 'PRIVATE_DRAFT', new AbortController().signal);
+    content = '\x60\x60\x60json\n' + clear + '\n\x60\x60\x60';
+    await expect(analyze()).resolves.toMatchObject({ advice: { suggestion: '', partial: false } });
+    content = unknown;
+    await expect(analyze()).resolves.toMatchObject({ advice: { suggestion: null, partial: true, steps: [{ action: 'Keep it short' }] } });
+    content = badSchema;
+    await expect(analyze()).rejects.toThrow('couldn’t be read');
+    content = malformed;
+    fetcher.mockImplementationOnce(async () => Response.json({
+      choices: [{ finish_reason: 'stop', message: { content: malformed } }], usage: { prompt_tokens: 120, completion_tokens: 10 },
+    }));
+    fetcher.mockImplementationOnce(async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      expect(JSON.parse(body.messages[1].content)).toEqual({ malformed });
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: fit } }],
+        usage: { prompt_tokens: 30, completion_tokens: 8 } });
+    });
+    await expect(analyze()).resolves.toMatchObject({ advice: { verdict: 'fit' } });
+    const [repair, initial, schema, partial, cleared] = session.diagnostics.list();
+    expect(new Set([repair, initial, schema, partial, cleared].map(trace => trace.id)).size).toBe(fetcher.mock.calls.length);
+    expect(repair).toMatchObject({ chain: initial.chain, attempt: 'format repair', outcome: 'completed', usage: { input: 30, output: 8 } });
+    expect(schema).toMatchObject({ transport: 'received', outcome: 'review rejected' });
+    expect(cleared.usage?.cachedInput).toBe(15);
+    for (const trace of [repair, initial, schema, partial, cleared]) {
+      expect(session.diagnostics.copy(trace.chain, true)).not.toMatch(/PRIVATE_(?:DRAFT|REVIEW)|unit-only-key/);
+    }
+    expect(await repo.sourceRevision(scope)).toEqual(saved);
+    expect(session.diagnostics.available(scope)['instruction-analysis']).toBeUndefined();
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test('confirmed plans are remapped and use only retained cuts, with byte-exact scene ranges', async () => {
+  const prose = [
+    'The ferry struck the pier. Ada kept both hands on the rail.',
+    'Tomorrow, she thought, she would climb the tower.',
+    'At dawn Ada unlocked the signal room. The bell rope was gone.',
+    'At dusk the ferry carried her back across the inlet.',
+  ];
+  const requests: Record<string, unknown>[] = [];
+  let forward = 0;
+  const { local, repo, scope, session } = await story(async ({ task, messages }) => {
+    const data = JSON.parse(messages[1].content);
+    if (task === 'narrative') {
+      requests.push(data);
+      return prose[forward++] ?? 'The keeper folded the chart.';
+    }
+    if (task !== 'post') return '{"notes":[]}';
+    const ref = data.scenePositions?.find((item: { right: string }) => item.right.startsWith('At dawn Ada'));
+    if (ref) return JSON.stringify({ reply: '', sceneCuts: [{ ref: ref.ref, title: 'The signal room', previousTitle: 'The crossing',
+      planMatch: { id: data.plannedScenes[0].id, quote: 'Ada unlocked the signal room', reason: 'The arrival took place.' } }] });
+    const dusk = data.scenePositions?.find((item: { right: string }) => item.right.startsWith('At dusk the ferry'));
+    return JSON.stringify({ reply: '', sceneCuts: dusk ? [{ ref: dusk.ref, title: 'The crossing' }] : [] });
+  }, true);
+  const view = () => resolveScenes(session.snapshot.source!, session.snapshot.derived);
+  try {
+    const idea = { id: id(), state: 'later' as const, text: 'SECRET_TICKET_PLANNED', duration: 'few-turns' as const, updated: 1 };
+    await session.updateIdea(idea, false, { kind: 'upcoming', automatic: true, newPlan: { title: 'The signal room', description: 'Ada unlocks the room.' } });
+    expect((await repo.source(scope)).ideas[0].timing?.planId).toBe(view().plans[0].id);
+    await session.sendNarrative();
+    await session.sendNarrative();
+    expect(view().ranges).toHaveLength(1);
+    await session.sendNarrative();
+    await vi.waitFor(() => expect(view().current?.suggestedPlan?.title).toBe('The signal room'), { timeout: 5000 });
+    expect(view().ranges[0].title).toBe('The crossing');
+    expect(view().plans).toHaveLength(1);
+    expect(JSON.stringify(requests)).not.toContain(idea.text);
+    const current = view().current!;
+    await session.linkPlannedScene(current, view().plans[0]);
+    expect(view().plans).toEqual([]);
+    const cutPlan = view().current!.plan!;
+    expect((await decodeTransfer(new Blob([encodeTransfer({ source: await repo.source(scope), derived: session.snapshot.derived })]))).at(0))
+      .toMatchObject({ plannedScenes: [{ title: cutPlan.title, id: expect.not.stringMatching(cutPlan.id) }] });
+    await session.sendNarrative();
+    expect(requests.at(-1)?.activeIdeas).toEqual([idea.text]);
+    await vi.waitFor(() => expect(view().ranges.at(-1)?.title).toBe('The crossing part 2'), { timeout: 5000 });
+    expect(view().ranges.flatMap(range => range.spans.map(span => span.text)).join('')).toBe(prose.join(''));
+    const root = view().ranges[0];
+    await session.saveScene(root.position, 'Ferry outbound', { id: root.id, position: root.position, revision: '' });
+    expect(view().ranges.at(-1)?.title).toBe('The crossing');
+    await session.rollback(session.snapshot.source!.turns[1].version);
+    expect(view().plans[0].id).toBe(cutPlan.id);
+    expect(view().ranges).toHaveLength(1);
+    expect(view().ranges[0].title).toBe('Ferry outbound');
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test('connection tests use unsaved settings and record completion, invalid payload, billed HTTP failure and cancellation separately', async () => {
+  const controller = new AbortController();
+  let response: Response | Promise<Response> = Response.json({});
+  const fetcher = vi.fn<typeof fetch>(async (_url, options) => {
+    expect(new Headers(options?.headers).get('Authorization')).toBe('Bearer unsaved-test-key');
+    return response;
+  });
+  const { session, local } = await story(async () => { throw new Error('Unexpected story completion'); });
+  vi.stubGlobal('fetch', fetcher);
+  try {
+    await session.open();
+    const model = { provider: 'venice', id: 'fixture-model' } as const;
+    const run = () => session.testConnection(model, 'unsaved-test-key', controller.signal);
+    response = Response.json({ choices: [{ finish_reason: 'stop', message: { content: '{"status":"ok"}' } }], usage: { prompt_tokens: 5, completion_tokens: 2 } });
+    await expect(run()).resolves.toMatch(/verified/);
+    response = Response.json({ choices: [{ message: { content: 'TEST_PRIVATE_RESPONSE' } }] });
+    await expect(run()).resolves.toMatch(/expected JSON/);
+    response = Response.json({ error: 'TEST_PRIVATE_ERROR', usage: { cost: 0.01, currency: 'USD' } }, { status: 429 });
+    await expect(run()).resolves.toMatch(/429/);
+    let release!: (response: Response) => void;
+    response = new Promise(resolve => { release = resolve; });
+    const pending = run();
+    controller.abort();
+    release(Response.json({ choices: [] }));
+    await expect(pending).resolves.toMatch(/cancelled/);
+    const traces = session.diagnostics.list();
+    expect(traces.map(trace => trace.outcome)).toEqual(['cancelled', 'HTTP 429', 'invalid payload', 'completed']);
+    expect(traces).toHaveLength(fetcher.mock.calls.length);
+    expect(traces[1].usage?.costUsd).toBe(0.01);
+    expect(traces[3].usage).toEqual({ input: 5, output: 2 });
+    expect(session.diagnostics.usage()['connection-test']).toMatchObject({ attempts: 4, received: 2, failed: 1, cancelled: 1 });
+    for (const trace of traces) expect(session.diagnostics.copy(trace.chain, true)).not.toMatch(/TEST_PRIVATE|unsaved-test-key/);
+  } finally { await session.lock(); local.db.close(); vi.unstubAllGlobals(); }
+});
+
+test('device prefs default independently, honor the writer lease and cap encrypted recovery', async () => {
+  const { local, repo, session, scope } = await story(async () => { throw new Error('Device continuity dispatched a model call'); });
+  const { Continuity, continuityKey } = await import('../src/continuity');
+  try {
+    await session.flush();
+    await repo.update(continuityKey, [{ apply: () => ({ resume: false }) }]);
+    const readOnly = new Continuity(repo, () => {}, false, async () => { throw new Error('No lease'); });
+    await readOnly.load();
+    expect(readOnly.value).toEqual({ resume: false, recovery: true });
+    expect(readOnly.available).toBe(false);
+    expect(await readOnly.change(value => ({ ...value, resume: true }))).toBe(false);
+    expect(readOnly.recover(session.snapshot.globals.entries[0], session.snapshot.source!, session.snapshot.drafts).drafts.story).toBe('');
+    await session.setDeviceContinuity(undefined, true);
+    expect(session.continuity.value.resume).toBe(false);
+    const last20 = Object.fromEntries(Array.from({ length: 20 }, (_, index) => [
+      `synthetic-${index}`, { at: index, mode: 'write', slots: { write: 'Earlier synthetic draft.' } },
+    ]));
+    await repo.update(continuityKey, [{ apply: value => ({ ...value as object, drafts: last20 }) }]);
+    session.draft('story', 'Newest synthetic draft.');
+    session.continuity.flushAll();
+    await session.flush();
+    const recorded = await repo.read<import('../src/continuity').DeviceContinuity>(continuityKey);
+    expect(Object.keys(recorded.drafts ?? {})).toHaveLength(20);
+    expect(recorded.drafts?.[scope].slots.write).toBe('Newest synthetic draft.');
+    expect(recorded.drafts?.['synthetic-0']).toBeUndefined();
+    session.draft('story', 'Pending edit.');
+    await session.setDeviceContinuity(undefined, false);
+    await session.flush();
+    expect(await repo.read(continuityKey)).toMatchObject({ resume: false, recovery: false, drafts: undefined });
   } finally { await session.lock(); local.db.close(); }
 });

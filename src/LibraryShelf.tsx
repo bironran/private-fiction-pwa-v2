@@ -1,87 +1,134 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Entry, Globals } from './domain';
-import { catalogEntries, type Filing, type LibrarySort } from './library';
+import { Icon } from './Icon';
+import { catalogEntries, folderName, libraryFolders, type Filing, type LibraryFilter } from './library';
 import type { Session } from './session';
 import { Dialog } from './ui';
 
-type Edit = { kind: 'folder' | 'remove'; id?: string } | { kind: 'item'; entry: Entry };
+type Edit = { kind: 'rename' | 'remove'; folder: string } | { kind: 'item' | 'create'; entry: Entry };
+const all: LibraryFilter = { kind: 'all' };
 
-export function LibraryShelf({ session, globals, kind, open, remove }: {
-  session: Session; globals: Globals; kind: Entry['kind']; open: (entry: Entry) => void; remove: (entry: Entry) => void;
+export function LibraryShelf({ session, globals, open, remove }: {
+  session: Session; globals: Globals; open: (entry: Entry) => void; remove: (entry: Entry) => void;
 }) {
-  const [filter, setFilter] = useState('all');
-  const [sort, setSort] = useState<LibrarySort>('updated');
-  const [pin, setPin] = useState(true);
+  const [filter, setFilter] = useState<LibraryFilter>(all);
   const [edit, setEdit] = useState<Edit>();
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
-  const folders = globals.folders?.filter(folder => folder.kind === kind) ?? [];
-  const current = folders.find(folder => folder.id === filter);
-  const visible = current || ['all', 'unfiled', 'archived'].includes(filter) ? filter : 'unfiled';
-  const entries = catalogEntries({ ...globals, entries: globals.entries.map(entry => session.libraryEntry(entry)) }, kind, visible,
-    sort, pin, entry => session.storyUpdatedAt(entry), entry => session.lastOpenedAt(entry.id));
-  const title = kind === 'story' ? 'Stories' : 'Reusable story generators';
-  const selected = edit && edit.kind !== 'item' ? folders.find(folder => folder.id === edit.id) : undefined;
-  const show = (next: Edit) => { setError(''); setEdit(next); };
+  const heading = useRef<HTMLHeadingElement>(null);
+  const inFlight = useRef(false);
+  const opener = useRef<HTMLElement | undefined>(undefined);
+  const folders = libraryFolders(globals.entries);
+  const selected = filter.kind === 'folder' && folders.includes(filter.name) ? filter.name : undefined;
+  const visible = filter.kind === 'folder' && !selected ? all : filter;
+  const archived = globals.entries.some(entry => !entry.deleted && entry.archived);
+  const showFilter = folders.length > 0 || archived || visible.kind !== 'all';
+  const item = edit && 'entry' in edit ? globals.entries.find(entry => entry.id === edit.entry.id && !entry.deleted) : undefined;
+  useEffect(() => {
+    if (filter.kind === 'folder' && selected === undefined) setFilter(all);
+  }, [filter, selected]);
+
+  const show = (next: Edit) => {
+    setError('');
+    setEdit(next);
+  };
+  function dismiss() {
+    setEdit(undefined);
+    requestAnimationFrame(() => {
+      if (opener.current?.isConnected) opener.current.focus();
+      else heading.current?.focus();
+    });
+  }
   async function save(change: Filing) {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setSaving(true);
     setError('');
-    const saved = await session.fileLibrary(change, setError);
-    setSaving(false);
-    if (saved) setEdit(undefined);
+    try {
+      if (!await session.fileLibrary(change, setError)) return;
+      if (change.action === 'rename' && folderName(change.name)) setFilter({ kind: 'folder', name: folderName(change.name)! });
+      dismiss();
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
   }
   function saveFolder(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (edit?.kind !== 'folder') return;
-    void save({ action: 'folder', kind, folder: edit.id, name: String(new FormData(event.currentTarget).get('name') ?? '') });
+    const name = String(new FormData(event.currentTarget).get('name') ?? '');
+    if (edit?.kind === 'rename') void save({ action: 'rename', folder: edit.folder, name });
+    if (edit?.kind === 'create') void save({ action: 'item', item: edit.entry.id, move: name, create: true });
   }
-  return <section className="shelf" aria-label={title}>
-    <h2>{title}</h2>
-    <div className="library-filters">
-      <label>Folder <select name="library-folder" value={visible} onChange={event => setFilter(event.target.value)}>
-        <option value="all">All</option><option value="unfiled">Unfiled</option>
-        {folders.map(folder => <option key={folder.id} value={folder.id}>{folder.name}</option>)}
-        <option value="archived">Archived</option>
-      </select></label>
-      <label>Sort <select name="library-sort" value={sort} onChange={event => setSort(event.target.value as LibrarySort)}>
-        <option value="updated">Recently updated</option><option value="written">Last written</option>
-        <option value="opened">Last opened</option><option value="title">Title</option><option value="created">Created</option>
-      </select></label>
-      <label><input name="pin-favorites" type="checkbox" checked={pin} onChange={event => setPin(event.target.checked)} /> Pin favorites</label>
-      {!session.readOnly && <>
-        <button type="button" onClick={() => show({ kind: 'folder' })}>New folder</button>
-        {current && <>
-          <button type="button" onClick={() => show({ kind: 'folder', id: current.id })}>Rename folder</button>
-          <button type="button" onClick={() => show({ kind: 'remove', id: current.id })}>Remove folder</button>
-        </>}
+
+  return <>
+    <div className="library-filter-row">
+      {showFilter && <label className="library-folder-filter"><Icon name="folder" />
+        <select aria-label="Folder" value={visible.kind === 'folder' ? 'folder:' + visible.name : visible.kind}
+          onChange={event => {
+            const value = event.target.value;
+            setFilter(value === 'all' || value === 'unfiled' || value === 'archived' ? { kind: value } : { kind: 'folder', name: value.slice(7) });
+          }}>
+          <option value="all">All folders</option><option value="unfiled">Unfiled</option>
+          {folders.map(name => <option key={name} value={'folder:' + name}>{name}</option>)}
+          <option value="archived">Archived</option>
+        </select></label>}
+      {selected && !session.readOnly && <>
+        <button type="button" onClick={event => { opener.current = event.currentTarget; show({ kind: 'rename', folder: selected }); }}>Rename folder</button>
+        <button type="button" onClick={event => { opener.current = event.currentTarget; show({ kind: 'remove', folder: selected }); }}>Remove folder</button>
       </>}
     </div>
-    {entries.length ? <div className="books">{entries.map((entry, index) => <div className="library-item" key={entry.id}>
-      <button type="button" className="book" aria-label={entry.title} onClick={() => open(entry)}>
-        <span aria-hidden="true" className={`book-mark tone-${index % 3}`}>{entry.title.slice(0, 1)}</span>
-        <span>{entry.title}{entry.favorite && <span aria-label="Favorite"> ★</span>}
-        {entry.counts && <small>{entry.counts.words} words · {entry.counts.turns} turns{entry.counts.scenes !== undefined && ` · ${entry.counts.scenes} scenes`}</small>}
-        {entry.lastWrittenAt && <small>Written {new Date(entry.lastWrittenAt).toLocaleDateString()}</small>}</span>
-      </button>
-      {!session.readOnly && <button type="button" aria-label={`Library actions for ${entry.title}`} onClick={() => show({ kind: 'item', entry })}>···</button>}
-    </div>)}</div> : <p>{visible === 'all' ? kind === 'story' ? 'Your library is empty.' : 'Save a starting point to develop and reuse.' : 'No items here.'}</p>}
-    {edit && <Dialog title={edit.kind === 'item' ? 'Library actions' : edit.kind === 'remove' ? 'Remove folder' : edit.id ? 'Rename folder' : 'New folder'} close={() => setEdit(undefined)}>
-      {edit.kind === 'item' ? <div className="form-stack">
-        <label>Move to <select name="move-to-folder" disabled={saving} value={folders.some(folder => folder.id === edit.entry.folderId) ? edit.entry.folderId : ''}
-          onChange={event => void save({ action: 'item', item: edit.entry.id, move: event.target.value })}>
-          <option value="">Unfiled</option>{folders.map(folder => <option key={folder.id} value={folder.id}>{folder.name}</option>)}
+    {(['story', 'project'] as const).map(kind => {
+      const title = kind === 'story' ? 'Stories' : 'Reusable story generators';
+      const entries = catalogEntries(globals.entries, kind, visible, entry => session.storyUpdatedAt(entry));
+      return <section key={kind} className="shelf" aria-label={title}>
+        <h2 tabIndex={-1} ref={kind === 'story' ? heading : undefined}>{title}</h2>
+        {entries.length ? <div className="books">{entries.map((entry, index) =>
+          <div className="library-item" key={entry.id}>
+            <button type="button" className="book" aria-label={entry.title} aria-description={entry.favorite ? 'Favorite' : undefined}
+              onClick={() => open(entry)}>
+              <span aria-hidden="true" className={`book-mark tone-${index % 3}`}>{Array.from(entry.title)[0]}</span>
+              <span className="book-title">{entry.title}</span>
+              {entry.favorite && <span aria-hidden="true" className="book-favorite">★</span>}
+            </button>
+            {!session.readOnly && <button type="button" className="library-overflow" aria-label={`Library actions for ${entry.title}`}
+              onClick={event => { opener.current = event.currentTarget; show({ kind: 'item', entry }); }}>···</button>}
+          </div>)}</div> : <p className="muted">No {kind === 'story' ? 'stories' : 'generators'} here.</p>}
+      </section>;
+    })}
+    {edit && <Dialog key={edit.kind} title={edit.kind === 'item' ? 'Library actions' : edit.kind === 'remove' ? 'Remove folder' :
+      edit.kind === 'rename' ? 'Rename folder' : 'New folder'} close={() => {
+      if (inFlight.current) return;
+      if (edit.kind === 'create') show({ kind: 'item', entry: edit.entry });
+      else dismiss();
+    }}>
+      {edit.kind === 'item' ? item && <div className="form-stack">
+        {item.counts && <p className="muted">{item.counts.words} words · {item.counts.turns} turns
+          {item.lastWrittenAt && ` · Written ${new Date(item.lastWrittenAt).toLocaleDateString()}`}</p>}
+        <label>Move to <select name="move-to-folder" data-dialog-focus disabled={saving} value={item.folder ? 'folder:' + item.folder : ''}
+          onChange={event => event.target.value === 'new' ? show({ kind: 'create', entry: item }) :
+            void save({ action: 'item', item: item.id, move: event.target.value.slice(7) })}>
+          <option value="">Unfiled</option>
+          {[...new Set([...folders, ...(item.folder ? [item.folder] : [])])].map(name =>
+            <option key={name} value={'folder:' + name}>{name}</option>)}
+          <option value="new">New folder…</option>
         </select></label>
-        <button type="button" disabled={saving} onClick={() => void save({ action: 'item', item: edit.entry.id, favorite: !edit.entry.favorite })}>{edit.entry.favorite ? 'Remove favorite' : 'Favorite'}</button>
-        <button type="button" disabled={saving} onClick={() => void save({ action: 'item', item: edit.entry.id, archived: !edit.entry.archived })}>{edit.entry.archived ? 'Restore to library' : 'Archive'}</button>
-        <button type="button" disabled={saving} onClick={() => { setEdit(undefined); remove(edit.entry); }}>Delete…</button>
+        <button type="button" disabled={saving} onClick={() => void save({ action: 'item', item: item.id, favorite: !item.favorite })}>{item.favorite ? 'Remove favorite' : 'Favorite'}</button>
+        <button type="button" disabled={saving} onClick={() => void save({ action: 'item', item: item.id, archived: !item.archived })}>{item.archived ? 'Restore to library' : 'Archive'}</button>
+        <button type="button" disabled={saving} onClick={() => { setEdit(undefined); remove(item); }}>Delete…</button>
       </div> : edit.kind === 'remove' ? <>
-        <p>Remove “{selected?.name}”? Its items will move to Unfiled.</p>
-        <button type="button" disabled={saving} onClick={() => void save({ action: 'remove', kind, folder: edit.id! })}>Remove folder</button>
+        <p>Remove “{edit.folder}”? {globals.entries.filter(entry => !entry.deleted && entry.folder === edit.folder).length} items, including any archived items, will move to Unfiled.</p>
+        <button type="button" disabled={saving} onClick={() => void save({ action: 'remove', folder: edit.folder })}>Remove folder</button>
       </> : <form onSubmit={saveFolder}>
-        <label>Folder name <input name="name" maxLength={150} defaultValue={selected?.name} /></label>
-        <button type="submit" disabled={saving}>Save folder</button>
+        {edit.kind === 'rename' && <p>{globals.entries.filter(entry => !entry.deleted && entry.folder === edit.folder).length} items will use the new name, including any archived items.</p>}
+        <label>Folder name <input name="name" data-dialog-focus required maxLength={150} defaultValue={edit.kind === 'rename' ? edit.folder : ''} /></label>
+        <div className="actions"><button type="button" disabled={saving} onClick={() => {
+          if (edit.kind === 'create') show({ kind: 'item', entry: edit.entry });
+          else dismiss();
+        }}>Cancel</button>
+        <button type="submit" className="primary" disabled={saving}>{edit.kind === 'create' ? 'Create and move' : 'Rename folder'}</button></div>
       </form>}
+      {!item && 'entry' in edit && <p>This item is no longer in the library.</p>}
       {error && <p role="alert">{error}</p>}
     </Dialog>}
-  </section>;
+  </>;
 }

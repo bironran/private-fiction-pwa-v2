@@ -1,18 +1,58 @@
 import { compatibleBatches, id, memoryPartOffset, memoryParts, same, type Derived, type Source, type Turn } from './domain';
 
 export type ScenePosition = { turnId: string; version: string; field: 'input' | 'prose'; at: number };
-export type SceneCut = { id: string; position: ScenePosition; title?: string };
+export type PlannedScene = { id: string; revision: string; title: string; description?: string };
+export type PlannedSceneLink = { plan: string; scene: string; position: ScenePosition };
+type PlanMatch = { id: string; revision: string };
+export type SceneCut = { id: string; position: ScenePosition; title?: string; previousTitle?: string; planMatch?: PlanMatch };
 export type SceneMark = SceneCut & { revision: string; removed?: true; suppresses?: ScenePosition[]; preview?: string };
 export type SceneObservation = { id: string; version: string; predecessor?: string; cuts: SceneCut[] };
-export type SceneRange = SceneCut & { end?: ScenePosition; closing?: string; aliases: string[]; spans: SceneSpan[]; automatic: boolean };
+export type SceneRange = SceneCut & { end?: ScenePosition; closing?: string; aliases: string[]; spans: SceneSpan[]; automatic: boolean; baseTitle?: string; plan?: PlannedScene; suggestedPlan?: PlannedScene };
+export type SceneReference = Pick<SceneRange, 'id' | 'title' | 'position' | 'end' | 'spans'>;
+export function sceneExcerpt(reference: SceneReference) {
+  const text = reference.spans.map(span => span.text).join('\n');
+  return { retainedExcerpt: text.slice(-2500), omitted: text.length > 2500 };
+}
 export type SceneSpan = { position: ScenePosition; end: number; text: string };
 export type SceneBasis = { start: ScenePosition; end: ScenePosition; versions: string[] };
-export type SceneSummary = { id: string; basis: SceneBasis; text: string };
+export type SceneSummary = { id: string; basis: SceneBasis; text: string; title?: string };
 export type ResolvedScenes = ReturnType<typeof resolveScenes>;
 export const sceneRoot = '@root';
 
 const positionKey = ({ turnId, version, field, at }: ScenePosition) => JSON.stringify([turnId, version, field, at]);
 const surfaceKey = (position: ScenePosition) => positionKey({ ...position, at: 0 });
+export const cleanSceneTitle = (value: unknown) => typeof value === 'string' && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value) &&
+  value.trim().length <= 100 ? value.trim() || undefined : undefined;
+
+function titleParts(title: string) {
+  const match = /^(.*?)\s+part\s+([1-9]\d{0,8})$/iu.exec(title);
+  const base = match?.[1] ?? title;
+  return { key: base.trim().normalize('NFC').replace(/\s+/gu, ' ').toLowerCase(), part: match ? Number(match[2]) : undefined };
+}
+
+function numberTitles(ranges: SceneRange[]) {
+  const used = new Map<string, Set<number>>();
+  for (const range of ranges) {
+    const { key, part } = titleParts(range.title!);
+    const numbers = used.get(key) ?? new Set<number>();
+    if (part !== undefined) numbers.add(part);
+    used.set(key, numbers);
+  }
+  const seen = new Set<string>();
+  for (const range of ranges) {
+    const title = range.title!;
+    const { key, part } = titleParts(title);
+    if (part !== undefined) continue;
+    if (!seen.has(key)) { seen.add(key); continue; }
+    const numbers = used.get(key)!;
+    let next = 2;
+    while (numbers.has(next)) next++;
+    numbers.add(next);
+    const suffix = ` part ${next}`;
+    range.title = title.slice(0, 100 - suffix.length).trimEnd() + suffix;
+  }
+}
+
 const firstContent = (text: string) => text.search(/\S/u);
 const at = (position: ScenePosition, offset: number): ScenePosition => ({ ...position, at: offset });
 const opening = (turn: Turn, field: ScenePosition['field']): ScenePosition => ({ turnId: turn.id, version: turn.version, field, at: 0 });
@@ -78,23 +118,26 @@ function buildScenes(source: Source, derived: Derived) {
     const surface = surfaces.find(item => item.position.version === version && firstContent(item.text) >= 0);
     if (surface) automatic.push({ id: `legacy:${version}`, position: at(surface.position, firstContent(surface.text)) });
   }
-  const sorted = new Map<string, { cut: SceneCut; aliases: string[]; automatic: boolean }>();
+  const sorted = new Map<string, { cut: SceneCut; aliases: string[]; automatic: boolean; detection?: SceneCut }>();
   const insert = (cut: SceneCut, automatic: boolean) => {
     if (!valid(cut.position)) return;
     const key = positionKey(cut.position);
     const exists = sorted.get(key);
     if (exists) {
+      if (automatic) { exists.automatic = true; exists.detection ??= cut; }
       if (exists.cut.id !== cut.id && !exists.aliases.includes(cut.id)) exists.aliases.push(cut.id);
-    } else sorted.set(key, { cut, aliases: [], automatic });
+    } else sorted.set(key, { cut, aliases: [], automatic, detection: automatic ? cut : undefined });
   };
   for (const mark of marks) if (!mark.removed) insert(mark, false);
   for (const cut of automatic) {
-    if (marks.some(mark => mark.id === cut.id)) continue;
+    if (marks.some(mark => mark.id === cut.id && (mark.removed || !same(mark.position, cut.position)))) continue;
     if (!suppressed.has(positionKey(cut.position))) insert(cut, true);
   }
   const cuts = [...sorted.values()].sort((a, b) => compare(a.cut.position, b.cut.position));
   if (start) cuts.unshift({ cut: { id: sceneRoot, position: start }, aliases: [], automatic: false });
-  const ranges = cuts.map(({ cut, aliases, automatic }, i): SceneRange => {
+  const plans = source.plannedScenes ?? [];
+  const usedPlans = new Set<string>();
+  const ranges = cuts.map(({ cut, aliases, automatic, detection }, i): SceneRange => {
     const next = cuts[i + 1]?.cut;
     const from = i === 0 ? 0 : locate(cut.position)!;
     const to = next ? locate(next.position)! : surfaces.length - 1;
@@ -104,9 +147,30 @@ function buildScenes(source: Source, derived: Derived) {
       const end = next && index + from === to ? next.position.at : text.length;
       return end > start ? [{ position: at(position, start), end, text: text.slice(start, end) }] : [];
     });
-    return { ...cut, aliases, automatic, end: next?.position, closing: next?.id, spans };
+    const range: SceneRange = { ...cut, aliases, automatic, end: next?.position, closing: next?.id, spans };
+    const link = source.plannedSceneLinks?.find(item =>
+      (item.scene === cut.id || aliases.includes(item.scene)) && same(item.position, cut.position));
+    const plan = plans.find(item => item.id === link?.plan && !usedPlans.has(item.id));
+    if (plan) usedPlans.add(plan.id);
+    const match = detection?.planMatch;
+    const suggestedPlan = plans.find(item => item.id === match?.id && item.revision === match.revision);
+    const basis = sceneBasis(range);
+    const closing = basis && derived.sceneSummaries?.find(item => (item.id === cut.id || aliases.includes(item.id)) && same(item.basis, basis));
+    const text = spans.find(span => /\S/u.test(span.text))?.text.trim();
+    const fallback = text?.split(/(?<=[.!?])\s/u, 1)[0]?.replace(/\s+/gu, ' ').slice(0, 48).trim();
+    const manual = marks.find(mark => mark.id === cut.id && !mark.removed);
+    const baseTitle = cleanSceneTitle(i === 0 ? source.rootSceneTitle : manual?.title) ?? plan?.title ??
+      cleanSceneTitle(detection?.title) ?? cleanSceneTitle(cuts[i + 1]?.detection?.previousTitle) ?? cleanSceneTitle(closing?.title) ?? fallback;
+    return { ...range, title: baseTitle || `Scene ${i + 1}`, baseTitle, plan, suggestedPlan };
+
   });
-  return { ranges, current: ranges.at(-1), unresolved: marks.filter(mark => !mark.removed && !valid(mark.position)),
+  const matches = new Map<string, number>();
+  for (const range of ranges) if (range.suggestedPlan) matches.set(range.suggestedPlan.id, (matches.get(range.suggestedPlan.id) ?? 0) + 1);
+  for (const range of ranges) if (range.suggestedPlan && (range.plan || usedPlans.has(range.suggestedPlan.id) || matches.get(range.suggestedPlan.id) !== 1)) {
+    range.suggestedPlan = undefined;
+  }
+  numberTitles(ranges);
+  return { ranges, plans: plans.filter(plan => !usedPlans.has(plan.id)), current: ranges.at(-1), unresolved: marks.filter(mark => !mark.removed && !valid(mark.position)),
     find: (id: string) => ranges.find(range => range.id === id || range.aliases.includes(id)),
     locate, compare, valid, surfaces };
 }
@@ -123,18 +187,25 @@ export function postSceneReferences(source: Source, derived: Derived, turn: Turn
         !left.trim() || /\n\s*$/u.test(left) ? 1 : 0;
       return [{ position: candidate, left, right, priority }];
     })).sort((a, b) => b.priority - a.priority).slice(0, 14);
+  positions.sort((a, b) => scenes.compare(a.position, b.position));
   return positions.map(({ priority: _priority, ...candidate }, index) => ({ ...candidate, ref: `p${index + 1}` }));
 }
 
-export function readSceneCuts(value: unknown, references: ReturnType<typeof postSceneReferences>, previous?: SceneObservation) {
+export function readSceneCuts(value: unknown, references: ReturnType<typeof postSceneReferences>, previous?: SceneObservation, plans: PlannedScene[] = []) {
   if (!Array.isArray(value) || value.length > 14) return undefined;
   const counts = new Map<string, number>();
   for (const item of value) if (typeof item?.ref === 'string') counts.set(item.ref, (counts.get(item.ref) ?? 0) + 1);
   return value.flatMap(item => {
-    const position = counts.get(item?.ref) === 1 ? references.find(ref => ref.ref === item.ref)?.position : undefined;
-    if (!position) return [];
-    const title = typeof item.title === 'string' && item.title.trim().length <= 100 ? item.title.trim() : undefined;
-    return [{ id: previous?.cuts.find(cut => same(cut.position, position))?.id ?? id(), position, title: title || undefined }];
+    const ref = counts.get(item?.ref) === 1 ? references.find(ref => ref.ref === item.ref) : undefined;
+    if (!ref) return [];
+    const plan = plans.find(plan => plan.id === item.planMatch?.id);
+    const quote = item.planMatch?.quote;
+    const grounded = plan && typeof quote === 'string' && quote.trim().length >= 12 && ref.right.includes(quote.trim()) &&
+      typeof item.planMatch?.reason === 'string' && item.planMatch.reason.trim().length > 0 && item.planMatch.reason.length <= 300;
+    return [{ id: previous?.cuts.find(cut => same(cut.position, ref.position))?.id ?? id(), position: ref.position,
+      title: cleanSceneTitle(item.title), previousTitle: cleanSceneTitle(item.previousTitle),
+      ...(grounded && { planMatch: { id: plan.id, revision: plan.revision } }) }];
+
   });
 }
 
@@ -148,8 +219,14 @@ export const remapSceneId = (key: string, assign: (key: string) => string) =>
   key === sceneRoot ? key : key.startsWith('legacy:') ? `legacy:${assign(key.slice(7))}` : assign(key);
 export const remapSceneObservation = (observation: SceneObservation, assign: (key: string) => string): SceneObservation => ({
   id: assign(observation.id), version: assign(observation.version), predecessor: observation.predecessor && assign(observation.predecessor),
-  cuts: observation.cuts.map(cut => ({ ...cut, id: remapSceneId(cut.id, assign), position: remapPosition(cut.position, assign) })),
+  cuts: observation.cuts.map(cut => ({ ...cut, id: remapSceneId(cut.id, assign), position: remapPosition(cut.position, assign),
+    planMatch: cut.planMatch && { id: assign(cut.planMatch.id), revision: assign(cut.planMatch.revision) } })),
 });
+export const remapPlannedScene = (plan: PlannedScene, assign: (key: string) => string): PlannedScene =>
+  ({ ...plan, id: assign(plan.id), revision: assign(plan.revision) });
+export const remapPlannedSceneLink = (link: PlannedSceneLink, assign: (key: string) => string): PlannedSceneLink =>
+  ({ plan: assign(link.plan), scene: remapSceneId(link.scene, assign), position: remapPosition(link.position, assign) });
+
 export const remapSceneMark = (mark: SceneMark, assign: (key: string) => string): SceneMark => ({
   ...mark, id: remapSceneId(mark.id, assign), revision: assign(mark.revision), position: remapPosition(mark.position, assign),
   suppresses: mark.suppresses?.map(position => remapPosition(position, assign)),
@@ -165,10 +242,11 @@ export function remapSceneSummary(summary: SceneSummary, assign: (key: string) =
 export function summaryForScene(source: Source, derived: Derived, range: SceneRange) {
   const basis = sceneBasis(range);
   const edited = source.sceneSummaryEdits?.find(item => item.id === range.id || range.aliases.includes(item.id));
-  const generated = derived.sceneSummaries?.find(item => (item.id === range.id || range.aliases.includes(item.id)) && same(item.basis, basis));
+  const generated = derived.sceneSummaries?.find(item => item.id === range.id || range.aliases.includes(item.id));
   if (edited) return same(edited.basis, basis) ? { text: edited.text, state: edited.text ? 'Edited by you' : 'Summary removed' } :
     { state: 'Summary needs review', stale: edited.text };
-  if (generated) return { text: generated.text, state: 'From the story' };
+  if (generated?.text) return same(generated.basis, basis) ? { text: generated.text, state: 'From the story' } :
+    { state: 'Summary needs review', stale: generated.text };
   return { state: range.end ? 'Summary unavailable' : 'Current scene' };
 }
 
@@ -188,7 +266,9 @@ export function closingScene(source: Source, derived: Derived, eligible: Set<str
     if (!basis || !eligible.has(basis.end.version) || basis.versions.some(version => !eligible.has(version))) continue;
     const key = JSON.stringify([range.id, basis]);
     if (attempted.has(key)) continue;
-    if (source.sceneSummaryEdits?.some(item => item.id === range.id && same(item.basis, basis))) continue;
+    const needTitle = !source.rootSceneTitle && range.id === sceneRoot || range.id !== sceneRoot && !source.sceneMarks?.some(mark => mark.id === range.id && mark.title);
+    const editableSummary = !source.sceneSummaryEdits?.some(item => item.id === range.id && same(item.basis, basis));
+    if (!needTitle && !editableSummary) continue;
     if (derived.sceneSummaries?.some(item => item.id === range.id && same(item.basis, basis))) continue;
     const evidence: ClosingEvidence[] = [];
     let earlier = 0;
