@@ -315,6 +315,17 @@ test('retained root and beta run independently, respect copy compatibility, and 
   await expect(importing).toBeHidden();
   await expect(memory.getByRole('textbox', { name: 'Foundation' })).toHaveValue(/Elara Voss distrusts strangers/);
   expect(await records(page, main)).toEqual(stableBefore);
+  await page.getByRole('button', { name: 'Ideas', exact: true }).filter({ visible: true }).click();
+  await page.getByRole('region', { name: 'Ideas', exact: true }).getByRole('article').filter({ hasText: 'A second bell' })
+    .getByRole('button', { name: 'Edit', exact: true }).click();
+  const ideaEditor = page.getByRole('dialog', { name: 'Edit idea' });
+  const condition = 'When the signal bell rings.';
+  await ideaEditor.getByLabel('Activate', { exact: true }).selectOption('upcoming');
+  await ideaEditor.getByRole('textbox', { name: 'When should Coauthor suggest this?' }).fill(condition);
+  await ideaEditor.getByLabel('Activate automatically when this condition is met').check();
+  await ideaEditor.getByRole('button', { name: 'Save idea', exact: true }).click();
+  await expect(ideaEditor).toBeHidden();
+  expect((await readVault(await records(page, beta), betaPassword)).story.ideas[0].conditionDecision).toMatchObject({ mode: 'auto' });
   const driveSettings = await settings(page);
   await driveSettings.getByRole('button', { name: 'Drive & data' }).click();
   await driveSettings.getByRole('button', { name: 'Connect Google Drive' }).click();
@@ -344,6 +355,8 @@ test('retained root and beta run independently, respect copy compatibility, and 
     expect(back.globals.settings).toEqual(stableSettings);
     expect(back.story.foundation).toContain('Elara Voss distrusts strangers');
     expect(back.story.partnership.characters).toContainEqual({ name: 'Elara Voss', owner: 'coauthor' });
+    expect(back.story.ideas[0].timing).toEqual({ kind: 'upcoming', description: condition });
+    expect(back.story.ideas[0].conditionDecision).toBeUndefined();
     expect(back.memory?.batches[0].additions?.[0].text).toBe('The tide is turning.');
   } else {
     await expect(dialog.getByRole('alert')).toContainText('main storage contract could not be verified');

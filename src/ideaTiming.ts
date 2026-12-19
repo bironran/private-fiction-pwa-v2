@@ -1,5 +1,6 @@
 import { id, ideaDurations, ideaInScope, latest, proposalIdeaDuration, same, type Derived, type Idea, type IdeaDuration, type Source } from './domain';
 import { availableSceneCuts, cleanSceneTitle, pendingSceneGroups, remapPosition, remapSceneId, resolveScenes, type PlannedScene, type ResolvedScenes, type ScenePosition, type SceneRange } from './scenes';
+import { describedCondition, savedOpportunity } from './ideaOpportunities';
 
 export const timingOptions = {
   'this-scene': 'Later in this situation',
@@ -13,6 +14,8 @@ export type SceneLink = { id: string; witness: ScenePosition };
 export type TimingChoice = { kind: StartKind; description?: string; planId?: string; automatic?: boolean; newPlan?: Pick<PlannedScene, 'title' | 'description'>;
   reviewed?: { scene?: SceneLink; planRevision?: string } };
 export type IdeaTiming = TimingChoice & { origin?: SceneLink; scheduledAt?: ScenePosition };
+export type AuthorTimingChoice = TimingChoice & { conditionAuto?: boolean };
+export type ConditionDecision = { revision: string } & ({ mode: 'auto' } | { mode: 'defer'; version: string });
 export type TimingNormalization = 'recovered' | 'conflict' | 'incomplete' | 'unsupported';
 export type ProposalTiming = {
   timing?: TimingChoice;
@@ -24,7 +27,6 @@ type IdeaProposal = Extract<import('./domain').Proposal, { kind: 'idea' }>;
 export type ProposalCommand = { action: 'review' } |
   { action: 'save'; state: 'now' | 'later'; timing?: TimingChoice | null };
 export type IdeaActivation = { ruleRevision?: string; scene?: SceneLink; firstUsed?: string; usedAt?: ScenePosition; usedTurns?: string[] };
-export type TimingMatch = { id: string; revision: string; version: string; reason: string };
 export type Replacement = { id: string; expectedRevision: string };
 export type DirectorConsent = Replacement[];
 export type IdeaSwap = { predecessor: Idea; retiredRevision: string; successorRevision: string };
@@ -72,11 +74,13 @@ export function proposalPresentation(proposal: IdeaProposal, source: Source, der
   const stale = Boolean(proposal.target && (!target || target.text !== proposal.before || target.state !== proposal.beforeState ||
     proposal.beforeRevision && target.revision !== proposal.beforeRevision));
   const sceneUnavailable = source.kind === 'project' && (relative || timing?.kind === 'upcoming');
+  const replacementChanged = Boolean(proposal.role && proposal.replaces && !same(directorConsent(source, derived, target?.id), [proposal.replaces]));
   let explanation: string | undefined;
   let label = 'Review timing';
   let command: ProposalCommand = { action: 'review' };
   if (proposal.role) label = 'Review Director instructions';
-  if (proposal.timingReview) explanation = 'Choose the start for this proposal.';
+  if (replacementChanged) explanation = 'The Director instruction this proposal would replace has changed. Ask for a fresh proposal.';
+  else if (proposal.timingReview) explanation = 'Choose the start for this proposal.';
   else if (stale || target?.timing || target?.state === 'now') explanation = 'Review the saved idea and its timing before applying this change.';
   else if (sceneUnavailable) explanation = 'Situation scheduling is available in a story.';
   else if (relative && (!origin || origin !== witness || origin !== scenes.current)) {
@@ -103,7 +107,7 @@ export function proposalPresentation(proposal: IdeaProposal, source: Source, der
   const reviewTiming = needsStart || reviewNow ? undefined : timing ?? target?.timing;
   const timingLabel = timing && [timingOptions[timing.kind], plan?.title ?? timing.description].filter(Boolean).join(' · ');
   return { duration, durationLabel: ideaDurations[duration], timingLabel,
-    label, command, explanation, needsStart, reviewTiming, reviewState: reviewNow || !reviewTiming && !needsStart && source.kind === 'story'
+    label, command, explanation, needsStart, replacementChanged, reviewTiming, reviewState: reviewNow || !reviewTiming && !needsStart && source.kind === 'story'
       ? 'now' as const : 'later' as const };
 }
 
@@ -168,10 +172,42 @@ export function ideaTimingStatus(idea: Idea, source: Source, derived: Derived, s
     if (target) return { state: rule.automatic ? 'eligible' : 'suggest', scene: current, reason: 'The planned situation has started.' } as const;
     return { state: 'wait' } as const;
   }
-  const match = idea.revision && derived.timingMatches?.find(match => match.id === idea.id && match.revision === idea.revision &&
-    match.version === latest(source.turns)?.version);
-  if (match) return { state: 'suggest', scene: current, reason: match.reason } as const;
+  const condition = describedCondition(idea);
+  const decision = condition && idea.conditionDecision?.revision === idea.revision ? idea.conditionDecision : undefined;
+  const match = savedOpportunity(idea, source, derived);
+  const assessed = match?.basis.versions.at(-1);
+  if (decision?.mode === 'defer' && !source.turns.some(turn => turn.version === decision.version)) {
+    return { state: 'deferred', reason: 'The skipped passage changed. Ask again when you want Coauthor to check for a new opening.' } as const;
+  }
+  if (decision?.mode === 'defer' && !match?.rearmedBy) return { state: 'deferred', reason: 'Waiting for another opportunity' } as const;
+  if (match?.status === 'open' && (condition || assessed === latest(source.turns)?.version)) {
+    const surface = scenes.surfaces.findLast(item => item.position.version === assessed && item.end > 0);
+    if (surface && sceneAt(scenes, { ...surface.position, at: surface.end - 1 })?.id !== current?.id) {
+      return { state: 'review', reason: 'The situation changed. Coauthor can check this condition again.' } as const;
+    }
+    const fresh = assessed === latest(source.turns)?.version && !match.reviewOnly;
+    const unsettled = decision?.mode === 'auto' && pendingSceneGroups(source, derived).some(group => match.basis.versions.includes(group.version));
+    const slot = idea.role ? directorConsent(source, derived, idea.id)[0] ?? null : null;
+    const automatic = decision?.mode === 'auto' && fresh && !unsettled && (!idea.role || same(slot, idea.replaces));
+    return { state: automatic ? 'eligible' : 'suggest', scene: current, reason: match.reason, match } as const;
+  }
   return { state: 'wait' } as const;
+}
+
+export function monitoredIdeas(source: Source, derived: Derived) {
+  if (source.kind !== 'story') return [];
+  let scenes: ResolvedScenes | undefined;
+  const ordered = source.ideas.filter(idea => {
+    if (idea.state !== 'later' || !idea.revision || idea.pendingReview || idea.activation?.firstUsed ||
+        idea.role && !validReplacement(idea, source, derived)) return false;
+    const decision = idea.conditionDecision;
+    if (describedCondition(idea)) return decision?.mode !== 'defer' || decision.revision !== idea.revision ||
+      source.turns.some(turn => turn.version === decision.version);
+    return idea.timing?.kind === 'later-story' || idea.timing?.kind === 'this-scene' &&
+      ideaTimingStatus(idea, source, derived, scenes ??= resolveScenes(source, derived)).state !== 'review';
+  }).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const after = derived.opportunityCursor === undefined ? 0 : ordered.findIndex(idea => idea.id > derived.opportunityCursor!);
+  return after > 0 ? [...ordered.slice(after), ...ordered.slice(0, after)] : ordered;
 }
 
 export function activeIdeas(source: Source, derived: Derived, revisingTurn?: string) {
@@ -194,11 +230,11 @@ function validReplacement(idea: Idea, source: Source, derived: Derived) {
   return active.length === 0 || same(active[0], idea.replaces);
 }
 
-export function projectActivations(source: Source, derived: Derived) {
+export function projectActivations(source: Source, derived: Derived, allowConditionAuto = true) {
   const scenes = resolveScenes(source, derived);
   const eligible = source.ideas.flatMap(waiting => {
     const result = ideaTimingStatus(waiting, source, derived, scenes);
-    return result.state === 'eligible' ? [{ waiting, scene: sceneLink(result.scene),
+    return result.state === 'eligible' && (allowConditionAuto || !describedCondition(waiting)) ? [{ waiting, scene: sceneLink(result.scene),
       predecessor: waiting.role === 'director' ? directorSample(activeIdeas(source, derived))[0] : undefined }] : [];
   });
   const active = activeIdeas(source, derived);
@@ -213,7 +249,7 @@ export function projectActivations(source: Source, derived: Derived) {
     activation: { ruleRevision: waiting.revision, scene },
   }]));
   const ideas = source.ideas.flatMap(idea => retired.has(idea.id) ? [] : [activated.get(idea.id) ?? idea]);
-  return { selected, ideas, competing };
+  return { selected, ideas, competing, eligible };
 }
 
 export function commitActivations(source: Source, selected: ReturnType<typeof projectActivations>['selected'], prior: string | null, turn: string, usedAt?: ScenePosition) {
@@ -223,7 +259,7 @@ export function commitActivations(source: Source, selected: ReturnType<typeof pr
         (predecessor && !same(result.ideas.find(idea => idea.id === predecessor.id), predecessor))) {
       throw new Error('Scheduled guidance changed while this passage was being written. Review it before retrying.');
     }
-    const active: Idea = { ...waiting, revision: id(), state: 'now', startsAfter: prior,
+    const active: Idea = { ...waiting, revision: id(), state: 'now', startsAfter: prior, conditionDecision: undefined,
       activation: { ruleRevision: waiting.revision, scene, firstUsed: turn, usedAt, ...(waiting.duration === 'few-turns' && { usedTurns: [turn] }) } };
     result = replaceDirection(result, active, predecessor);
   }
@@ -242,7 +278,7 @@ export function replaceDirection(source: Source, successor: Idea, predecessor?: 
       ? { ...item, state: 'done', revision: id(), replacedBy: next.id } : item) : updated };
 }
 
-export function manualIdea(source: Source, derived: Derived, idea: Idea, previous: Idea | undefined, renew: boolean, choice?: TimingChoice | null, consent?: DirectorConsent) {
+export function manualIdea(source: Source, derived: Derived, idea: Idea, previous: Idea | undefined, renew: boolean, choice?: AuthorTimingChoice | null, consent?: DirectorConsent) {
   const state = choice ? 'later' : idea.state;
   if (choice?.reviewed) {
     const scenes = resolveScenes(source, derived);
@@ -266,7 +302,7 @@ export function manualIdea(source: Source, derived: Derived, idea: Idea, previou
   const active = idea.role === 'director' ? directorConsent(source, derived, idea.id) : [];
   const reviewing = Boolean(idea.role === 'director' && (state === 'now' || choice) &&
     (renew || !previous || previous.state !== state || choice !== undefined || (state === 'now' && active.length > 0)));
-  if (reviewing && consent && !same(active, consent) && !(!active.length && consent.length === 1)) {
+  if (reviewing && consent && !same(active, consent) && (choice?.conditionAuto || active.length || consent.length !== 1)) {
     throw new Error('The current Director instructions changed. Review the replacement again.');
   }
   if (reviewing && active.length > 1 && (!consent || state !== 'now')) {
@@ -278,6 +314,7 @@ export function manualIdea(source: Source, derived: Derived, idea: Idea, previou
   const restart = renew || !previous || previous.state !== state || (previous.duration ?? 'permanent') !== (idea.duration ?? 'permanent');
   const projectDirector = idea.role === 'director' && source.kind === 'project';
   const scene = resolveScenes(source, derived).current;
+  const revision = id();
   const next: Idea = {
     ...idea, replaces: reviewing ? active.length === 1 ? active[0] : null : idea.replaces,
     state: projectDirector && state === 'now' ? 'later' : state, timing: state === 'later' && !choice && previous?.state === 'now'
@@ -285,8 +322,17 @@ export function manualIdea(source: Source, derived: Derived, idea: Idea, previou
     activation: restart || choice !== undefined ? (state === 'now' && !projectDirector ?
       { scene: sceneLink(scene), ...(idea.duration === 'few-turns' && { usedTurns: [] }) } : undefined) : previous?.activation,
     startsAfter: restart ? latest(source.turns)?.id ?? null : previous.startsAfter, pendingReview: undefined,
-    revision: id(), updated: Date.now(),
+    revision, conditionDecision: undefined, updated: Date.now(),
   };
+  if (source.kind === 'story' && next.state === 'later' && describedCondition(next)) {
+    const existing = previous?.conditionDecision;
+    if (choice?.conditionAuto === true) next.conditionDecision = { mode: 'auto', revision };
+    else if (choice === undefined && existing && existing.revision === previous?.revision && previous.state === next.state &&
+        previous.text === next.text && previous.duration === next.duration && same(previous.timing, next.timing) && same(previous.replaces, next.replaces)) {
+      next.conditionDecision = existing;
+      next.revision = previous.revision;
+    }
+  }
   const predecessor = state === 'now' && reviewing && active.length === 1 ? source.ideas.find(item => item.id === active[0].id) : undefined;
   const replaced = replaceDirection(source, next, predecessor);
   if (next.role !== 'director' || next.state !== 'now' || !reviewing) return replaced;
@@ -302,6 +348,8 @@ export function remapTimingLink(link: SceneLink | undefined, assign: (key: strin
 export function remapIdeaTiming(idea: Idea, assign: (key: string) => string): Idea {
   const optional = (key?: string) => key ? assign(key) : undefined;
   return { ...idea, duration: idea.duration ?? (idea.role === 'director' ? 'few-turns' : undefined), revision: optional(idea.revision), replacedBy: optional(idea.replacedBy),
+    conditionDecision: idea.conditionDecision?.mode === 'defer' && idea.conditionDecision.revision === idea.revision && idea.revision
+      ? { mode: 'defer', revision: assign(idea.revision), version: assign(idea.conditionDecision.version) } : undefined,
     timing: idea.timing && { ...idea.timing, origin: remapTimingLink(idea.timing.origin, assign), planId: optional(idea.timing.planId),
       scheduledAt: idea.timing.scheduledAt && remapPosition(idea.timing.scheduledAt, assign) },
     activation: idea.activation && { ruleRevision: optional(idea.activation.ruleRevision), firstUsed: optional(idea.activation.firstUsed),
@@ -318,20 +366,20 @@ export function remapIdeaTiming(idea: Idea, assign: (key: string) => string): Id
 export type ScheduleForm = { duration: IdeaDuration } & (
   { kind: 'now' | 'unscheduled' | 'this-scene' | 'later-story' | 'maybe' } |
   { kind: 'next-scene'; automatic: boolean } |
-  { kind: 'upcoming'; selection: 'condition'; description: string } |
+  { kind: 'upcoming'; selection: 'condition'; description: string; conditionAuto: boolean } |
   { kind: 'upcoming'; selection: 'plan'; planId: string; automatic: boolean } |
   { kind: 'upcoming'; selection: 'new'; title: string; description: string; automatic: boolean });
 
-export function scheduleForm(state: Idea['state'], duration: IdeaDuration, timing?: TimingChoice): ScheduleForm {
+export function scheduleForm(state: Idea['state'], duration: IdeaDuration, timing?: TimingChoice, conditionAuto = false): ScheduleForm {
   if (state === 'now') return { kind: 'now', duration };
   if (timing?.kind === 'upcoming') return timing.planId
     ? { kind: 'upcoming', selection: 'plan', planId: timing.planId, automatic: Boolean(timing.automatic), duration }
-    : { kind: 'upcoming', selection: 'condition', description: timing.description ?? '', duration };
+    : { kind: 'upcoming', selection: 'condition', description: timing.description ?? '', conditionAuto, duration };
   if (timing?.kind === 'next-scene') return { kind: 'next-scene', automatic: Boolean(timing.automatic), duration };
   return { kind: timing?.kind ?? 'unscheduled', duration };
 }
 
-export function readSchedule(value: ScheduleForm, hasOrigin: boolean): TimingChoice | null {
+export function readSchedule(value: ScheduleForm, hasOrigin: boolean): AuthorTimingChoice | null {
   if (value.kind === 'now' || value.kind === 'unscheduled') return null;
   if (value.kind === 'next-scene') return { kind: value.kind, automatic: hasOrigin && value.automatic };
   if (value.kind !== 'upcoming') return { kind: value.kind };
@@ -343,7 +391,7 @@ export function readSchedule(value: ScheduleForm, hasOrigin: boolean): TimingCho
   }
   const description = value.description.trim();
   if (!description || description.length > 300) throw new Error('Describe when Coauthor should suggest this in 300 characters or fewer.');
-  return { kind: 'upcoming', description };
+  return { kind: 'upcoming', description, ...(value.conditionAuto && { conditionAuto: true }) };
 }
 
 const timingTag = /^(this-scene|next-scene|upcoming|later-story|maybe):[ \t]+(.+)$/su;

@@ -6,15 +6,23 @@ import type { SceneAssessmentOutcome, SceneCandidateEvidence, ScenePosition } fr
 import type { Model } from './domain';
 import type { classifyIdea, PostGate, ReplyAdmission } from './participation';
 import type { packet } from './prompts';
+import type { TimingReport } from './ideaOpportunities';
 
 export type ObservationStatus = 'available' | 'captured' | 'consumed' | 'expired';
 type PostTrace = {
   gate: PostGate;
   exchanges?: ReturnType<typeof packet>['postContext'];
-  reply?: ReplyAdmission & { reason?: 'next narrative already captured' | 'source or authority changed' };
+  reply?: ReplyAdmission & { reason?: 'next narrative already captured' | 'source or authority changed' | 'waiting ideas supplied' };
   ideas?: ReturnType<typeof classifyIdea>[];
+  directors?: number;
+  timing?: TimingReport;
   observation?: ObservationStatus;
 };
+export type ProposalIssue = { path: 'ideas' | 'changes' | 'directorInstructions'; index?: number;
+  code: 'invalid role' | 'misplaced Director' | 'invalid target' | 'duplicate target' | 'invalid replacement' |
+    'invalid duration' | 'duration defaulted' | 'invalid text' | 'invalid state' | 'setup excludes ideas' | 'duplicates waiting idea' };
+export type GuidanceTrace = { action?: 'use' | 'defer' | 'dismiss' | 'rearm' | 'undo'; projected?: number; sent?: number;
+  committed?: number; withheld?: number; result?: 'saved' | 'stale' | 'save failed' | 'reply not retained' };
 type ReviewReference = { id: string; ref?: string; position: ScenePosition };
 type ReviewEvidence = {
   original: ReviewReference[]; selected?: ReviewReference; accepted: ReviewReference[]; rejected: ReviewReference[];
@@ -25,7 +33,7 @@ export type SceneTrace = { stage: 'marker' | 'memory' | 'review'; turn?: number;
   evidence?: SceneCandidateEvidence[]; review?: ReviewEvidence;
   skip?: 'budget' | 'insufficient evidence' | 'author decision' | 'stale' | 'save failed' | 'authority unavailable' | 'overflow' };
 
-export type Trace = { id: string; chain: string; task: DiagnosticTask; stage?: string; attempt?: 'format repair' | 'second chance'; model?: Pick<Model, 'provider' | 'id'>; started: number; providerStarted?: number; providerMs?: number; transport?: AttemptResult; estimatedInput?: number; allowance?: number; actionMs?: number; writingAnchor?: string; first?: number; ms?: number; outcome: string; omitted: string[]; before?: { turns: number; derivedBatches: number; founded: boolean }; request?: unknown; response?: string; after?: string; detail?: string; post?: PostTrace; scenes?: SceneTrace[]; timingNormalization?: { index: number; code: TimingNormalization }[]; returnedImportance?: string; background?: BackgroundCoverage; usage?: Usage };
+export type Trace = { id: string; chain: string; task: DiagnosticTask; stage?: string; attempt?: 'format repair' | 'second chance'; model?: Pick<Model, 'provider' | 'id'>; started: number; providerStarted?: number; providerMs?: number; transport?: AttemptResult; estimatedInput?: number; allowance?: number; actionMs?: number; writingAnchor?: string; first?: number; ms?: number; outcome: string; omitted: string[]; before?: { turns: number; derivedBatches: number; founded: boolean }; request?: unknown; response?: string; after?: string; detail?: string; post?: PostTrace; scenes?: SceneTrace[]; timingNormalization?: { index: number; code: TimingNormalization }[]; proposalIssues?: ProposalIssue[]; guidance?: GuidanceTrace; returnedImportance?: string; background?: BackgroundCoverage; usage?: Usage };
 
 function decodedContainer(text: string): unknown {
   try {
@@ -185,7 +193,7 @@ export class Diagnostics {
       estimatedInput: trace.estimatedInput, completionAllowance: trace.allowance, transport: trace.transport,
       firstTextMs: trace.first, providerElapsedMs: trace.providerMs, actionElapsedMs: trace.actionMs, outcome: trace.outcome, omitted: trace.omitted, before: trace.before, receipt: trace.after,
       post: trace.post, scenes: trace.scenes?.map(({ evidence, review, ...summary }) => content ? { ...summary, evidence, review } : summary),
-      timingNormalization: trace.timingNormalization, background: trace.background, usage: trace.usage,
+      timingNormalization: trace.timingNormalization, proposalIssues: trace.proposalIssues, guidance: trace.guidance, background: trace.background, usage: trace.usage,
       ...(content ? { request: trace.request, response: trace.response, detail: trace.detail, returnedImportance: trace.returnedImportance } : {}),
     })), null, 2);
   }

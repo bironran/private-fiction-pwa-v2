@@ -1,5 +1,6 @@
 import type { UsageSummary } from './usageSummary';
-import { remapIdeaTiming, remapTimingLink, resolveSceneLink, sceneAt, type IdeaActivation, type IdeaSwap, type IdeaTiming, type Replacement, type ProposalTiming, type TimingMatch } from './ideaTiming';
+import { remapIdeaTiming, remapTimingLink, resolveSceneLink, sceneAt, type IdeaActivation, type IdeaSwap, type IdeaTiming, type Replacement, type ProposalTiming, type ConditionDecision } from './ideaTiming';
+import type { IdeaOpportunity } from './ideaOpportunities';
 import { remapPosition, remapSceneMark, remapSceneSummary, remapPlannedScene, remapPlannedSceneLink, resolveScenes, type PlannedScene, type PlannedSceneLink, type SceneMark, type SceneObservation, type SceneSummary } from './scenes';
 import { backgroundBasis, remapBackground, remapBackgroundProposal, type BackgroundBrief, type BackgroundPart, type BackgroundProposal, type BriefBasis, type BriefSection } from './background';
 
@@ -126,7 +127,7 @@ export interface Turn {
 }
 export const generatedReply = (turn: Turn) => Boolean(turn.generated || turn.operation);
 export interface Idea { id: string; text: string; state: IdeaState; duration?: IdeaDuration; startsAfter?: string | null; proposal?: string; source?: string; updated: number; ideaType?: IdeaType;
-  revision?: string; timing?: IdeaTiming; activation?: IdeaActivation; role?: 'director'; pendingReview?: true;
+  revision?: string; timing?: IdeaTiming; conditionDecision?: ConditionDecision; activation?: IdeaActivation; role?: 'director'; pendingReview?: true;
   replaces?: Replacement | null; replacedBy?: string; swap?: IdeaSwap }
 export const proposalIdeaDuration = (target?: Idea): IdeaDuration => target ? target.duration ?? 'permanent' : 'few-turns';
 export interface Fact { id: string; text: string; suppresses?: string; suppressesId?: string; legacy?: boolean }
@@ -189,7 +190,7 @@ export interface Source {
 export function usesSceneAuthority(source: Source) {
   const extended = (proposal: Proposal) => proposal.kind === 'idea' && (proposal.role || proposal.timing || proposal.timingReview);
   return source.rootSceneTitle !== undefined || source.plannedScenes !== undefined || source.plannedSceneLinks !== undefined || source.sceneMarks !== undefined || source.sceneSummaryEdits !== undefined ||
-    source.ideas.some(idea => idea.timing || idea.role || (idea.duration === 'scene' && idea.activation?.scene)) ||
+    source.ideas.some(idea => idea.timing || idea.conditionDecision || idea.role || (idea.duration === 'scene' && idea.activation?.scene)) ||
     source.writing.some(message => message.proposals?.some(extended)) ||
     source.brainstorm.some(message => message.proposals?.some(extended)) ||
     source.receipts.some(receipt => extended(receipt.proposal));
@@ -209,7 +210,8 @@ export interface Batch {
 }
 export type MemoryNote = { id: string; text: string; event: string; sources: string[]; lasting?: boolean };
 export interface Derived {
-  timingMatches?: TimingMatch[];
+  ideaOpportunities?: IdeaOpportunity[];
+  opportunityCursor?: string;
   postReceipts?: { version: string; predecessor?: string }[];
   sceneObservations?: SceneObservation[];
   sceneSummaries?: SceneSummary[];

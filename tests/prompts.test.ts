@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { emptyDerived, emptyDrafts, initialGlobals, newSource, type Derived, type Drafts, type Message, type Partnership, type Source, type Turn } from '../src/domain';
+import { emptyDerived, emptyDrafts, initialGlobals, newSource, type Derived, type Drafts, type Idea, type Message, type Partnership, type Source, type Turn } from '../src/domain';
 import { newBackgroundPart, requestTokens } from '../src/background';
 import { postGate } from '../src/participation';
 import { packet, projectSuggestionRequest } from '../src/prompts';
@@ -7,6 +7,7 @@ import { wire } from '../src/provider';
 import { previewRequest } from '../src/requestPreview';
 import { situationMarkerPacket } from '../src/situationMarker';
 import { systemPromptVersions } from '../src/writingPrompts';
+import { monitoredIdeas } from '../src/ideaTiming';
 
 type Task = Parameters<typeof packet>[0];
 
@@ -175,24 +176,107 @@ test.each(systemPromptVersions)('Coauthor %s shares the activation condition con
   }
 });
 
-test.each(systemPromptVersions)('Post %s keeps waiting ideas for newest exchange timing and carries no detection fields', version => {
+test.each(systemPromptVersions)('Post %s checks waiting ideas against retained story without detecting boundaries', version => {
   const source = windowStory(retained('a', hearing), retained('b', crossing));
   source.background = [newBackgroundPart('Harbor reference', 'The ferry docks at Pier Three.', 'paste')];
   const author: Message = { id: 'author', kind: 'author', text: 'Could she stay quiet?', at: 1 };
-  const waiting = [{ idea: 'idea', text: 'Keep the letter sealed.', start: 'later-story' },
-    { idea: 'letter', text: 'Let her recognize the seal.', start: 'upcoming', activateWhen: 'When someone hands her the envelope.' }];
+  const waiting: Idea[] = [{ id: 'private-idea', text: 'Keep the letter sealed.', state: 'later', updated: 1, timing: { kind: 'later-story' } },
+    { id: 'private-letter', text: 'Let her recognize the seal.', state: 'later', updated: 2,
+      timing: { kind: 'upcoming', description: 'When someone hands her the envelope.' } }];
   const built = packet('post', source, emptyDerived(), undefined, author, { waiting },
     { post: postGate(source, 1, author), systemPromptVersion: version });
   const user = JSON.parse(built.messages[1].content);
-  expect(user).toMatchObject({ waitingIdeas: waiting, currentAuthor: author.text,
+  expect(user).toMatchObject({ waitingIdeas: [{ idea: 'W1', text: waiting[0].text, start: 'later-story' },
+    { idea: 'W2', text: waiting[1].text, start: 'upcoming', activateWhen: waiting[1].timing?.description }], currentAuthor: author.text,
     recent: [{ prose: hearing }, { prose: crossing }] });
-  expect(built.messages[0].content).toContain('evidence "newestExchange"');
-  expect(built.messages[0].content).toContain('the newest retained narrative establishes that the condition has occurred or is now present');
-  expect(built.messages[0].content).toContain('A plan, prediction, possibility or thematic similarity is insufficient.');
+  expect(built.messages[0].content).toContain('one row per supplied idea even if reply is empty');
+  expect(built.messages[0].content).toContain('An earlier entrance can still matter');
+  expect(built.messages[0].content).toContain('Plans, memories, wishes, discussions and instructions alone establish no events');
+  expect(built.messages[1].content).not.toContain('private-letter');
   for (const field of ['sceneCuts', 'scenePositions', 'sceneWindow', 'plannedScenes', 'precedingSceneNamed']) {
     expect(user).not.toHaveProperty(field);
     expect(built.messages[0].content).not.toContain(field);
   }
+});
+
+test.each([0, 1, 3, 4, 7, 25])('waiting idea batches rotate over %i stable identities', count => {
+  const source = windowStory(retained('a', hearing), retained('b', crossing));
+  const pool: Idea[] = Array.from({ length: count }, (_, index) => ({ id: `idea-${String(index).padStart(2, '0')}`,
+    text: `Possibility ${index}`, revision: `r${index}`, state: 'later', updated: index, timing: { kind: 'upcoming', description: 'When the boat arrives.' } }));
+  const excluded: Idea = { id: 'excluded', revision: 'none', text: 'Outside the sample.', state: 'later', updated: 0,
+    timing: { kind: 'upcoming', description: 'When she arrives.' } };
+  source.ideas = [...pool.toReversed(),
+    { ...excluded, id: 'plan', timing: { kind: 'upcoming', planId: 'p' } },
+    { ...excluded, id: 'active', state: 'now' }, { ...excluded, id: 'manual', timing: undefined },
+    { ...excluded, id: 'review', pendingReview: true }, { ...excluded, id: 'maybe', timing: { kind: 'maybe' } },
+    { ...excluded, id: 'done', state: 'done' }, { ...excluded, id: 'no-revision', revision: undefined },
+  ];
+  const derived = emptyDerived();
+  const rounds = Array.from({ length: Math.max(1, Math.ceil(count / 3)) }, (_, round) => {
+    const waiting = monitoredIdeas(source, derived);
+    const result = packet('post', source, derived, undefined, undefined, { waiting }, { post: postGate(source, 0) });
+    const expected = Array.from({ length: Math.min(3, count) }, (_, offset) => pool[(round * 3 + offset) % count]);
+    expect(result.waiting).toEqual(expected);
+    expect(JSON.parse(result.messages[1].content).waitingIdeas?.map((row: { idea: string }) => row.idea) ?? [])
+      .toEqual(expected.map((_, index) => `W${index + 1}`));
+    derived.opportunityCursor = result.waiting?.at(-1)?.id;
+    return result.waiting;
+  });
+  expect(new Set(rounds.flat()).size).toBe(count);
+  if (count === 7) {
+    source.ideas = source.ideas.filter(idea => idea.id !== 'idea-02');
+    derived.opportunityCursor = 'idea-02';
+    expect(monitoredIdeas(source, derived).slice(0, 3).map(idea => idea.id)).toEqual(['idea-03', 'idea-04', 'idea-05']);
+  }
+});
+
+test('ordinary Post material wins over optional checks and a large first item does not block a fitting item', () => {
+  const source = windowStory(retained('a', hearing), retained('b', crossing));
+  source.background = [newBackgroundPart('Harbor reference', 'The ferry docks at Pier Three.', 'paste')];
+  const author: Message = { id: 'author', kind: 'author', text: 'Give me a Director instruction.', at: 0 };
+  const context = { post: postGate(source, 0, author), backgroundBudget: 12_000 };
+  const a: Idea = { id: 'a', revision: 'a', state: 'later', text: '界'.repeat(4500), updated: 1,
+    timing: { kind: 'upcoming', description: 'When the inspector sets down the log.' } };
+  const b = { ...a, id: 'b', text: 'Let the ink dry.' };
+  const c = { ...b, id: 'c' };
+  const build = (budget: number, waiting: Idea[]) => packet('post', source, emptyDerived(), undefined, author, { waiting },
+    { ...context, backgroundBudget: budget });
+  const baseline = build(12_000, []);
+  const wide = build(12_000, [a, b, c]);
+  const data = JSON.parse(wide.messages[1].content);
+  expect(data.waitingIdeas[0]).toMatchObject({ clipped: true, activateWhen: a.timing!.description });
+  expect(data.waitingIdeas[0].text).toHaveLength(1000);
+  const { waitingIdeas: _checks, ...materials } = data;
+  expect(materials).toEqual(JSON.parse(baseline.messages[1].content));
+  expect(wide.messages[0].content).toContain('automatic conversation threshold is bypassed');
+  const oneOnly = build(12_000, [b]);
+  const capacity = requestTokens(JSON.stringify(oneOnly.messages)) + 780;
+  expect(build(capacity, [a, b]).waiting).toEqual([b]);
+  expect(build(capacity - 140, [a, b]).waiting).toEqual([]);
+});
+
+test.each(systemPromptVersions)('Director %s teaches the same explicit review route in Writing, Post and Brainstorm', version => {
+  const source = windowStory(retained('a', hearing));
+  source.ideas = [{ id: 'closer', revision: 'r', role: 'director', state: 'now', text: 'Stay close to the clerk.', updated: 1 }];
+  const author: Message = { id: 'author', kind: 'author', text: 'Let the pauses do the work for a few turns.', at: 0 };
+  for (const [task, current] of [['discuss', author], ['post', author], ['post', undefined], ['brainstorm', author]] as const) {
+    const result = packet(task, source, emptyDerived(), undefined, current, undefined, { systemPromptVersion: version, post: postGate(source, 0, current) });
+    const { messages } = wire(settings.model, task, result.messages);
+    expect(messages[0].content).toContain('For each new or substantially revised ordinary idea');
+    expect(messages[0].content).toContain('{"role":"director","text":"Keep dialogue spare.');
+    expect(messages[0].content).toContain('All Director proposals require review');
+    expect(messages[0].content).toContain('Use the next action where available for just one reply');
+    expect(messages[0].content).toContain('Never combine target and replace');
+    const data = JSON.parse(messages[1].content);
+    expect(data.activeDirector).toEqual({ id: 'closer', text: source.ideas[0].text });
+    expect(data.activeIdeas).toEqual([]);
+    expect(data.waitingIdeas).toBeUndefined();
+  }
+  const project = newSource('Generator', 'project', settings);
+  const setup = packet('brainstorm', project, emptyDerived(), undefined, { ...author, text: projectSuggestionRequest }, undefined, { systemPromptVersion: version });
+  expect(setup.messages[0].content).not.toContain('"role":"director"');
+  expect(setup.messages[0].content).toContain('and no ideas');
+  expect(packet('brainstorm', project, emptyDerived(), undefined, author, undefined, { systemPromptVersion: version }).messages[0].content).toContain('"role":"director"');
 });
 
 test('the marker sends the exact system prompt and compact retained evidence with native offsets', () => {

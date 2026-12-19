@@ -371,7 +371,7 @@ function PartnershipPanel({ session, close, source }: Props & { source: Source }
 const traceNames: Record<Trace['task'], string> = {
   narrative: 'Write', post: 'Coauthor reaction', 'situation-marker': 'Situation marker', discuss: 'Discuss', brainstorm: 'Brainstorm',
   summary: 'Brainstorm summary', memory: 'Automatic memory', foundation: 'Foundation extraction', 'background-analysis': 'Background analysis',
-  'instruction-analysis': 'Analyze instructions', 'connection-test': 'Connection test',
+  'instruction-analysis': 'Analyze instructions', 'connection-test': 'Connection test', 'idea-opportunity': 'Idea opportunity',
 };
 const rankedImportance = (importance: Importance) => `${importance} (${importanceRank(importance)}/${importanceLabels.length - 1})`;
 const formatUsd = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 12 });
@@ -486,7 +486,19 @@ function DiagnosticsPanel({ panel, session, close, previewWorkspace }: Props & {
             {record.post.observation && <p>Unshown observation — {record.post.observation}</p>}
             <p>Idea opportunities · Small {record.post.gate.opportunities.small}, Medium {record.post.gate.opportunities.medium}, Large {record.post.gate.opportunities.large}, overall {record.post.gate.opportunities.global}{record.post.gate.solicitation.ideas ? ' · bypassed for requested ideas' : ''}</p>
             {record.post.ideas?.length ? <p>Idea types · {record.post.ideas.map(idea => idea.type ? `${idea.type} → ${idea.scope}` : `unclassified (${idea.provenance} type)`).join(', ')}</p> : null}
+            {!!record.post.directors && <p>Director proposals for review · {record.post.directors}</p>}
           </details>}
+          {record.post?.timing && <details open><summary>Waiting idea checks</summary>
+            <p>{record.post.timing.sent} sent of {record.post.timing.eligible} eligible · {record.post.timing.budgetSkipped} skipped for budget
+              {record.post.timing.save && ` · ${record.post.timing.save}`}</p>
+            {!!record.post.timing.invalid && <p>Invalid timing data · {record.post.timing.invalid}</p>}
+            {record.post.timing.checks.map((result, index) => <p key={index}>W{index + 1} · {result}</p>)}
+          </details>}
+          {record.proposalIssues?.map(({ path, index, code }, ordinal) => <p key={ordinal}>
+            {path}{index === undefined ? '' : ` ${index + 1}`} · {code}</p>)}
+          {record.guidance && <p>Idea opportunities · {record.guidance.action ??
+            `${record.guidance.projected ?? 0} ready, ${record.guidance.sent ?? 0} sent, ${record.guidance.committed ?? 0} committed, ${record.guidance.withheld ?? 0} withheld`}
+            {record.guidance.result && ` · ${record.guidance.result}`}</p>}
           {record.scenes?.map((assessment, index) => <div key={index}><p>
             {assessment.stage === 'review' ? 'Author review' : assessment.stage === 'marker' ? 'Situation marker' : 'Memory'} · {assessment.disposition ??
               (assessment.provisional ? `${assessment.provisional} awaiting review` : assessment.committed
@@ -534,7 +546,7 @@ function ImportPanel({ session, close, switchWorkspace }: Props) {
     } finally { setBusy(false); }
   }
   return <Dialog title="Import story" close={close}>
-    <p>Choose an encrypted v2 backup, a v2 story export or a plaintext archive from v1 (a previous experimental version, private). Import creates independent local copies.</p>
+    <p>Choose an encrypted v2 backup, a v2 story export or a plaintext archive from v1 (a previous experimental version, private). Import creates independent local copies. Described conditions start with Ask me first in the copy.</p>
     <input name="story-archive" type="file" accept=".json,.zip,.pfbackup" aria-label="Story archive" disabled={busy} onChange={event => {
       const file = event.target.files?.[0];
       setBackup(undefined);
@@ -677,6 +689,8 @@ export function Panels(props: Props) {
         });
     }}>
       <label>Title<input autoFocus name="title" defaultValue={defaultTitle} maxLength={180} required /></label>
+      {source.ideas.some(idea => idea.conditionDecision?.mode === 'auto' && idea.conditionDecision.revision === idea.revision) &&
+        <p>Described conditions will ask before activating in the copy.</p>}
       {duplicate ? <p>The new generator includes the saved foundation, opening, ideas, and Brainstorm discussion.</p> : <>
         {panel.target === 'story' && !project && <p>Retain {count} of {source.turns.length} turns. Accepted decisions are copied and can be revised in the new story.</p>}
         {panel.through && later.length > 0 && <details className="card"><summary>Decisions linked to excluded or replaced turns</summary>
@@ -703,7 +717,8 @@ export function Panels(props: Props) {
       {button(duplicate ? 'Duplicate generator' : panel.target === 'project' ? 'Create story generator' : 'Create independent story', session.readOnly)}
     </form></Dialog>;
   }
-  if (panel.kind === 'idea') return <IdeaEditor session={session} source={source} idea={panel.idea} role={panel.role} reactivate={panel.reactivate} close={close} />;
+  if (panel.kind === 'idea') return <IdeaEditor session={session} source={source} idea={panel.idea} role={panel.role} reactivate={panel.reactivate}
+    opportunity={panel.opportunity} close={close} />;
   if (panel.kind === 'proposal') {
     const proposal = panel.proposal;
     if (proposal.kind === 'idea') return <IdeaEditor session={session} source={source} proposal={proposal} close={close} />;

@@ -48,7 +48,7 @@ function solicitationFor(author?: Message) {
     .replace(/‘(?:[^’\n]|’(?=\p{L}))*’(?!\p{L})|(?<!\p{L})'(?:[^'\n]|'(?=\p{L}))*'(?!\p{L})/gu, ' ');
   const addressed = /^(?:can|could|would|will) you\s+(?:please[\s,]+)?/i;
   const asksFor = /^(?:i(?:['’]d| would) (?:like|love)(?: to hear| to know)?|i(?:['’]m| am) curious(?: to hear)?|(?:can|could|may) (?:i|we) (?:get|have|hear))\s+/i;
-  const ideaNoun = /\b(?:ideas?|options?|suggestions?|possibilities|alternatives|ways?|twists?|complications?)\b/i;
+  const ideaNoun = /\b(?:ideas?|options?|suggestions?|possibilities|alternatives|ways?|twists?|complications?|director instructions?)\b/i;
   const feedbackRequest = /^(?:tell (?:me|us)|let (?:me|us) know|weigh in|help me understand|talk me through|any thoughts|thoughts (?:on|about)|what do you think|what you think|what are your thoughts)\b/i;
   const feedbackQuestion = /^(?:thoughts|what|why|how|when|where|which|who|should|is|does|did|(?:could|would) (?:it|that|this)|do you (?:think|see|remember|prefer|agree|buy)|prefer|agree|rather|explain)\b/i;
   let ideas = false;

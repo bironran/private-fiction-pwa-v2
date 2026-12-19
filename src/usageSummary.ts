@@ -3,7 +3,7 @@ import type { Usage } from './provider';
 
 type Sample = { samples: number; sum: number };
 export type AttemptResult = 'received' | 'failed' | 'cancelled';
-export type DiagnosticTask = Task | 'connection-test';
+export type DiagnosticTask = Task | 'connection-test' | 'idea-opportunity';
 type TaskUsage = { attempts: number; received: number; failed: number; cancelled: number;
   input: Sample; output: Sample; usd: Sample; elapsed: Sample };
 export type UsageSummary = Partial<Record<DiagnosticTask, TaskUsage>>;

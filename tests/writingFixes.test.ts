@@ -39,10 +39,10 @@ test('normalized folders share active filters and retain archived members withou
 
 test('the current scheduling branch alone grants permission and ambiguous Directors cannot dispatch', () => {
   expect(readSchedule({ kind: 'next-scene', duration: 'few-turns', automatic: true }, false)).toEqual({ kind: 'next-scene', automatic: false });
-  expect(readSchedule({ kind: 'upcoming', duration: 'scene', selection: 'condition', description: '  After the storm ' }, true))
+  expect(readSchedule({ kind: 'upcoming', duration: 'scene', selection: 'condition', description: '  After the storm ', conditionAuto: false }, true))
     .toEqual({ kind: 'upcoming', description: 'After the storm' });
   expect(readSchedule({ kind: 'now', duration: 'few-turns' }, true)).toBeNull();
-  expect(() => readSchedule({ kind: 'upcoming', duration: 'scene', selection: 'condition', description: ' ' }, true))
+  expect(() => readSchedule({ kind: 'upcoming', duration: 'scene', selection: 'condition', description: ' ', conditionAuto: true }, true))
     .toThrow('Describe when Coauthor should suggest this in 300 characters or fewer.');
   const source: Source = { ...newSource('Signal', 'story', initialGlobals().settings), ideas: [
     { id: 'a', role: 'director', updated: 1, text: 'Keep the sentences short.', state: 'now' },

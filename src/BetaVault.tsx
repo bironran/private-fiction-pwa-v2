@@ -90,7 +90,7 @@ export default function BetaVault({ local, vault, changed }: {
           <p>The copy will skip {preview.skippedTitles.length} {preview.skippedTitles.length === 1 ? 'item' : 'items'} because saved data is unavailable on this device.</p>
           <p>{preview.skippedTitles.map(title => `“${title}”`).join(', ')}</p>
         </div>}
-        <p>The copy includes accepted distilled Background. Generator source collections, analysis and candidates stay in the originating vault.{destination && ' Replacing the destination vault clears any local source preparation saved there.'}</p>
+        <p>The copy includes accepted distilled Background. Described conditions ask before activating in the copy. Generator source collections, analysis and candidates stay in the originating vault.{destination && ' Replacing the destination vault clears any local source preparation saved there.'}</p>
         <p>{action === 'to-beta' ? 'Saved main API keys are included in the encrypted beta vault. Custom endpoints require approval in beta.'
           : destination ? 'The main vault keeps its current settings and API keys.' : 'The new main vault starts with default settings and no API keys.'}</p>
         {preview.backup && <>

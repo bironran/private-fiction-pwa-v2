@@ -1,6 +1,8 @@
 # Engineering status
 
-- Post, Discuss and Brainstorm use `activateWhen` for an observable condition on an upcoming idea. Post can suggest it when that condition is present in the newest retained narrative. The writer still approves activation. A proposal with an unusable condition falls back to Later in the story, and the idea editor asks when Coauthor should suggest it.
+- Post rotates through up to three waiting ideas and can discover an opening that is still present after its entrance. The Coauthor card and Ideas row share one saved assessment, including after quiet replies and reopen. Writers can use the idea, skip this occurrence, move it to Someday / Maybe or opt into automatic use of a fresh match. The independent Situation marker keeps its existing job. A proposal with an unusable `activateWhen` still falls back to Later in the story.
+
+- Coauthor prompts give concrete examples of temporary Director techniques in Writing and Brainstorm. Director proposals require review, use the existing replacement rules and stay separate from plot ideas and facts. Diagnostics identifies discarded proposal fields, timing check omissions and local opportunity decisions.
 
 - The independent Situation marker admits at most one change across each retained Write contribution and reply. Several valid candidates wait in one nonblocking review with no preselected choice. Confirming keeps one boundary. Dismiss all and guarded Undo are available. Delayed Memory combines evidence across all covered parts of the turn. Guidance uses confirmed boundaries and can wait for an earlier review. Session Diagnostics captures marker requests, visible responses and candidate outcomes alongside local review decisions.
 
@@ -28,6 +30,8 @@
 - Settings keeps v2.1 as the app default and offers v2.2 Beta across stories and generators. Each saved story can have custom prose instructions and an optional, cancellable AI review. Encrypted backups preserve the story instructions, and plain exports omit them. The storage contract advances so older stable readers cannot receive an incompatible direct copy from beta.
 
 ## Verification
+
+Idea opportunities and Director review passed 323 offline tests on Node 24.19.0 with one optional benchmark skipped, 74 Chromium journeys, and the three paired-vault journeys with each of compatible and incompatible storage profiles. A public-only copy built and passed 38 focused cases. The tests exercised an older opening, quiet Post, encrypted reopen, a failed timing save, delayed sync, first-use admission, and Director review through the actual narrative packet. Phone screenshots were checked at 320 and 390 CSS pixels in both themes, with desktop checks and keyboard return from the evidence passage. Provider and Drive traffic was intercepted. Live model quality and physical-device behavior remain unmeasured.
 
 Idea scheduling passed `npm run build` on Node 24.19.0 with both standard and synthetic Drive settings. `npm test -- --maxWorkers=1 --testTimeout=30000` passed 303 tests with one opt-in benchmark skipped. `npm run test:browser` passed all 73 intercepted Chromium journeys with the synthetic Drive build. The 320 px editor saved and reopened an edited condition after vault unlock. The captured Post request carried `activateWhen`, and the resulting match stayed a suggestion. Focused tests covered incomplete proposals, retained evidence, idea revisions, planned situations, duration and Director instructions. Live matching quality and physical-device behavior remain unmeasured.
 

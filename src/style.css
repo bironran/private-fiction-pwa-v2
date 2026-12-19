@@ -998,13 +998,14 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
 .scene-divider.paragraph .scene-edit-target:not([data-title]) { background: transparent; }
 .scene-edit-target::after { content: attr(data-title); }
 @media (max-width: 760px) { .scene-edit-target { min-height: 44px; } }
-.scene-change-card { padding: 10px 12px; margin-block: 10px; border-inline-start: 2px solid var(--accent); overflow-anchor: none; }
-.scene-change-card button, .scene-change-card summary, .proposal .actions button, .scheduled-receipt .actions button {
+.scene-change-card, .idea-opportunity { padding: 10px 12px; margin-block: 10px; border-inline-start: 2px solid var(--accent); overflow-anchor: none; }
+.scene-change-card button, .scene-change-card summary, .proposal .actions button, .scheduled-receipt .actions button, .opportunity-actions button {
   min-height: 44px; white-space: normal; overflow-wrap: anywhere;
 }
 .scene-change-card summary { display: grid; align-items: center; min-width: 44px; }
-.scene-announcement { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
-.scene-change-card p { margin-block: 5px; }
+.scene-announcement, .opportunity-announcement { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
+.scene-change-card p, .idea-opportunity p { margin-block: 5px; }
+.idea-opportunity small { display: block; margin-block: 4px; }
 .proposal > small { display: block; margin-block-start: 4px; }
 .idea-add-menu { position: relative; z-index: 2; }
 .idea-add-menu summary { min-height: 44px; display: flex; align-items: center; letter-spacing: normal; }

@@ -18,9 +18,9 @@ const categories = {
   'Current revision': ['revision'],
 } as const;
 
-export function previewRequest({ source, derived, drafts, settings, workspace, observation, viewpoint, privateRevision }: {
+export function previewRequest({ source, derived, drafts, settings, workspace, observation, viewpoint, privateRevision, allowConditionAuto }: {
   source: Source; derived: Derived; drafts: Drafts; settings: Settings;
-  workspace?: Workspace; observation?: string; viewpoint: string; privateRevision?: boolean;
+  workspace?: Workspace; observation?: string; viewpoint: string; privateRevision?: boolean; allowConditionAuto?: boolean;
 }) {
   const target = latest(source.turns);
   const task: 'narrative' | 'discuss' | 'brainstorm' = workspace === 'writing' ? 'discuss' : workspace === 'brainstorm' || source.kind === 'project' ? 'brainstorm' : 'narrative';
@@ -36,7 +36,7 @@ export function previewRequest({ source, derived, drafts, settings, workspace, o
       input = { operation: '', input: target.input, mode: target.mode, pov: target.pov, discussion: target.discussion, replace: target.version };
       revision = { action: 'edit', instructions: drafts.revision?.text.trim() ?? '', previousReply: target.prose };
     } else {
-      const projection = projectActivations(source, derived);
+      const projection = projectActivations(source, derived, allowConditionAuto);
       const combined = drafts.writing.trim();
       input = { operation: '', input: drafts.story.trim(), mode: drafts.mode, pov: viewpoint, discussion: combined ? 'preview' : undefined };
       const next = oneTurnDirection(combined);

@@ -7,6 +7,7 @@ import { draftKey, LocalDatabase, Repository, sourceKey, derivedKey, packAddress
 import { DriveFixture } from './driveFixture';
 import { Session } from '../src/session';
 import type { Publication } from '../src/syncState';
+import { ideaTimingStatus } from '../src/ideaTiming';
 
 const password = 'v2 disposable test vault';
 const passage = (prose: string): Turn => ({ id: id(), version: id(), input: '', prose, mode: 'write', pov: '' });
@@ -47,6 +48,46 @@ async function paired() {
   await restored.sync.refresh(stream);
   return { a, left, b: restored.repo, right: restored.sync, server, selected, closed, stream };
 }
+
+test('a compatible waiting-idea assessment syncs independently and an older assessment cannot undo an author decision', async () => {
+  const { a, b, left, right, selected, stream } = await paired();
+  const memory = derivedKey(selected.id);
+  const author = new Session(a, await a.globals(), await a.read<Activity>('3'), async ({ task, messages }) => {
+    if (task === 'narrative') return 'The courier arrived at the gate.';
+    if (task === 'situation-marker') return '{"sceneCuts":[]}';
+    if (task !== 'post') return '{"notes":[]}';
+    const data = JSON.parse(messages[1].content);
+    expect(data.waitingIdeas).toEqual([{ idea: 'W1', text: 'The courier recognizes the seal.', start: 'upcoming',
+      activateWhen: 'When the courier arrives.' }]);
+    return '{"reply":"","timingChecks":[{"idea":"W1","status":"open","turn":2,"field":"prose","reason":"The courier is at the gate."}]}';
+  });
+  try {
+    await author.open((await a.globals()).entries.find(entry => entry.id === selected.id));
+    expect(await author.updateIdea({ id: 'seal', state: 'later', text: 'The courier recognizes the seal.', updated: 1 }, false,
+      { kind: 'upcoming', description: 'When the courier arrives.', conditionAuto: true })).toBe(true);
+    await author.sendNarrative();
+    await vi.waitFor(async () => expect((await a.derived(selected.id)).value.ideaOpportunities?.[0].status).toBe('open'), { timeout: 5000 });
+    expect(await left.flush()).toEqual([]);
+    expect((await right.refresh(memory)).changed).toBe(true);
+    const observation = (await b.derived(selected.id)).value;
+    expect((await b.source(selected.id)).ideas).toEqual([]);
+    expect((await right.refresh(stream)).changed).toBe(true);
+    const observed = await b.source(selected.id);
+    expect(ideaTimingStatus(observed.ideas[0], observed, observation).state).toBe('eligible');
+    expect(await author.decideOpportunity(selected.id, author.snapshot.source!.ideas[0], 'defer', observation.ideaOpportunities![0])).toBeUndefined();
+    expect(await left.flush()).toEqual([]);
+    expect((await right.refresh(stream)).changed).toBe(true);
+    const deferred = await b.source(selected.id);
+    expect(ideaTimingStatus(deferred.ideas[0], deferred, observation).state).toBe('deferred');
+  } finally {
+    await author.lock();
+    left.close();
+    right.close();
+    b.clear();
+    a.local.db.close();
+    b.local.db.close();
+  }
+});
 
 test('a remote turn waits for an in-progress narrative and both resulting versions are preserved', async () => {
   const { a, b, left, right, selected, stream, server } = await paired();

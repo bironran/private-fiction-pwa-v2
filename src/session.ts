@@ -1,7 +1,8 @@
 import { situationMarkerPacket } from './situationMarker';
 import { previewRequest } from './requestPreview';
 import { mergeUsage } from './usageSummary';
-import { activeIdeas, commitActivations, directorConsent, directorSample, ideaTimingStatus, manualIdea, projectActivations, normalizeProposalTiming, proposalBasis, proposalPresentation, remapIdeaTiming, retainedEnd, validDirectorDuration, type DirectorConsent, type ProposalCommand, type TimingNormalization, type TimingChoice, type TimingMatch } from './ideaTiming';
+import { activeIdeas, commitActivations, directorConsent, ideaTimingStatus, manualIdea, monitoredIdeas, projectActivations, normalizeProposalTiming, proposalBasis, proposalPresentation, remapIdeaTiming, retainedEnd, validDirectorDuration, type AuthorTimingChoice, type DirectorConsent, type ProposalCommand, type TimingChoice, type TimingNormalization } from './ideaTiming';
+import { decodeTimingChecks, describedCondition, retainedWitness, type IdeaOpportunity } from './ideaOpportunities';
 import { cleanSceneTitle, closingScene, assessSceneCuts, admitSceneCuts, availableSceneCuts, retainedSceneObservation, pendingSceneGroups, precedingSceneNamed, sceneReviewBasis, sceneReviewProblem, type SceneSelection, resolveScenes, scenePositionAvailable, unresolvedSceneAssessment, memorySceneCheck, segmentSceneMarks, scenePositionLimit, remapPlannedScene, remapPlannedSceneLink, remapSceneMark, remapSceneObservation, remapSceneSummary, sceneBasis, sceneExcerpt, sceneRoot, type PlannedScene, type SceneReference, type SceneMark, type SceneObservation, type ScenePosition, type SceneSummary, type SceneAssessment, type SceneCheck } from './scenes';
 import { Continuity, continuityKey } from './continuity';
 import { fileLibrary, wordCount, type Filing } from './library';
@@ -19,7 +20,7 @@ import {
   anchorOf, authoredOpening, characterBackground, compatibleBatches, coveredMemory, currentSummaryRevision, eligibleVersions, emptyDerived, emptyDrafts, foundationFields, generatedReply, id, latest, limitedContinuity, memoryForPrompt, memoryPartOffset, memoryParts, protectedVersion, summaryDiscussion, newSource, oneTurnDirection, proposalIdeaDuration, remapSourceIds, replaceUnique, same, storyIdRemapper, uniqueTitle, viewpoints,
   type Activity, type Batch, type ComposerSlot, type Model, type MemoryChange, type Derived, type Drafts, type Entry, type Globals, type Idea, type IdeaDuration, type IdeaState, type Message, type Proposal, type Receipt, type RemovedTurn, type RevisionAction, type RevisionCapture, type Settings, type Source, type Task, type Turn, type Workspace,
 } from './domain';
-import { Diagnostics, type ObservationStatus, type Trace, type SceneTrace } from './diagnostics';
+import { Diagnostics, type GuidanceTrace, type ObservationStatus, type ProposalIssue, type Trace, type SceneTrace } from './diagnostics';
 import { classifyIdea, postGate, routeReply, type PostGate } from './participation';
 import { backgroundInputBudget, completionAllowance, connectionTestAllowance, connectionTestBody, createCompletion, customAuthorizationRequired, IncompleteStructuredResponse, MissingAIConnection,
   ProviderHttpError, resolveModel, testAIConnection, tracksProviderDispatch, wire, type Completion, type CustomDispatch } from './provider';
@@ -104,7 +105,7 @@ type Observation = { scope: string; version: string; text: string; trace: string
 const samePostAuthority = (left: Source, right: Source) => left.id === right.id && left.foundation === right.foundation &&
   same(left.background, right.background) && left.backgroundBrief?.revision === right.backgroundBrief?.revision &&
   same(left.partnership, right.partnership) && same(left.facts, right.facts) && same(left.ideas, right.ideas) && same(left.directions, right.directions);
-function replyFor(object: Record<string, unknown>, key: string, stage: Task, state: Source, author?: Message, prompt?: Prompt): Reply {
+function replyFor(object: Record<string, unknown>, key: string, stage: Task, state: Source, author: Message | undefined, prompt: Prompt, trace: Trace, waiting: Idea[] = []): Reply {
   const reply = object.reply === undefined ? object.text : object.reply;
   const issues: ValidationIssue[] = [];
   const expected = 'Return a reply string of at most 24,000 characters.';
@@ -115,38 +116,57 @@ function replyFor(object: Record<string, unknown>, key: string, stage: Task, sta
   const changes = boundedResponseList(proposedChanges, 'changes', 2, issues);
   const proposals: Proposal[] = [];
   const ideaTypes: Reply['ideaTypes'] = [];
-  const suppliedDirector: { id: string } | undefined = prompt && JSON.parse(prompt[1].content).activeDirector;
+  const suppliedDirector: { id: string } | undefined = JSON.parse(prompt[1].content).activeDirector;
   const projectSetup = stage === 'brainstorm' && state.kind === 'project' && author?.text === projectSuggestionRequest;
   const timingNormalization: Reply['timingNormalization'] = [];
+  const proposalIssues: ProposalIssue[] = [];
+  trace.proposalIssues = proposalIssues;
+  if (object.directorInstructions !== undefined) proposalIssues.push({ path: 'directorInstructions', code: 'misplaced Director' });
+  const reservedDirector = (value: unknown) => typeof value === 'string' && /^director(?:[\s_-]+instructions?)?$/i.test(value.trim());
   for (const [index, entry] of ideas.entries()) {
+    const issue = (code: ProposalIssue['code']) => proposalIssues.push({ path: 'ideas', index, code });
+    if (projectSetup) { issue('setup excludes ideas'); continue; }
     const targetId = entry?.target;
     const target = typeof targetId === 'string' ? byId(state.ideas, targetId) : undefined;
-    if (targetId != null && (!target || ideas.filter(item => item?.target === targetId).length > 1)) continue;
     const role = entry?.role === 'director' ? 'director' as const : undefined;
-    if ((entry?.role != null && !role) || (target && (target.role !== role || (role && target.id !== suppliedDirector?.id)))) continue;
+    if (entry?.role != null && !role) { issue('invalid role'); continue; }
+    if (!role && reservedDirector(entry?.type)) { issue('misplaced Director'); continue; }
+    if (targetId != null && (!target || target.role !== role || role && target.id !== suppliedDirector?.id)) { issue('invalid target'); continue; }
     const replaces = typeof entry?.replace === 'string' && entry.replace
       ? byId(state.ideas, entry.replace) : undefined;
-    if (entry?.replace != null && (!role || target || !replaces?.revision || replaces.role !== 'director' || replaces.id !== suppliedDirector?.id)) continue;
+    if (entry?.replace != null && (!role || target || !replaces?.revision || replaces.role !== 'director' || replaces.id !== suppliedDirector?.id)) {
+      issue('invalid replacement'); continue;
+    }
+    const addressed = target?.id ?? replaces?.id;
+    if (addressed && ideas.filter(item => item?.target === addressed || role && item?.replace === addressed).length > 1) {
+      issue('duplicate target'); continue;
+    }
     const duration = entry?.duration === 'few-turns' || entry?.duration === 'scene' || entry?.duration === 'permanent' ? entry.duration : undefined;
-    if (role && entry.duration != null && !duration) continue;
+    if (role && entry.duration != null && !duration) { issue('invalid duration'); continue; }
     if (entry?.state === 'done') {
       if (!role && target?.state === 'now') proposals.push({ id: `${key}/idea/${proposals.length}`, kind: 'idea', text: target.text,
         state: 'done', target: target.id, before: target.text, beforeState: target.state });
+      else if (role) issue('invalid state');
       continue;
     }
-    const text = plain(entry?.text === undefined ? entry?.possibility : entry.text, 2_000);
-    if (!text) continue;
-    const explicitNow = Boolean(target && target.id === activateLinkedIdea(author));
-    const classification = classifyIdea(entry.type);
+    const text = plain(!role && entry?.text === undefined ? entry?.possibility : entry?.text, 2_000);
+    if (!text) { if (role) issue('invalid text'); continue; }
+    const explicitNow = Boolean(!role && target && target.id === activateLinkedIdea(author));
+    const classification = role ? undefined : classifyIdea(entry.type);
     const normalized = explicitNow ? { text } : normalizeProposalTiming(text, entry.start, plain(entry.activateWhen, 300) ?? '');
     if (normalized.code) timingNormalization.push({ index, code: normalized.code });
-    if (!normalized.text) continue;
-    ideaTypes.push(classification);
+    if (!normalized.text) { if (role) issue('invalid text'); continue; }
+    if (!target && waiting.some(idea => idea.text === normalized.text)) { issue('duplicates waiting idea'); continue; }
+    if (classification) ideaTypes.push(classification);
+    if (role && duration === 'permanent') issue('duration defaulted');
     const reviewedDuration = role ? target?.duration ?? 'few-turns' : duration;
-    proposals.push({ id: `${key}/idea/${proposals.length}`, kind: 'idea', text: normalized.text, state: explicitNow ? 'now' : target?.state ?? 'later', target: target?.id, before: target?.text, beforeState: target?.state, beforeRevision: target?.revision, ideaType: classification.type, timing: normalized.timing, timingReview: normalized.timingReview, role, duration: reviewedDuration,
+    proposals.push({ id: `${key}/idea/${proposals.length}`, kind: 'idea', text: normalized.text, state: explicitNow ? 'now' : target?.state ?? 'later', target: target?.id, before: target?.text, beforeState: target?.state, beforeRevision: target?.revision, ideaType: classification?.type, timing: normalized.timing, timingReview: normalized.timingReview, role, duration: reviewedDuration,
       replaces: replaces?.revision ? { id: replaces.id, expectedRevision: replaces.revision } : undefined });
   }
-  if (typeof reply === 'string' && !reply.trim() && stage !== 'post' && (projectSetup || !ideaTypes.length)) {
+  for (const [index, entry] of changes.entries()) {
+    if (reservedDirector(entry?.kind) || reservedDirector(entry?.role)) proposalIssues.push({ path: 'changes', index, code: 'misplaced Director' });
+  }
+  if (typeof reply === 'string' && !reply.trim() && stage !== 'post' && !proposals.some(proposal => proposal.kind === 'idea' && proposal.state !== 'done')) {
     issues.unshift({ field: 'reply', problem: 'Reply is blank.',
       expected: projectSetup ? 'Return a nonempty reply for project setup.' : 'Return a nonempty reply or a valid creative idea that answers the author.' });
   }
@@ -154,6 +174,7 @@ function replyFor(object: Record<string, unknown>, key: string, stage: Task, sta
   const reading = prompt && (stage === 'brainstorm' || stage === 'discuss') && state.background?.length
     ? JSON.parse(prompt[1].content) : undefined;
   for (const entry of changes) {
+    if (reservedDirector(entry?.kind) || reservedDirector(entry?.role)) continue;
     const text = plain(entry?.text, 16_000);
     if (!text) continue;
     const proposalId = `${key}/change/${proposals.length}`;
@@ -564,7 +585,15 @@ export class Session {
     const selected = this.pendingViewpoints.get(active);
     let included = false;
     return this.queueChange<Source>(sourceKey(active), value => {
-      const next = apply(value);
+      let next = apply(value);
+      if (next.turns !== value.turns && next.turns.length < value.turns.length) {
+        // Returning to an older head must not make a stored check fresh again.
+        next = { ...next, ideas: next.ideas.map(idea => {
+          if (idea.conditionDecision?.mode !== 'auto' || idea.conditionDecision.revision !== idea.revision) return idea;
+          const revision = id();
+          return { ...idea, revision, conditionDecision: { mode: 'auto', revision } };
+        }) };
+      }
       included = selected !== undefined && !same(next, value) && (!selected || viewpoints(next).includes(selected));
       return included ? { ...next, partnership: { ...next.partnership, selectedViewpoint: selected } } : next;
     }, options.guard, options.immediate ?? true).then(() => {
@@ -1127,6 +1156,7 @@ export class Session {
       if (this.state.source) this.continuity.flush(this.state.source.id);
       this.clearEditAttempts();
       this.sceneUndo = undefined;
+      this.opportunityUndo = undefined;
       this.attemptedClosures.clear();
       this.leaveBackground();
       this.emit({ backgroundCandidate: undefined, backgroundError: undefined, backgroundNotice: undefined, summaryFailed: undefined, sourceCollection: undefined,
@@ -1361,7 +1391,8 @@ export class Session {
           startsAfter: oldVersions.length ? (idea.startsAfter ? turnIds.get(idea.startsAfter) ?? id() : null) : latest(turns)?.id ?? null };
         if (kind !== 'project') return copied;
         return { ...copied, state: copied.role && copied.state === 'now' ? 'later' as const : copied.state,
-          timing: copied.timing && ['later-story', 'maybe'].includes(copied.timing.kind) ? { kind: copied.timing.kind } : undefined,
+          timing: describedCondition(copied) ? { kind: 'upcoming' as const, description: describedCondition(copied) } :
+            copied.timing && ['later-story', 'maybe'].includes(copied.timing.kind) ? { kind: copied.timing.kind } : undefined,
           activation: undefined, replaces: undefined, swap: undefined,
           duration: copied.role && copied.duration === 'scene' ? 'few-turns' as const : copied.duration };
       }) : [];
@@ -2472,18 +2503,94 @@ export class Session {
     });
   }
 
-  async updateIdea(idea: Idea, renew = false, timing?: TimingChoice | null, consent?: DirectorConsent) {
+  async updateIdea(idea: Idea, renew = false, timing?: AuthorTimingChoice | null, consent?: DirectorConsent, match?: IdeaOpportunity) {
     if (!idea.text.trim()) return false;
     return this.changeSource(value => {
       const previous = byId(value.ideas, idea.id);
       if (previous?.revision !== idea.revision) throw new DOMException('This idea changed. Review the saved wording and timing.', 'InvalidStateError');
+      if (match && previous) this.assertOpportunity(value, previous, match);
       return manualIdea(value, this.state.derived, { ...idea, proposal: undefined,
         duration: idea.role === 'director' ? validDirectorDuration(idea.duration ?? 'few-turns', value) : idea.duration,
         text: idea.text.trim().slice(0, idea.role === 'director' ? 2000 : 8000) }, previous, renew, timing, consent);
     }, true, `Idea\n${idea.text}`);
   }
 
-  private receipt(source: Source, proposal: Proposal, selection: Receipt['selection'], state?: IdeaState, replacement?: string, origin?: string, duration?: IdeaDuration, timing?: TimingChoice | null, consent?: DirectorConsent): Source {
+  private opportunityUndo?: { scope: string; before: Idea; after: Idea };
+  private opportunityRequest?: { scope: string; operation: string; ideas: Idea[] };
+
+  includedOpportunity(idea: Idea) {
+    return this.busy('narrative') && this.opportunityRequest?.scope === this.state.source?.id &&
+      this.opportunityRequest?.ideas.some(item => item.id === idea.id && item.revision === idea.revision);
+  }
+
+  private assertOpportunity(source: Source, idea: Idea, match: IdeaOpportunity) {
+    const status = ideaTimingStatus(idea, source, this.state.derived);
+    if (!('match' in status) || !same(status.match, match) || this.includedOpportunity(idea)) {
+      throw new DOMException('This opportunity changed. Review the current timing in Ideas.', 'InvalidStateError');
+    }
+  }
+
+  get dismissedOpportunity() {
+    const undo = this.opportunityUndo;
+    return undo && this.state.source?.id === undo.scope && same(byId(this.state.source.ideas, undo.after.id), undo.after) ? undo.after : undefined;
+  }
+
+  get canAutoUseOpportunity() {
+    const scope = this.state.source?.id;
+    return Boolean(scope && !this.readOnly && !this.state.damaged && !this.state.driveConflicts[sourceKey(scope)]);
+  }
+
+  async decideOpportunity(scope: string, idea: Idea, action: NonNullable<GuidanceTrace['action']>, match?: IdeaOpportunity) {
+    const permitted = () => !this.readOnly && !this.navigating && !this.closing && !this.unsavedEdit && this.state.source?.id === scope &&
+      !this.state.driveConflicts[sourceKey(scope)];
+    const stale = 'This idea or opportunity changed. Review it in Ideas.';
+    if (!permitted() || this.includedOpportunity(idea)) return stale;
+    const started = performance.now();
+    const chain = this.state.source!.turns.find(turn => turn.version === match?.discovered)?.operation ?? id();
+    let outcome: NonNullable<GuidanceTrace['result']> = 'saved';
+    let undo: typeof this.opportunityUndo;
+    try {
+      await this.saveSource(source => {
+        const current = byId(source.ideas, idea.id);
+        if (!current || !same(current, idea) || this.includedOpportunity(idea)) throw new DOMException(stale, 'InvalidStateError');
+        if (match) this.assertOpportunity(source, current, match);
+        const revision = id();
+        let next: Idea;
+        if (action === 'undo') {
+          if (!this.opportunityUndo || this.dismissedOpportunity?.id !== idea.id) throw new DOMException(stale, 'InvalidStateError');
+          next = { ...this.opportunityUndo.before, revision, updated: Date.now(), conditionDecision: undefined };
+        } else if (action === 'rearm') {
+          if (current.conditionDecision?.mode !== 'defer' || !describedCondition(current)) throw new DOMException(stale, 'InvalidStateError');
+          next = { ...current, revision, updated: Date.now(), conditionDecision: undefined };
+        } else {
+          if (!match) throw new DOMException(stale, 'InvalidStateError');
+          if (action === 'use') {
+            if (current.role) throw new DOMException('Review Director instructions before activating.', 'InvalidStateError');
+            return manualIdea(source, this.state.derived, { ...current, state: 'now' }, current, true, null);
+          }
+          const head = latest(source.turns)?.version;
+          if (action === 'defer' && !head) throw new DOMException(stale, 'InvalidStateError');
+          next = { ...current, revision, updated: Date.now(),
+            conditionDecision: action === 'defer' && head ? { mode: 'defer', revision, version: head } : undefined,
+            ...(action === 'dismiss' && { timing: { kind: 'maybe' } as const, replaces: undefined }) };
+          if (action === 'dismiss') undo = { scope, before: current, after: next };
+        }
+        return { ...source, ideas: replaceItem(source.ideas, next) };
+      }, { scope, guard: permitted });
+      if (undo || action === 'undo') this.opportunityUndo = undo;
+    } catch (error) {
+      outcome = !permitted() || error instanceof DOMException && ['AbortError', 'InvalidStateError'].includes(error.name) ? 'stale' : 'save failed';
+      return outcome === 'stale' ? stale : 'The idea could not be saved. Try again.';
+    } finally {
+      if (permitted()) {
+        this.diagnostics.start({ id: id(), chain, task: 'idea-opportunity', stage: 'Author action', started,
+          actionMs: Math.round(performance.now() - started), outcome, omitted: [], guidance: { action, result: outcome } }, []);
+        this.emit();
+      }
+    }
+  }
+
+  private receipt(source: Source, proposal: Proposal, selection: Receipt['selection'], state?: IdeaState, replacement?: string, origin?: string, duration?: IdeaDuration, timing?: AuthorTimingChoice | null, consent?: DirectorConsent): Source {
     if (byId(source.receipts, proposal.id)) return source;
     const receipt: Receipt = { id: proposal.id, proposal, selection, source: origin };
     if (selection === 'rejected') return { ...source, receipts: [...source.receipts, receipt] };
@@ -2498,6 +2605,9 @@ export class Session {
       receipt.document = { before, after };
     } else if (proposal.kind === 'idea') {
       const previous = proposal.target ? byId(source.ideas, proposal.target) : undefined;
+      if (proposal.role && proposal.replaces && !same(directorConsent(source, this.state.derived, proposal.target), [proposal.replaces])) {
+        throw new DOMException('The Director instruction this proposal would replace has changed. Review a fresh proposal.', 'InvalidStateError');
+      }
       if (proposal.target && (!previous || previous.text !== proposal.before || (proposal.beforeState && previous.state !== proposal.beforeState) || (proposal.beforeRevision && previous.revision !== proposal.beforeRevision))) throw new Error('This idea changed. Review the current idea before applying.');
       const nextState = state ?? (proposal.role === 'director' && !proposal.timing ? 'now' : proposal.state);
       const chosenDuration = duration ?? (proposal.role ? previous?.duration ?? 'few-turns' : proposal.duration ?? proposalIdeaDuration(previous));
@@ -2508,7 +2618,7 @@ export class Session {
         role: proposal.role ?? previous?.role, replaces: proposal.replaces ?? previous?.replaces };
       receipt.object = idea.id;
       receipt.previous = previous;
-      const choice = timing === undefined && nextState === 'later' ? proposal.timing : timing;
+      const choice = timing === undefined && nextState === 'later' && proposal.timing ? { ...proposal.timing, conditionAuto: false } : timing;
       const accepted = manualIdea(source, this.state.derived, idea, previous, false, choice, consent);
       next.ideas = accepted.ideas;
       if (accepted.plannedScenes !== source.plannedScenes) next.plannedScenes = accepted.plannedScenes;
@@ -2544,7 +2654,7 @@ export class Session {
     return next;
   }
 
-  async decide(proposal: Proposal, selection: Receipt['selection'], state?: IdeaState, replacement?: string, duration?: IdeaDuration, timing?: TimingChoice | null, consent?: DirectorConsent, shortcut?: ProposalCommand) {
+  async decide(proposal: Proposal, selection: Receipt['selection'], state?: IdeaState, replacement?: string, duration?: IdeaDuration, timing?: AuthorTimingChoice | null, consent?: DirectorConsent, shortcut?: ProposalCommand) {
     if (proposal.kind === 'foundation' && selection === 'accepted') {
       this.cancel('foundation');
       this.cancel('narrative');
@@ -2598,7 +2708,9 @@ export class Session {
         const idea = source.ideas.find(idea => idea.id === receipt.object);
         if (!idea || idea.proposal !== proposal.id || idea.text !== receipt.text) throw new Error('This idea changed after acceptance');
         const restored = idea.swap ? this.undoDirectorSwap(source, idea) : source;
-        next.ideas = receipt.previous ? replaceItem(restored.ideas, receipt.previous) : restored.ideas.filter(idea => idea.id !== receipt.object);
+        const previous = receipt.previous;
+        next.ideas = previous ? replaceItem(restored.ideas, previous.conditionDecision?.mode === 'auto'
+          ? { ...previous, revision: id(), conditionDecision: undefined } : previous) : restored.ideas.filter(idea => idea.id !== receipt.object);
       } else if (proposal.kind === 'foundation' || proposal.kind === 'opening') {
         const document = receipt.document;
         if (!document || source[proposal.kind] !== document.after) throw new Error('The wording changed after acceptance');
@@ -2691,7 +2803,7 @@ export class Session {
     const current = latest(source.turns);
     const observation = this.observation?.scope === source.id && this.observation.version === current?.version ? this.observation.text : undefined;
     return previewRequest({ source, derived, drafts, settings: globals.settings, workspace, observation,
-      viewpoint: this.currentViewpoint, privateRevision: this.editAttempts.length > 0 });
+      viewpoint: this.currentViewpoint, privateRevision: this.editAttempts.length > 0, allowConditionAuto: this.canAutoUseOpportunity });
   }
 
   private prepareRequest(call: Call, chain: string, source: Source, input?: Retry, current?: Message, extra?: unknown,
@@ -2726,7 +2838,11 @@ export class Session {
         attempt, writingAnchor: task === 'post' ? latest(source.writing)?.id : undefined, omitted: attempt === 'format repair' ? [] : prepared.omitted,
         before, stage: preparation?.stage, background: attempt === 'format repair' ? undefined : prepared.background,
 
-        post: participation?.post && { gate: participation.post, exchanges: attempt === 'format repair' || !('postContext' in prepared) ? undefined : prepared.postContext } };
+        post: participation?.post && { gate: participation.post, exchanges: attempt === 'format repair' || !('postContext' in prepared) ? undefined : prepared.postContext,
+          timing: task === 'post' && 'waiting' in prepared ? {
+            eligible: (extra as { waiting?: Idea[] })?.waiting?.length ?? 0, sent: prepared.waiting?.length ?? 0,
+            budgetSkipped: prepared.waitingBudgetSkipped ?? 0, checks: [], invalid: 0,
+          } : undefined } };
       call.traces.push(trace);
       const observation = this.diagnostics.attempt(call.scope, trace, keys, call.controller.signal);
       if (task !== 'background-analysis' && prepared.background && (!prepared.background.complete || prepared.background.omittedBriefSections)) {
@@ -2786,13 +2902,15 @@ export class Session {
         if (call.valid()) this.emit();
       }
     };
-    return { messages: prepared.messages, dispatch };
+    return { messages: prepared.messages.map(message => ({ ...message, content: redact(message.content) })), dispatch,
+      waiting: 'waiting' in prepared ? prepared.waiting ?? [] : [],
+      narrativeIdeas: 'narrativeIdeas' in prepared ? prepared.narrativeIdeas ?? [] : [] };
   }
 
   private async invokeStructured<T>(call: Call, chain: string, source: Source,
-    decode: (value: Record<string, unknown>, id: string, prompt: Prompt) => T, current?: Message, extra?: unknown, post?: PostGate,
+    decode: (value: Record<string, unknown>, id: string, prompt: Prompt, trace: Trace, waiting: Idea[]) => T, current?: Message, extra?: unknown, post?: PostGate,
     custom?: BackgroundPacket, captured?: CapturedConnection, preparation?: PreparationDispatch) {
-    const { messages, dispatch } = this.prepareRequest(call, chain, source, undefined, current, extra, post && { post }, custom, captured, preparation);
+    const { messages, dispatch, waiting } = this.prepareRequest(call, chain, source, undefined, current, extra, post && { post }, custom, captured, preparation);
     type Attempt = Awaited<ReturnType<typeof dispatch>>;
     const validate = (attempt: Attempt, verify?: (response: string) => boolean) => {
       try {
@@ -2802,7 +2920,7 @@ export class Session {
         if (verify && !verify(attempt.response)) throw new ResponseValidationError('Formatting repair changed the original content', [
           { field: 'response', problem: 'Formatting repair changed the original content or could not preserve it.', expected: 'Return a fresh complete response to the original task.' },
         ]);
-        const value = decode(decodeObject(attempt.response), attempt.trace.id, messages);
+        const value = decode(decodeObject(attempt.response), attempt.trace.id, messages, attempt.trace, waiting);
         return { value, trace: attempt.trace };
       } catch (error) {
         this.recordReplyFailure(attempt.trace, call.valid(), false, error);
@@ -2824,7 +2942,7 @@ export class Session {
         const closed = completeClosingDelimiters(original.response, tokens);
         if (closed) {
           try {
-            const value = decode(decodeObject(closed), original.trace.id, messages);
+            const value = decode(decodeObject(closed), original.trace.id, messages, original.trace, waiting);
             original.trace.detail = 'Recovered missing final JSON delimiters locally. The response passed validation.';
             return { value, trace: original.trace };
           } catch (failure) {
@@ -2942,6 +3060,7 @@ export class Session {
     const target = latest(source.turns);
     const expected = target?.version;
     let committed = false;
+    let admitting = false;
     let ready = false;
     let observation: Observation | undefined;
     const call = this.start('narrative', scope, () => {
@@ -3003,6 +3122,7 @@ export class Session {
       let usedAt: ScenePosition | undefined;
       let activationDerived = this.state.derived;
       let activationSource = current;
+      let guidance: GuidanceTrace | undefined;
       let directorBasis: { id: string; revision?: string }[] = [];
       const result = await this.queue.duringStream(call.controller.signal, async () => {
         await this.optimizing?.catch(() => {});
@@ -3014,18 +3134,25 @@ export class Session {
         activationDerived = this.state.derived;
         activationSource = this.state.source!;
         usedAt = retainedEnd(resolveScenes(activationSource, activationDerived));
-        const projection = revision ? undefined : projectActivations(activationSource, activationDerived);
+        const projection = revision ? undefined : projectActivations(activationSource, activationDerived, this.canAutoUseOpportunity);
         const preparedSource = projection ? { ...promptSource, ideas: projection.ideas } : promptSource;
-        const active = activeIdeas(preparedSource, this.state.derived, revision?.turnId);
-        const directors = directorSample(active);
-        usedIdeas = [...active.filter(idea => !idea.role).slice(-24), ...directors];
-        directorBasis = directors.map(idea => ({ id: idea.id, revision: idea.revision }));
-        selected = projection?.selected ?? [];
-        const { dispatch } = this.prepareRequest(call, writtenInput.operation, preparedSource, writtenInput, undefined, undefined,
+        const { dispatch, narrativeIdeas } = this.prepareRequest(call, writtenInput.operation, preparedSource, writtenInput, undefined, undefined,
           { observation: observation?.text, revision: editorial, revisionTurn: revision?.turnId });
+        usedIdeas = narrativeIdeas;
+        directorBasis = usedIdeas.filter(idea => idea.role === 'director').map(idea => ({ id: idea.id, revision: idea.revision }));
+        selected = (projection?.selected ?? []).filter(({ waiting }) => usedIdeas.some(idea => idea.id === waiting.id && idea.revision === waiting.revision));
+        const opportunityIdeas = selected.filter(({ waiting }) => describedCondition(waiting)).map(({ waiting }) => waiting);
+        if (projection) {
+          const ready = projection.eligible.filter(({ waiting }) => describedCondition(waiting)).length;
+          if (ready) guidance = { projected: ready, sent: opportunityIdeas.length, committed: 0, withheld: ready - opportunityIdeas.length };
+        }
         return dispatch(undefined, undefined, text => this.emit({ stream: { ...inProgress, text } }), () => {
           requested = true;
           this.lastNarrativeRequest = { scope, version: expected, replacing: Boolean(revision) };
+          if (opportunityIdeas.length) {
+            this.opportunityRequest = { scope, operation: writtenInput.operation, ideas: opportunityIdeas };
+            this.emit();
+          }
           if (observation) {
             observation.operation = writtenInput.operation;
             this.diagnostics.observation(observation.trace, 'captured');
@@ -3034,6 +3161,7 @@ export class Session {
         });
       });
       trace = result.trace;
+      trace.guidance = guidance;
       const prose = plain(result.response, 100_000);
       if (!prose || /^(?:STATE|BEATS|RISK|STOP):/m.test(prose)) throw new Error('The provider did not return a complete narrative reply');
       const turn: Turn = { id: turnId, version, input: writtenInput.input, mode: writtenInput.mode, pov: writtenInput.pov,
@@ -3041,10 +3169,11 @@ export class Session {
       if (revision?.action === 'edit') {
         admittingEdit = this.admittingEdit = { epoch: editEpoch, scope, turn, attempt: { reply: retained!.prose, feedback: revision.instructions } };
       }
+      admitting = true;
       await this.saveSource(value => {
         if (value.turns.some(existing => existing.operation === writtenInput.operation)) return value;
         if (directorBasis.some(item => !value.ideas.some(idea => idea.id === item.id && idea.revision === item.revision))) {
-          throw new Error('A Director instruction changed while this passage was being written. Review it before retrying.');
+          throw new DOMException('A Director instruction changed while this passage was being written. Review it before retrying.', 'InvalidStateError');
         }
         if (observation && !samePostAuthority(current, value)) throw new DOMException('Operation superseded', 'AbortError');
         const previous = latest(value.turns);
@@ -3059,9 +3188,9 @@ export class Session {
         if (selected.length) {
           // Guidance uses the timeline captured for this request. Live idea
           // revisions and replacement consent still have to match at retention.
-          const current = projectActivations({ ...activationSource, turns: value.turns, ideas: value.ideas }, activationDerived).selected;
+          const current = projectActivations({ ...activationSource, turns: value.turns, ideas: value.ideas }, activationDerived, this.canAutoUseOpportunity).selected;
           if (selected.some(item => !current.some(candidate => same(item, candidate)))) {
-            throw new Error('Scheduled guidance changed while this passage was being written. Review it before retrying.');
+            throw new DOMException('Scheduled guidance changed while this passage was being written. Review it before retrying.', 'InvalidStateError');
           }
         }
         let scheduled = commitActivations(value, selected, previous?.id ?? null, turn.id, usedAt);
@@ -3084,6 +3213,7 @@ export class Session {
       committed = true;
       trace.outcome = 'saved locally';
       trace.after = 'narrative admitted';
+      if (guidance) { guidance.committed = guidance.sent; guidance.result = 'saved'; }
       if (this.state.source?.id !== scope || this.closing) return;
       this.emit({ stream: undefined });
       const slot = this.state.drafts.mode === writtenInput.mode ? 'story' : 'otherStory';
@@ -3102,6 +3232,12 @@ export class Session {
       }
     } catch (error) {
       if (trace) trace.outcome = call.valid() ? 'rejected or local save failed' : 'superseded';
+      const failedTrace = trace ?? call.traces.at(-1);
+      if (failedTrace && this.opportunityRequest?.operation === input.operation && !failedTrace.guidance) {
+        failedTrace.guidance = { sent: this.opportunityRequest.ideas.length, committed: 0 };
+      }
+      if (failedTrace?.guidance && !committed) failedTrace.guidance.result = !call.valid() ||
+        error instanceof DOMException && ['AbortError', 'InvalidStateError'].includes(error.name) ? 'stale' : admitting ? 'save failed' : 'reply not retained';
       if (call.valid()) {
         this.checkpointPartial();
         if (!ready && combined) void this.checkpointRecovery({ retry: undefined }, false).catch(() => {});
@@ -3109,6 +3245,7 @@ export class Session {
       }
       if (this.calls.get('narrative') === call) this.emit({ stream: undefined });
     } finally {
+      if (this.opportunityRequest?.operation === input.operation) this.opportunityRequest = undefined;
       if (this.admittingEdit === admittingEdit) this.admittingEdit = undefined;
       this.finish(call);
     }
@@ -3266,28 +3403,13 @@ export class Session {
     let trace: Trace | undefined;
     let validated = false;
     const basis = capturedBasis ?? proposalBasis(current, this.state.derived);
-    const waiting = current.ideas.filter(idea => idea.state === 'later' && idea.revision && !idea.pendingReview && idea.timing &&
-      ['this-scene', 'upcoming', 'later-story'].includes(idea.timing.kind) && !idea.timing.planId &&
-      ideaTimingStatus(idea, current, this.state.derived).state === 'wait').slice(-3);
+    const waiting = monitoredIdeas(current, this.state.derived);
     try {
       const { value: result, trace: accepted } = await this.invokeStructured(call, key, current,
-        (response, key, prompt) => {
-          const packet = JSON.parse(prompt[1].content);
-          const timing: TimingMatch[] = [];
-          if (packet.waitingIdeas && Array.isArray(response.timingMatches) && response.timingMatches.length <= 3) {
-            for (const item of response.timingMatches) {
-              const idea = waiting.find(idea => idea.id === item?.idea);
-              const reason = plain(item?.reason, 300);
-              if (idea?.revision && reason && item.evidence === 'newestExchange' &&
-                  response.timingMatches.filter(other => other?.idea === idea.id).length === 1) {
-                timing.push({ id: idea.id, revision: idea.revision, version: turn.version, reason });
-              }
-            }
-          }
-          return { decoded: replyFor(response, key, 'post', current, author, prompt), timing, usedWaiting: Boolean(packet.waitingIdeas) };
-        }, author, { waiting: waiting.map(idea => ({ idea: idea.id, text: idea.text.slice(0, 1000), start: idea.timing?.kind,
-          activateWhen: idea.timing?.kind === 'upcoming' ? idea.timing.description : undefined })) }, gate);
-      const { decoded, timing, usedWaiting } = result;
+        (response, key, prompt, trace, sent) => ({ decoded: replyFor(response, key, 'post', current, author, prompt, trace, sent),
+          response, recent: JSON.parse(prompt[1].content).recent, sent }), author, { waiting }, gate);
+      const { decoded, response, recent, sent } = result;
+      const usedWaiting = sent.length > 0;
       trace = accepted;
       if (!call.valid()) throw new DOMException('Operation superseded', 'AbortError');
       validated = true;
@@ -3304,10 +3426,11 @@ export class Session {
       }, { guard: call.valid });
       participation.reply = decision;
       participation.ideas = decoded.ideaTypes;
+      participation.directors = proposals.filter(proposal => proposal.kind === 'idea' && proposal.role).length;
       if (decision.route === 'unshown') {
         const late = this.lastNarrativeRequest?.scope === source.id && this.lastNarrativeRequest.version === turn.version;
         if (!call.valid() || late || usedWaiting) {
-          participation.reply = { ...decision, route: 'discarded', reason: late ? 'next narrative already captured' : 'source or authority changed' };
+          participation.reply = { ...decision, route: 'discarded', reason: late ? 'next narrative already captured' : usedWaiting ? 'waiting ideas supplied' : 'source or authority changed' };
           participation.observation = 'expired';
         } else {
           this.clearObservation('expired');
@@ -3318,18 +3441,35 @@ export class Session {
       this.terminalPost = turn.version;
       trace.outcome = 'admitted';
       trace.after = text || decoded.proposals.length ? 'post saved' : 'no source save';
-      if ((!text && !proposals.length) || timing.length) {
+      const quiet = !text && !proposals.length;
+      const timing = participation.timing!;
+      if (quiet || usedWaiting) {
         await this.saveDerived(current.id, value => {
           const retained = this.state.source!;
           const receipt = { version: turn.version, predecessor };
-          if (!retainedSceneObservation(retained, receipt)) return value;
-          return { ...value,
-            ...(!text && !proposals.length && { postReceipts: [
+          if (!retainedSceneObservation(retained, receipt) || !samePostAuthority(current, retained)) {
+            timing.save = 'stale';
+            return value;
+          }
+          const { observations, report } = decodeTimingChecks(response, sent, recent, retained, value,
+            reason => this.diagnostics.clean(reason, this.providerSecrets));
+          Object.assign(timing, report);
+          const items = value.ideaOpportunities?.filter(item => !observations.some(next => next.id === item.id) &&
+            retained.ideas.some(idea => idea.state === 'later' && idea.id === item.id && idea.revision === item.revision) &&
+            retainedWitness(retained, item.basis));
+          const next = { ...value,
+            ...(quiet && { postReceipts: [
               ...(value.postReceipts ?? []).filter(item => item.version !== turn.version && retainedSceneObservation(retained, item)), receipt,
             ] }),
-            ...(timing.length && { timingMatches: timing.filter(match => retained.ideas.some(idea => idea.id === match.id && idea.revision === match.revision)) }),
+            ...(observations.length || items ? { ideaOpportunities: [...items ?? [], ...observations] } : {}),
+            ...(usedWaiting && sent.length < waiting.length && { opportunityCursor: sent.at(-1)!.id }),
           };
-        }, call.valid).catch(() => { trace!.after += '; optional Post receipt or timing unavailable'; });
+          timing.save = same(value, next) ? 'no change' : 'saved';
+          return next;
+        }, call.valid).catch(error => {
+          timing.save = error instanceof DOMException && error.name === 'AbortError' ? 'stale' : 'save failed';
+          trace!.after += '; optional Post receipt or timing unavailable';
+        });
       }
     } catch (error) {
       const current = call.valid() && !(error instanceof DOMException && error.name === 'AbortError');
@@ -3436,7 +3576,7 @@ export class Session {
       const current = this.state.source!;
       const basis = proposalBasis(current, this.state.derived);
       const { value: decoded, trace: accepted } = await this.invokeStructured(call, author.operation ?? author.id, current,
-        (response, key, prompt) => replyFor(call.adaptationDiscussion ? { ...response, ideas: [], changes: [] } : response, key, task, current, author, prompt), author,
+        (response, key, prompt, trace) => replyFor(call.adaptationDiscussion ? { ...response, ideas: [], changes: [] } : response, key, task, current, author, prompt, trace), author,
         reference ? { title: reference.title, ...sceneExcerpt(reference) } : undefined);
       trace = accepted;
       trace.timingNormalization = decoded.timingNormalization;
@@ -3590,7 +3730,8 @@ export class Session {
         // The intent is durable first. A reopen can finish this reset, or use
         // existing coverage if this rebuild already initialized it.
         await this.saveDerived(source.id, value => value.rebuilding ? { ...value, rebuilding: undefined, rebuildId } :
-          { batches: [], summary: value.summary, sceneObservations: value.sceneObservations, sceneSummaries: value.sceneSummaries, postReceipts: value.postReceipts, rebuildId }, currentRebuild);
+          { batches: [], summary: value.summary, sceneObservations: value.sceneObservations, sceneSummaries: value.sceneSummaries,
+            postReceipts: value.postReceipts, ideaOpportunities: value.ideaOpportunities, opportunityCursor: value.opportunityCursor, rebuildId }, currentRebuild);
         this.schedule();
       } catch (error) { if (currentRebuild()) this.pauseRebuild(source.id, error); }
       return;
@@ -4063,6 +4204,8 @@ export class Session {
     this.closing = true;
     this.clearEditAttempts();
     this.sceneUndo = undefined;
+    this.opportunityUndo = undefined;
+    this.opportunityRequest = undefined;
     this.attemptedClosures.clear();
     this.lifetime.abort();
     this.diagnostics.clear();

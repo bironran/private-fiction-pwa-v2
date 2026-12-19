@@ -31,7 +31,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
   const [split, setSplit] = useState<Partial<Record<Workspace, number>>>({});
   const [seen, setSeen] = useState<string>();
   const [dismissedPressure, setDismissedPressure] = useState<typeof storagePressure>();
-  const [sceneReturn, setSceneReturn] = useState<{ scope: string; trigger: string; top: number; pane: 'writing' | 'memory' }>();
+  const [sceneReturn, setSceneReturn] = useState<{ scope: string; trigger: string; top: number; pane: 'writing' | 'memory' | 'ideas' }>();
   const shell = useRef<HTMLDivElement>(null);
   const lastEntry = source && globals.entries.find(entry => entry.id === source.id);
   const title = lastEntry?.title ?? source?.title;
@@ -119,7 +119,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
   function jumpScene(position: ScenePosition, trigger?: HTMLElement) {
     if (!source) return;
     if (trigger) {
-      const from = work === 'writing' ? 'writing' : 'memory';
+      const from = work === 'writing' ? 'writing' : trigger.closest('[aria-label="Ideas"]') ? 'ideas' : 'memory';
       setSceneReturn({ scope: source.id, trigger: trigger.dataset.sceneJump ?? '',
         top: trigger.closest('.reading')?.scrollTop ?? session.readingPosition(from), pane: from });
     }
@@ -160,14 +160,14 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
     const { trigger, top, pane } = sceneReturn;
     setSceneReturn(undefined);
     CSS.highlights?.delete('situation-preview');
-    if (pane === 'memory') {
+    if (pane !== 'writing') {
       switchWorkspace('brainstorm');
-      choose('memory');
+      choose(pane);
     } else {
       setMobile('coauthor');
     }
     requestAnimationFrame(() => {
-      const reading = shell.current?.querySelector<HTMLElement>(pane === 'memory' ? '.material-reading' : '.chat-reading');
+      const reading = shell.current?.querySelector<HTMLElement>(pane === 'writing' ? '.chat-reading' : '.material-reading');
       const button = reading?.querySelector<HTMLElement>(`[data-scene-jump="${CSS.escape(trigger)}"]`);
       if (button) {
         button.closest('details.scene-row')?.setAttribute('open', '');
@@ -439,7 +439,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
       </nav>
       <div className={`workspace ${work}`} ref={shell} key={source.id} style={{ '--left': `${width}%` } as CSSProperties}>
         {work === 'writing' ? <StoryPane session={session} source={source} active={pane === 'story'} open={openPanel} sceneBack={sceneReturn?.scope === source.id ? returnToScenes : undefined}
-          sceneBackLabel={sceneReturn?.pane === 'writing' ? 'Back to Coauthor' : undefined} /> :
+          sceneBackLabel={sceneReturn?.pane === 'writing' ? 'Back to Coauthor' : sceneReturn?.pane === 'ideas' ? 'Back to Ideas' : undefined} /> :
           <ConversationPane key="brainstorm" session={session} source={source} active={pane === 'coauthor'} open={openPanel} workspace="brainstorm" jump={jump}
             discuss={goToDiscussion} suggest={suggestProject} />}
         <div role="separator" aria-label="Resize panes" aria-orientation="vertical" aria-valuemin={35} aria-valuemax={66} aria-valuenow={Math.round(width)} tabIndex={0}

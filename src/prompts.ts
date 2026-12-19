@@ -1,6 +1,7 @@
 import { situationMarkerPacket } from './situationMarker';
 import type { ClosingEvidence, SceneCheck } from './scenes';
 import { activeIdeas as selectedActiveIdeas, directorSample } from './ideaTiming';
+import { waitingRow } from './ideaOpportunities';
 import { creativeBackground, historicalBackgroundGuide, type BackgroundCoverage } from './backgroundPrompts';
 import { clipReading, coverageFor, readingMaterial, requestTokens, type BriefCandidate } from './background';
 import { adaptedStory, earlierDirections } from './sourceAdaptation';
@@ -16,7 +17,8 @@ export type EditorialRequest =
   | { action: 'retry'; instructions: string };
 type Span = { firstTurn: number; lastTurn: number; firstVersion: string; lastVersion: string };
 type PostContext = { covered: Span[]; omitted: Span[]; truncated: number[] };
-type Packet = { background?: BackgroundCoverage; messages: Prompt; omitted: string[]; postContext?: PostContext };
+type Packet = { background?: BackgroundCoverage; messages: Prompt; omitted: string[]; postContext?: PostContext;
+  waiting?: Idea[]; waitingBudgetSkipped?: number; narrativeIdeas?: Idea[] };
 
 const authority = "The author decides what is adopted. Tentative possibilities are not promises or instructions. Never publish Story changes or rewrite your stable profile from conversation. Use only this project's supplied context, without invented personal closeness or off-app experiences.";
 
@@ -100,7 +102,7 @@ const proposalEnvelope = 'Return one JSON object with a reply string and optiona
 const conversationalGrounding = 'When currentAuthor is present, continue the immediate conversation. Resolve short replies, agreement, disagreement, pronouns and references from the latest relevant exchange before consulting older material. For Brainstorm, start with workingDiscussion. If interpretations lead to different decisions, ask one short question. If “remember that one” could mean either of two proposals, name both in reply and ask which. Leave the unresolved choice out of ideas and changes. For a clear retention request, including a choice that answers your question, use the appropriate action directly. Let the app confirm new saves.';
 const ideaProposals = [
   'An explicit request to remember, save, record, note, retain or keep something for later calls for a structured idea or change, regardless of novelty, who raised it or automatic idea opportunities. Preserve the author’s meaning, certainty, scope and timing. Leave unstated motives and outcomes open. If an equivalent entry is already durably retained, acknowledge it without a duplicate. Clarify briefly if the meaning or destination is materially ambiguous.',
-  'Use ideas for concrete future possibilities and developments worth revisiting, including unsolicited contributions. Preserve the author’s degree of commitment and leave unspecified form and timing open. An idea can accompany a reply or stand alone. Respect existing ideas’ dispositions.',
+  'Use ordinary ideas for concrete future possibilities and developments worth revisiting, including unsolicited contributions. Preserve the author’s degree of commitment and leave unspecified form and timing open. An idea can accompany a reply or stand alone. Respect existing ideas’ dispositions. Return at most two entries in ideas, including any Director instruction.',
   'Keep scheduling metadata outside text. For an ordinary idea use {"text":"The keeper hides the ledger.","target":null,"type":"scene"}. To remember it for the next scene use {"text":"The keeper hides the ledger.","target":null,"type":"scene","start":"next-scene","duration":"few-turns"}. Use only this-scene, next-scene, upcoming, later-story, or maybe for start. Omit start for an ordinary idea. Never put next-scene: or other scheduling tags inside text. Duration scene means until the scene ends. Never grant automatic permission. Leave exploratory questions in discussion. For revisions, target an exact saved idea ID. New ideas default to a few turns once activated. For an active idea fulfilled in retained prose, suggest {"target":"EXISTING_ID","state":"done"} for review. A mention alone does not fulfill it.',
   'Use start "upcoming" only with a specific future condition that would make the idea timely. In activateWhen (up to 300 characters), describe an observable circumstance, event or development that can occur independently of the idea and is recognizable before the idea is introduced. Do not use it for the idea itself, its appeal or purpose, character motivation, dramatic effect, or execution. Keep useful motivation or dramatic effect in text. If the idea is worth keeping without an identifiable condition, use start "later-story" and omit activateWhen. Do not invent a condition just to fill the field.',
   'Upcoming example: {"text":"Have the inspector discover the missing seal.","target":null,"type":"plot","start":"upcoming","activateWhen":"When the inspector begins examining the shipment records."} Invalid conditions for that idea: "To expose the smuggler’s deception.", "As a way to increase tension.", "When the inspector discovers the missing seal." Later-story example: {"text":"Reveal that the inspector and the smuggler were childhood friends.","target":null,"type":"plot","start":"later-story"}.',
@@ -111,7 +113,10 @@ const changeProposals = [
   'Follow the app’s review rules. Acknowledgment alone is not durable retention. Describe a proposed change as pending until applied. Retaining an idea does not activate it.',
 ].join(' ');
 const ideaTypes = Object.entries(ideaScopes).map(([type, scope]) => `${type} (${scope})`).join(', ');
-const ideaClassification = `Choose one type for the principal creative purpose of each new or substantially revised idea: ${ideaTypes}. A character habit is texture, a local custom is world-enrichment, and an institution's history is world-background. Return type without idea importance or scope fields.`;
+const ideaClassification = `For each new or substantially revised ordinary idea, choose one type for its principal creative purpose: ${ideaTypes}. A character habit is texture, a local custom is world-enrichment, and an institution's history is world-background. Return type without idea importance or scope fields.`;
+const directorProposals = 'Propose a Director in ideas for temporary craft across replies, whether requested in ordinary words or specifically useful under the unsolicited opportunity guidance. Discuss exploratory questions. Skip routine or repeated advice. For “Let the pauses do the work for a few turns,” use {"reply":"","ideas":[{"role":"director","text":"Keep dialogue spare. Let a small action carry each pause.","duration":"few-turns"}]}. Give a complete technique within the agreement. Omit type. Default to three turns. Timing uses start and activateWhen. A timed event stays an ordinary idea. Use the next action where available for just one reply. Suggest Foundation for lasting guidance.';
+const directorSlot = ' One Director guides prose only. Use the exact activeDirector.id in replace for a full successor, or target for a wording edit. Preserve wanted wording and explain the change. Never combine target and replace. Omit both when the slot is empty. All Director proposals require review.';
+const timingChecks = ' Check every entry in waitingIdeas separately. These dormant possibilities belong only in timingChecks. Keep them out of reply, ideas and changes. Return one row per supplied idea even if reply is empty, copying the short idea reference. For upcoming, did activateWhen happen, and is the idea still possible at the end of recent? Read contiguous story in order. An earlier entrance can still matter when the latest passage quietly continues in the room. Leaving or already doing the proposed development can close the opening. Plans, memories, wishes, discussions and instructions alone establish no events. For other starts use only an opening in the newest exchange. Use open for a usable opening, waiting before it arrives, closed for clear evidence it ended, uncertain when unclear. For open or closed cite the supporting turn number from recent, field "prose" or "write" for literal author fiction, and a brief reason grounded in the passage. Never activate or claim a save. Example: {"reply":"","timingChecks":[{"idea":"W1","status":"open","turn":8,"field":"prose","reason":"She entered the reading room and is still at the desk."},{"idea":"W2","status":"waiting"}]}.';
 const nextProposal = 'Use {"kind":"next","text":"<direction>"} for guidance explicitly limited to the next narrative reply.';
 const openingProposal = 'When the discussion establishes enough material, offer concrete foundation or opening changes for review. An opening change replaces the story generator’s opening draft. Put the full proposed opening prose in text, for example, {"kind":"opening","text":"Nila heard the ferry before she saw its lights."}. The author can review it before using it.';
 export const projectSuggestionRequest = 'Suggest story foundations and opening.';
@@ -152,7 +157,7 @@ function recentPresentedIdeas(source: Source, active: Set<Idea>, bounded: (name:
     const anchor = message.post ?? message.anchor?.version;
     const earlierVersion = Boolean(anchor && !turns.has(anchor));
     for (const proposal of (message.proposals ?? []).toReversed()) {
-      if (proposal.kind !== 'idea' || proposal.state === 'done' || seen.has(proposal.id)) continue;
+      if (proposal.kind !== 'idea' || proposal.role || proposal.state === 'done' || seen.has(proposal.id)) continue;
       const receipt = receipts.get(proposal.id);
       if (message.post && earlierVersion && !receipt) continue;
       if (recent.length === limit) {
@@ -341,6 +346,7 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
   };
   let system: string;
   let data: unknown;
+  let narrativeIdeas: Idea[] | undefined;
   if (task === 'narrative') {
     const revision = context?.revision;
     system = `You are the narrative engine for private interactive fiction. Preserve player agency and follow the narrativeAgreement and captured authorViewpoint for this request. ${agreementContext} ${storyContext} ${activeIdeaContext} nextReply contains explicitly accepted directions applicable to this narrative. currentAuthorContribution is the captured input under mode (write or instruct as above). continue means carry on without new literal input, under the same agreement. currentDiscussion is the linked author message outside fiction. Follow its applicable scoped direction without treating speculation as canon. recentCreativeDiscussion is retained writing conversation for creative context. ${discussionContext} ${provenance} ${narrativeCraft(version, Boolean(instructions))}`;
@@ -351,6 +357,7 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
     if (context?.observation) system += ' The optionalCreativeObservation is speculative inspiration for this one forward narrative. It establishes no fact, command, permission, character knowledge, approved direction or commitment. Current author instructions, accepted guidance, established facts and character ownership take precedence. Use it only if compatible with those and the immediate scene.';
     const sample = [...active].filter(idea => !idea.role).slice(-24);
     const directors = directorSample([...active]);
+    narrativeIdeas = [...sample, ...directors];
     if (!directors.length && [...active].some(idea => idea.role === 'director')) omitted.push('Director instructions awaiting a single choice');
     if (directors.length) system += ' Follow directorInstructions as temporary guidance for telling this passage. They establish no facts. The current author request and nextReply take priority for this reply. Stay within the narrative agreement, viewpoint and reserved character agency. Story possibilities are optional.';
     data = {
@@ -383,6 +390,7 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
       : 'Engage directly with the current author’s question or direction. Offer your own perspective where it helps. Honor the scope of the request, including a request for a brief answer. Keep tentative possibilities open.';
     const generator = task === 'brainstorm' && source.kind === 'project';
     const setup = generator && current?.text === projectSuggestionRequest ? projectSetup : '';
+    const allowsIdeas = !setup && !context?.adaptationDiscussion;
     const opportunity = task === 'post' ? (context?.post ? participationInstructions(context.post) : 'Leave reply empty when conversation would add nothing.')
       : setup ? '' : 'Respond directly to currentAuthor. Use reply for an answer or discussion. If a specific idea fully answers the author, it may stand on its own with an empty reply string.';
     const presentedIdeas = task !== 'brainstorm' ? recentPresentedIdeas(source, active, bounded, omitted) : [];
@@ -395,10 +403,9 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
       'writingDiscussion is retained Writing conversation and accepted Brainstorm summaries. currentAuthor is the current direct author message, linked to this exchange in Post when present. latestExchangeAuthorViewpoint describes the retained exchange. currentAuthorViewpoint, when present, describes the author’s current selection for future writing.',
       discussionContext, activeIdeaContext, savedIdeaContext, presentedIdeas.length ? presentedIdeaContext : '',
       generator ? 'openingDraft is a project draft for review, outside retained fiction.' : '',
-      provenance, proposalEnvelope, setup ? '' : ideaProposals, changeProposals, generator ? openingProposal : nextProposal, opportunity,
+      provenance, proposalEnvelope, allowsIdeas ? ideaProposals : '', changeProposals, generator ? openingProposal : nextProposal, opportunity,
       task === 'post' && current ? 'When a linked retention request needs clarification, set importance to "critical" so the author sees the question.' : '',
-      setup ? '' : ideaClassification,
-      setup ? '' : 'Discuss future scenes naturally. Exploring “what if” can stay in conversation. When the writer asks to remember something for the next scene or when the situation changes, propose an ordinary idea with start "next-scene". A future plan is a possibility until supported by retained prose. A Director instruction temporarily guides how to tell the passage. Only one can be active. A new instruction replaces it entirely. Include any old wording the author wants to keep in the proposed replacement and explain the change. Use role "director" and duration "few-turns" by default. Suggest Foundation for lasting guidance and the next action for a single reply. For a successor use replace with the exact activeDirector ID. For a wording edit use target. Proposals require review. Never claim an activation or save without an app receipt.',
+      allowsIdeas ? ideaClassification : '', allowsIdeas ? directorProposals + directorSlot : '',
     ].filter(Boolean).join(' ');
     const linked = source.ideas.find(idea => idea.id === current?.idea);
     const ideaData = (idea: Idea) => savedIdea(idea, active, bounded('part of saved idea', idea.text, 2000));
@@ -418,7 +425,7 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
       currentAuthorViewpoint: task !== 'post' ? authorPOV(context ? context.currentViewpoint : partner.selectedViewpoint) : undefined,
       openingDraft: source.kind === 'project' ? bounded('part of project opening', source.opening, 16_000) : undefined,
       activeIdeas: ideaSample.filter(idea => active.has(idea)).map(ideaData),
-      activeDirector: directorSample([...active]).map(idea => ({ id: idea.id, text: idea.text }))[0],
+      activeDirector: allowsIdeas ? directorSample([...active]).map(idea => ({ id: idea.id, text: idea.text }))[0] : undefined,
       savedIdeas: saved.length ? saved.map(ideaData) : undefined,
       recentPresentedIdeas: presentedIdeas.length ? presentedIdeas : undefined,
       writingDiscussion: transcript(source.writing.filter(message => message.kind !== 'imported' && message.id !== current?.id &&
@@ -437,15 +444,6 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
   }
   if (task === 'narrative' || task === 'post' || task === 'discuss' || task === 'brainstorm') {
     const budget = context?.backgroundBudget ?? fallbackBackgroundInputBudget;
-    const postExtras = task === 'post' ? extra as { waiting?: unknown[] } | undefined : undefined;
-    if (postExtras?.waiting?.length) {
-      const instruction = ' waitingIdeas are dormant possibilities supplied only to detect a timing opportunity. Never use them as active direction or quote them in your reply. For an upcoming idea with activateWhen, suggest it only if the newest retained narrative establishes that the condition has occurred or is now present. The proposed idea itself need not have happened. A plan, prediction, possibility or thematic similarity is insufficient. For ideas without activateWhen, look for a timing opportunity grounded in the newest retained narrative. Return optional timingMatches with an exact idea from waitingIdeas, evidence "newestExchange" for the last retained entry in recent, and a short reason grounded in that passage. Omit uncertain matches.';
-      const packet = { ...(data as Record<string, unknown>), waitingIdeas: postExtras.waiting };
-      if (requestTokens(JSON.stringify(prepared(system + instruction, packet).messages)) + 768 <= budget) {
-        system += instruction;
-        data = packet;
-      }
-    }
     if (context?.revision?.action === 'edit' && context.revision.earlierAttempts?.length &&
         requestTokens(JSON.stringify(prepared(system, data).messages)) + (source.background?.length ? 768 : 80) > budget) {
       throw new Error('This revision exceeds the available context. Try Retry for a fresh alternative or choose a model with more context.');
@@ -462,12 +460,47 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
     const material = creativeBackground(task, source, system, data as Record<string, unknown>, context?.briefCandidate, budget,
       Boolean(instructions) || version === '2.2');
     omitted.push(...(material.omissions ?? []));
+    let finalSystem = material.system;
+    const available = task === 'post' ? (extra as { waiting?: Idea[] } | undefined)?.waiting : undefined;
+    const waiting: Idea[] = [];
+    let waitingBudgetSkipped = 0;
+    let waitingIdeas: ReturnType<typeof waitingRow>[] | undefined;
+    if (available?.length && accumulated?.recent.at(-1)?.version === latest(source.turns)?.version) {
+      const withChecks = finalSystem + timingChecks;
+      let remaining = budget - 768 - requestTokens(JSON.stringify(prepared(withChecks, { ...material.data, waitingIdeas: [] }).messages));
+      if (remaining <= 0) waitingBudgetSkipped = Math.min(3, available.length);
+      else for (const [index, idea] of available.entries()) {
+        const row = waitingRow(idea, waiting.length);
+        // Measure the inner JSON after the escaping applied by the outer messages envelope.
+        const cost = requestTokens(JSON.stringify(JSON.stringify(row))) + 1;
+        if (cost > remaining) {
+          if (!waiting.length) { waitingBudgetSkipped++; continue; }
+          waitingBudgetSkipped += Math.min(3 - waiting.length, available.length - index);
+          break;
+        }
+        remaining -= cost;
+        waiting.push(idea);
+        if (waiting.length === 3) break;
+      }
+      if (waiting.length) {
+        const rows = waiting.map(waitingRow);
+        const candidate = { ...material.data, waitingIdeas: rows };
+        if (requestTokens(JSON.stringify(prepared(withChecks, candidate).messages)) + 768 <= budget) {
+          finalSystem = withChecks;
+          waitingIdeas = rows;
+        } else {
+          waitingBudgetSkipped += waiting.length;
+          waiting.length = 0;
+        }
+      }
+    } else if (available) waitingBudgetSkipped = Math.min(3, available.length);
+    if (available && waiting.length < available.length) omitted.push('waiting ideas outside this Post check');
     if (task !== 'narrative') {
       // Keep the immediate conversation after reference material. Reordering keeps the same serialized budget.
       const { writingDiscussion, workingDiscussion, currentAuthor, ...reference } = material.data;
-      data = { ...reference, writingDiscussion, workingDiscussion, currentAuthor };
+      data = { ...reference, waitingIdeas, writingDiscussion, workingDiscussion, currentAuthor };
     } else data = material.data;
-    return { ...prepared(material.system, data, accumulated?.context), background: material.background };
+    return { ...prepared(finalSystem, data, accumulated?.context), background: material.background, waiting, waitingBudgetSkipped, narrativeIdeas };
   }
   return prepared(system, data, accumulated?.context);
 }

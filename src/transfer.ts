@@ -43,6 +43,8 @@ const ideaTiming = timingChoice.extend({ origin: sceneLink.optional(), scheduled
 const replacement = z.object({ id: tag, expectedRevision: tag });
 const ideaFields = z.object({ id: tag, text, state, proposal: tag.optional(), source: tag.optional(), updated: z.number(),
   duration: z.enum(['few-turns', 'scene', 'permanent']).optional(), startsAfter: tag.nullable().optional(), ideaType, revision: tag.optional(), timing: ideaTiming.optional(),
+  conditionDecision: z.discriminatedUnion('mode', [z.object({ mode: z.literal('auto'), revision: tag }),
+    z.object({ mode: z.literal('defer'), revision: tag, version: tag })]).optional(),
   activation: z.object({ ruleRevision: tag.optional(), scene: sceneLink.optional(), firstUsed: tag.optional(), usedAt: scenePosition.optional(), usedTurns: z.array(tag).max(3).optional() }).optional(),
   role: z.literal('director').optional(), pendingReview: z.literal(true).optional(), replaces: replacement.nullable().optional(), replacedBy: tag.optional() });
 const idea = ideaFields.extend({ swap: z.object({ predecessor: ideaFields, retiredRevision: tag, successorRevision: tag }).optional() });
@@ -139,7 +141,8 @@ function snapshotStory({ source, derived }: PortableStory, strict = false): z.in
   } };
   const result = backupStorySchema.parse(raw);
   if (strict) {
-    if (derived && Object.keys(derived).some(key => !['batches', 'rebuilding', 'rebuildId', 'fields', 'summary', 'sceneObservations', 'sceneSummaries', 'timingMatches', 'postReceipts'].includes(key))) {
+    if (derived && Object.keys(derived).some(key => !['batches', 'rebuilding', 'rebuildId', 'fields', 'summary', 'sceneObservations',
+      'sceneSummaries', 'ideaOpportunities', 'opportunityCursor', 'postReceipts', 'timingMatches'].includes(key))) {
       throw new Error('Saved Memory contains fields outside the portable contract.');
     }
     const { id: _id, ...savedSource } = raw.source;
