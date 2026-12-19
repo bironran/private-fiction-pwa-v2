@@ -1,8 +1,8 @@
 import 'fake-indexeddb/auto';
-import { expect, test, vi } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { estimatedTokens } from '../src/background';
-import { id, type Activity, type Proposal } from '../src/domain';
-import { createCompletion, type wire } from '../src/provider';
+import { id, type Activity, type Proposal, type Task } from '../src/domain';
+import { createCompletion, type Completion, type wire } from '../src/provider';
 import { activityKey, derivedKey, LocalDatabase, Repository } from '../src/repository';
 import { Session } from '../src/session';
 import { charter, existingIdea, futureAuthor, futureIdea, futureReferent, retentionContext } from './fixtures/coauthor-retention';
@@ -43,6 +43,9 @@ const singularRequest: RetentionCase = {
 };
 const gloves = 'Iona could lend her gloves.';
 const ticket = 'Suri could replace a torn ticket.';
+const alternatives = `${gloves} Or ${ticket}`;
+const glovesCard = { text: gloves, type: 'texture' };
+const ticketCard = { text: ticket, type: 'texture' };
 const cases: RetentionCase[] = [
   future,
   { ...future, name: 'future consequence in Post', task: 'post', response: { ...future.response, importance: 'worthwhile' }, checkNext: false },
@@ -232,4 +235,116 @@ test.each(scenarios)('$task with $length context admits an intercepted response 
     if (!locked) await session.lock();
     local.db.close();
   }
+});
+
+describe.each(['Discuss', 'combined submission'] as const)('%s idea commands', submission => {
+  const save = 'Save that for later.';
+  const use = 'Use that now.';
+  const clarify = 'Which one do you mean, the gloves or the ticket?';
+  const intervening = 'Does Suri still have the torn ticket?';
+  const commands = [
+    { name: 'two conversational alternatives with one card', reply: alternatives, cards: [glovesCard], command: save, select: true },
+    { name: 'two conversational alternatives with two cards', reply: alternatives, cards: [glovesCard, ticketCard], command: use },
+    { name: 'one card and a next-reply proposal', reply: '', cards: [glovesCard], command: save, otherProposal: true },
+    { name: 'one standalone card to save', reply: '', cards: [glovesCard], command: save, state: 'later' },
+    { name: 'one standalone card to use', reply: '', cards: [glovesCard], command: use, state: 'now' },
+    { name: 'an explicit linked-card command', reply: alternatives, cards: [glovesCard], command: 'Save the linked idea for later.', state: 'later' },
+    { name: 'a card before intervening author discussion', reply: '', cards: [glovesCard], command: use, intervening: true },
+  ];
+
+  test.each(commands)('$name', async scenario => {
+    const passphrase = 'synthetic idea command test';
+    const local = await LocalDatabase.open(id());
+    let repo = await Repository.create(local, passphrase);
+    let scope: string;
+    let response: RetentionCase['response'] = { reply: scenario.reply, ideas: [...scenario.cards] };
+    if (scenario.otherProposal) response.changes = [{ kind: 'next', text: 'Linger on the bridge for one more beat.' }];
+    const requests: { task: Task; data: Record<string, unknown>; savedIdeas: number; receipts: number }[] = [];
+    const complete: Completion = async ({ task, messages }) => {
+      const { ideas, receipts } = await repo.source(scope);
+      const data = JSON.parse(messages[1].content);
+      requests.push({ task, data, savedIdeas: ideas.length, receipts: receipts.length });
+      if (task === 'narrative') return 'Iona waited at the foot of the bridge.';
+      if (data.currentAuthor === intervening) throw new Error('Synthetic interruption after discussion save');
+      return JSON.stringify(response);
+    };
+    let session = new Session(repo, await repo.globals(), await repo.read<Activity>(activityKey), complete);
+    try {
+      await session.create('The bridge toll', 'story');
+      scope = session.snapshot.source!.id;
+      const { settings } = session.snapshot.globals;
+      await session.settings({ ...settings, keys: { venice: 'unit-only-retention-key' } });
+      expect(await session.discuss('writing', undefined, undefined, 'What could happen at the toll?')).toBe(true);
+      const offer = session.snapshot.source!.writing.at(-1)!;
+      const proposals = offer.proposals!;
+      expect(proposals).toHaveLength(scenario.cards.length + (scenario.otherProposal ? 1 : 0));
+      if (scenario.intervening) {
+        expect(await session.discuss('writing', undefined, undefined, intervening)).toBe(false);
+        expect(session.snapshot.source!.writing.at(-1)).toMatchObject({ kind: 'author', text: intervening });
+      }
+
+      requests.length = 0;
+      const { state } = scenario;
+      response = { reply: state ? 'We can go with the gloves.' : clarify, importance: 'critical' };
+      session.draft('writing', scenario.command);
+      if (submission === 'Discuss') {
+        expect(await session.discuss('writing')).toBe(true);
+      } else {
+        session.draft('story', 'Iona stopped at the toll bench.');
+        await session.sendNarrative();
+        const turn = session.snapshot.source!.turns.at(-1)!;
+        await vi.waitFor(() => expect(session.postStatus(turn)).toBe('admitted'));
+        expect(requests[0].data).toMatchObject({
+          currentDiscussion: scenario.command, activeIdeas: state === 'now' ? [gloves] : [],
+        });
+      }
+      expect(requests.map(request => request.task)).toEqual(submission === 'Discuss' ? ['discuss'] : ['narrative', 'post']);
+      const outgoing = requests.at(-1)!.data;
+      expect(outgoing.currentAuthor).toBe(scenario.command);
+      expect(outgoing.recentPresentedIdeas).toEqual(proposals.filter(proposal => proposal.kind === 'idea').map(proposal =>
+        expect.objectContaining({ proposalId: proposal.id, text: proposal.text, disposition: state ? 'accepted' : 'unreviewed' })));
+      if (state) {
+        const saved = await repo.source(scope);
+        expect(saved.ideas).toMatchObject([{ text: gloves, state, proposal: proposals[0].id }]);
+        expect(saved.receipts).toMatchObject([{ id: proposals[0].id, selection: 'accepted', object: saved.ideas[0].id }]);
+        await session.undo(saved.receipts[0]);
+        expect(await repo.source(scope)).toMatchObject({ ideas: [], receipts: [] });
+        return;
+      }
+
+      expect(outgoing.savedIdeas).toBeUndefined();
+      expect(requests.map(({ savedIdeas, receipts }) => [savedIdeas, receipts])).toEqual(requests.map(() => [0, 0]));
+      await session.lock();
+      repo = await Repository.unlock(local, passphrase);
+      session = new Session(repo, await repo.globals(), await repo.read<Activity>(activityKey), complete);
+      await session.open(session.snapshot.globals.entries.find(entry => entry.id === scope));
+      const reopened = session.snapshot.source!;
+      expect(reopened.ideas).toEqual([]);
+      expect(reopened.receipts).toEqual([]);
+      expect(reopened.directions).toEqual([]);
+      expect(reopened.writing).toContainEqual(offer);
+      expect(reopened.writing.at(-1)).toMatchObject({ kind: 'partner', text: clarify, proposals: [] });
+
+      if (scenario.select) {
+        response = { reply: '', ideas: [ticketCard] };
+        expect(await session.discuss('writing', undefined, undefined, 'The ticket.')).toBe(true);
+        expect(requests.at(-1)!.data).toMatchObject({
+          currentAuthor: 'The ticket.',
+          writingDiscussion: expect.arrayContaining([expect.objectContaining({ speaker: 'partner', text: clarify })]),
+          recentPresentedIdeas: [expect.objectContaining({ proposalId: proposals[0].id, disposition: 'unreviewed' })],
+        });
+        const chosen = session.snapshot.source!.writing.at(-1)!.proposals!;
+        expect(chosen).toMatchObject([{ kind: 'idea', text: ticket }]);
+        expect(session.snapshot.source!.ideas).toEqual([]);
+        expect(session.snapshot.source!.receipts).toEqual([]);
+        await session.decide(chosen[0], 'accepted', 'later');
+        const saved = await repo.source(scope);
+        expect(saved.ideas).toMatchObject([{ text: ticket, state: 'later' }]);
+        expect(saved.receipts).toMatchObject([{ id: chosen[0].id, selection: 'accepted' }]);
+      }
+    } finally {
+      await session.lock();
+      local.db.close();
+    }
+  });
 });

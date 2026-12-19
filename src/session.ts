@@ -3156,19 +3156,22 @@ export class Session {
   }
 
   private applyAuthorMessage(source: Source, message: Message, workspace: Workspace): Source {
-    const last = latest(source[workspace].filter(item => item.kind === 'partner'));
+    const discussion = source[workspace];
+    const last = discussion.findLast(item => item.kind === 'partner');
     const candidates = (last?.proposals ?? []).filter(proposal => ((proposal.kind === 'idea' && !proposal.role) || proposal.kind === 'foundation' || proposal.kind === 'fact') && !byId(source.receipts, proposal.id));
     const nextDirection = oneTurnDirection(message.text);
     let result = source;
-    const explicitIdea = message.text.match(/^(save (?:that|the linked idea) for later|use (?:that|the linked idea) now)[.!]?$/i);
+    const ideaCommand = message.text.match(/^(?:save (?:that|the linked idea) for later|use (?:that|the linked idea) now)[.!]?$/i)?.[0].toLowerCase();
+    const standaloneCard = last && last === latest(discussion) && !last.text.trim() && last.proposals?.length === 1;
+    const acceptIdea = ideaCommand && (ideaCommand.includes(' the linked idea ') || standaloneCard);
     const explicitChange = /^(accept|apply) (?:that|the proposed) (?:memory|foundation) change[.!]?$/i.test(message.text);
     const target = candidates.length === 1 ? candidates[0] : undefined;
     const current = !last?.post || source.turns.some(turn => turn.version === last.post);
     if (nextDirection) result = { ...source, directions: [...source.directions, { id: message.id, text: nextDirection }] };
-    else if (target && current && ((explicitIdea && target.kind === 'idea' && target.state !== 'done') || (explicitChange && target.kind !== 'idea'))) {
+    else if (target && current && ((acceptIdea && target.kind === 'idea' && target.state !== 'done') || (explicitChange && target.kind !== 'idea'))) {
       try {
         const presentation = target.kind === 'idea' ? proposalPresentation(target, source, this.state.derived) : undefined;
-        const use = explicitIdea?.[0].toLowerCase().startsWith('use');
+        const use = ideaCommand?.startsWith('use');
         if (presentation?.command.action !== 'review') {
           result = this.receipt(source, target, 'accepted', use ? 'now' : 'later', undefined, last?.post);
         }

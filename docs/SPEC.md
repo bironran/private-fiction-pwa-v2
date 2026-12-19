@@ -199,7 +199,9 @@ After acceptance, an action block collapses to the current object and status. Op
 
 ### Natural language and consent [R02]
 
-A direct instruction, or explicit assent to one uniquely identified proposal, may execute the corresponding bounded author action and show an undoable receipt. “Save that for later” can target the one linked card. When a retention request leaves its target unresolved, follow the clarification rule above. Other bounded actions with ambiguous assent or several possible targets require review. Ordinary conversational agreement gives no permission to rewrite the foundation.
+A direct instruction, or explicit assent to one uniquely identified proposal, may execute the corresponding bounded author action and show an undoable receipt. “Save the linked idea for later” and “Use the linked idea now” can act immediately when there is exactly one eligible target and the existing validity checks pass. “Save that for later” and “Use that now” can act immediately only when the last entry in the discussion is a Coauthor response containing a single eligible idea card, with no conversational text or other proposals.
+
+All other implicit idea commands follow the ordinary Coauthor workflow for Discuss or combined submission. Proposals retain their current disposition while Coauthor resolves the reference under the clarification rule above. Other bounded actions with ambiguous assent or several possible targets require review. Ordinary conversational agreement gives no permission to rewrite the foundation.
 
 A change card displays the old and proposed wording plus its destination. The application compares the proposal’s base revision before acceptance. If that material has changed, show an updated comparison; do not overwrite the newer edit. Unrelated changes should not invalidate the whole conversation.
 
