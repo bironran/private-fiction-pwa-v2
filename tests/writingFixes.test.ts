@@ -39,10 +39,11 @@ test('normalized folders share active filters and retain archived members withou
 
 test('the current scheduling branch alone grants permission and ambiguous Directors cannot dispatch', () => {
   expect(readSchedule({ kind: 'next-scene', duration: 'few-turns', automatic: true }, false)).toEqual({ kind: 'next-scene', automatic: false });
-  expect(readSchedule({ kind: 'upcoming', duration: 'scene', selection: 'occasion', description: '  After the storm ' }, true))
+  expect(readSchedule({ kind: 'upcoming', duration: 'scene', selection: 'condition', description: '  After the storm ' }, true))
     .toEqual({ kind: 'upcoming', description: 'After the storm' });
   expect(readSchedule({ kind: 'now', duration: 'few-turns' }, true)).toBeNull();
-  expect(() => readSchedule({ kind: 'upcoming', duration: 'scene', selection: 'occasion', description: ' ' }, true)).toThrow();
+  expect(() => readSchedule({ kind: 'upcoming', duration: 'scene', selection: 'condition', description: ' ' }, true))
+    .toThrow('Describe when Coauthor should suggest this in 300 characters or fewer.');
   const source: Source = { ...newSource('Signal', 'story', initialGlobals().settings), ideas: [
     { id: 'a', role: 'director', updated: 1, text: 'Keep the sentences short.', state: 'now' },
     { id: 'b', role: 'director', updated: 2, text: 'Use long sentences.', state: 'now' },
@@ -90,7 +91,10 @@ test('proposal timing recovers a single exact tag without granting permission', 
     expect(normalizeProposalTiming(text, undefined, '')).toEqual({ text });
   }
   expect(normalizeProposalTiming('next-scene: maybe: Hide it.', undefined, '')).toMatchObject({ timingReview: true });
-  expect(normalizeProposalTiming('Hide it.', 'upcoming', '')).toMatchObject({ timingReview: true, code: 'incomplete' });
+  expect(normalizeProposalTiming('Hide it.', 'upcoming', '')).toEqual({ text: 'Hide it.', timing: { kind: 'later-story' }, code: 'incomplete' });
+  expect(normalizeProposalTiming('upcoming: Hide it.', undefined, '')).toEqual({ text: 'Hide it.', timing: { kind: 'later-story' }, code: 'incomplete' });
+  expect(normalizeProposalTiming('next-scene: Hide it.', 'upcoming', '')).toEqual({ text: 'Hide it.',
+    timing: { kind: 'later-story' }, timingReview: true, code: 'conflict' });
   expect(normalizeProposalTiming('Keep it.', 'tomorrow', '')).toMatchObject({ timingReview: true, code: 'unsupported' });
   expect(normalizeProposalTiming('next-scene:', undefined, '')).toEqual({ text: '' });
 
@@ -103,7 +107,7 @@ test('proposal timing recovers a single exact tag without granting permission', 
     command: { action: 'save', state: 'later', timing: { kind: 'next-scene', automatic: true } } });
   expect(proposalPresentation({ ...proposal, basis: undefined }, current, derived).command).toEqual({ action: 'review' });
   expect(proposalPresentation(proposal, { ...current, kind: 'project' }, derived).command).toEqual({ action: 'review' });
-  for (const [kind, label] of [['this-scene', 'Save for this situation'], ['upcoming', 'Save for this occasion'],
+  for (const [kind, label] of [['this-scene', 'Save for this situation'], ['upcoming', 'Save for when this happens'],
     ['later-story', 'Save for later'], ['maybe', 'Save for someday']] as const) {
     expect(proposalPresentation({ ...proposal, timing: { kind, description: 'When the clerk returns' } }, current, derived))
       .toMatchObject({ label, command: { action: 'save', state: 'later', timing: { automatic: false } } });

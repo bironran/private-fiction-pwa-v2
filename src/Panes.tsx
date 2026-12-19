@@ -278,11 +278,13 @@ function ProposalCard({ proposal, source, session, open, old }: { proposal: Prop
   if (receipt?.selection === 'rejected') return <div className="compact-card">Proposal dismissed</div>;
   if (receipt && idea?.state === 'later' && idea.timing) {
     const timing = idea.timing;
+    const condition = timing.kind === 'upcoming' && !timing.planId ? timing.description : undefined;
     const label = timing.kind === 'next-scene' ? timing.automatic ? 'Scheduled for the next change' : 'Ask me when the situation changes' : timing.kind === 'this-scene' ? 'Saved for this situation' :
-      timing.kind === 'maybe' ? 'Saved for someday' : timing.kind === 'later-story' ? 'Saved for later' :
-        `${timing.automatic ? 'Scheduled in' : 'Saved for'} ${source.plannedScenes?.find(plan => plan.id === timing.planId)?.title ?? timing.description ?? 'an upcoming situation'}`;
+      timing.kind === 'maybe' ? 'Saved for someday' : timing.kind === 'later-story' ? 'Saved for later' : condition ? 'Saved for when this happens' :
+        `${timing.automatic ? 'Scheduled in' : 'Saved for'} ${source.plannedScenes?.find(plan => plan.id === timing.planId)?.title ?? 'an upcoming situation'}`;
     return <article className="compact-card scheduled-receipt">
-      <strong>{label} · {ideaDurations[idea.duration ?? 'permanent']}</strong><p>{idea.text}</p>
+      <strong>{label} · {ideaDurations[idea.duration ?? 'permanent']}</strong>
+      {condition && <p><small>{condition}</small></p>}<p>{idea.text}</p>
       <div className="actions"><button type="button" onClick={() => open({ kind: 'idea', idea })}>Edit</button>
         <button type="button" disabled={session.readOnly} onClick={() => void session.undo(receipt)}>Undo</button></div>
     </article>;

@@ -2535,6 +2535,91 @@ test('recovers scheduled suggestions in Discuss and Post and saves ordinary Brai
   } finally { await session.lock(); local.db.close(); }
 });
 
+test('Brainstorm saves freeform conditions in the existing timing field and keeps incomplete proposals dormant', async () => {
+  const condition = 'When the inspector begins examining the shipment records.';
+  const cases = [
+    { text: 'Find the missing seal.', type: 'plot', start: 'upcoming', activateWhen: `  ${condition}  ` },
+    { text: 'Reveal their childhood friendship.', type: 'plot', start: 'later-story' },
+    { text: 'Bring back the ferryman.', start: 'upcoming' },
+    { text: 'Send a second letter.', start: 'upcoming', activateWhen: ' \t ' },
+    { text: 'Let the witness hesitate.', start: 'upcoming', activateWhen: { event: 'When the witness arrives.' } },
+    { text: 'Open the second crate.', start: 'upcoming', activateWhen: 'x'.repeat(301) },
+  ];
+  let call = 0;
+  const { session, local, repo, scope } = await story(async ({ task }) => {
+    expect(task).toBe('brainstorm');
+    const start = call++ * 2;
+    return JSON.stringify({ reply: '', ideas: cases.slice(start, start + 2) });
+  });
+  try {
+    for (const request of ['Keep these possibilities.', 'Save two more.', 'Remember these as well.']) {
+      expect(await session.discuss('brainstorm', undefined, undefined, request)).toBe(true);
+    }
+    expect(call).toBe(3);
+    const { ideas } = await repo.source(scope);
+    expect(ideas.map(({ text, state, timing }) => ({ text, state, timing }))).toEqual(cases.map(({ text }, index) => ({
+      text, state: 'later', timing: index === 0 ? { kind: 'upcoming', description: condition } : { kind: 'later-story' },
+    })));
+    expect(session.diagnostics.list().filter(item => item.task === 'brainstorm').map(item => item.timingNormalization))
+      .toEqual([[{ index: 0, code: 'incomplete' }, { index: 1, code: 'incomplete' }],
+        [{ index: 0, code: 'incomplete' }, { index: 1, code: 'incomplete' }], []]);
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test('Post sends freeform activation conditions and a retained match stays a suggestion', async () => {
+  const condition = 'When the inspector begins examining the shipment records.';
+  const idea = { id: 'seal', text: 'Have the inspector discover the missing seal.', state: 'later' as const, updated: 1 };
+  const later = { id: 'friendship', text: 'Reveal that they were childhood friends.', state: 'later' as const, updated: 2 };
+  const prose = ['The inspector planned to examine the shipment records tomorrow.',
+    'The inspector opened the first shipment record and checked its entries.', 'She turned the page.'];
+  const reason = 'The inspector opened the first shipment record and began checking its entries.';
+  const requests: { task: Task; data: Record<string, unknown> }[] = [];
+  let forward = 0;
+  const { session, local, repo, scope } = await story(async ({ task, messages }) => {
+    const data = JSON.parse(messages[1].content);
+    requests.push({ task, data });
+    if (task === 'narrative') return prose[forward++];
+    if (task === 'situation-marker') return '{"sceneCuts":[]}';
+    if (task !== 'post') return '{"notes":[]}';
+    if (forward === 3) return emptyPost;
+    return JSON.stringify({ reply: '', timingMatches: [{ idea: idea.id,
+      evidence: forward === 1 ? 'previousExchange' : 'newestExchange', reason }],
+      ...(forward === 2 && { ideas: [{ text: 'Let the clerk recognize the torn receipt.', type: 'plot',
+        start: 'upcoming', activateWhen: 'When the inspector hands the receipt to the clerk.' }] }) });
+  }, true, true);
+  try {
+    await session.updateIdea(idea, false, { kind: 'upcoming', description: condition });
+    await session.updateIdea(later, false, { kind: 'later-story' });
+    const saved = () => session.snapshot.source!.ideas.find(item => item.id === idea.id)!;
+    const timing = () => ideaTimingStatus(saved(), session.snapshot.source!, session.snapshot.derived);
+    const version = () => session.snapshot.source!.turns.at(-1)!;
+    await session.sendNarrative();
+    await vi.waitFor(() => expect(session.postStatus(version())).toBe('admitted'));
+    expect(timing().state).toBe('wait');
+    await session.sendNarrative();
+    await vi.waitFor(() => expect(session.postStatus(version())).toBe('admitted'));
+    expect(requests.filter(({ task }) => task === 'post').at(-1)?.data).toMatchObject({
+      recent: [{ prose: prose[0] }, { prose: prose[1] }],
+    });
+    expect(requests.filter(({ task }) => task === 'post').at(-1)?.data.waitingIdeas).toEqual([
+      { idea: idea.id, text: idea.text, start: 'upcoming', activateWhen: condition },
+      { idea: later.id, text: later.text, start: 'later-story' },
+    ]);
+    expect(requests.filter(({ task }) => task === 'situation-marker').every(({ data }) => !('waitingIdeas' in data))).toBe(true);
+    await vi.waitFor(() => expect(timing()).toMatchObject({ state: 'suggest', reason }), { timeout: 5000 });
+    expect(session.snapshot.derived.timingMatches).toEqual([{ id: idea.id, revision: saved().revision, version: version().version, reason }]);
+    expect(ideaTimingStatus({ ...saved(), revision: 'edited' }, session.snapshot.source!, session.snapshot.derived).state).toBe('wait');
+    const persisted = await repo.source(scope);
+    expect(persisted.writing.at(-1)?.proposals).toMatchObject([{ state: 'later',
+      timing: { kind: 'upcoming', description: 'When the inspector hands the receipt to the clerk.' } }]);
+    expect(persisted.ideas[0]).toMatchObject({ state: 'later', timing: { kind: 'upcoming', description: condition } });
+    expect(persisted.ideas[0].activation).toBeUndefined();
+    await session.sendNarrative();
+    expect(requests.filter(({ task }) => task === 'narrative').at(-1)?.data.activeIdeas).toEqual([]);
+    expect(timing().state).toBe('wait');
+  } finally { await session.lock(); local.db.close(); }
+});
+
 test.each([
   ['omitted', {}, true], ['continues', { sceneCuts: [] }, false],
   ['null', { sceneCuts: null }, true], ['wrong shape', { sceneCuts: {} }, true],

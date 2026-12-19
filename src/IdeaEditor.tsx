@@ -82,7 +82,7 @@ export function IdeaEditor({ session, source, idea, proposal, role, reactivate, 
         {excerpts.map((text, index) => <blockquote key={index}>{text}</blockquote>)}
       </>}
       {requireChoice && <p className="muted">The situation or plan changed. Choose the start again.</p>}
-      {presentation?.explanation && <p className="muted">{presentation.explanation}</p>}
+      {presentation?.command.action === 'review' && presentation.explanation && <p className="muted">{presentation.explanation}</p>}
       <IdeaTimingFields value={schedule} change={change} chooseStart={chooseStart || requireChoice} choose={() => {
         if (chooseStart || requireChoice) {
           setScheduleChanged(true);

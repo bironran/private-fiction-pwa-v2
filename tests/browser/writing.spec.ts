@@ -1634,6 +1634,76 @@ test('a timely opening cut marks the silent crossing and supplies the next eligi
   await expect(card).toHaveCount(1);
 });
 
+test('a freeform activation condition can be edited, reopened and matched on a phone', async ({ page }, testInfo) => {
+  const idea = 'Have the inspector discover the missing seal.';
+  const condition = 'When the inspector begins examining the shipment records.';
+  const edited = 'When the inspector compares the shipment records with the harbor log.';
+  const prose = 'The inspector opened the harbor log and compared it with the shipment records.';
+  const reason = 'The inspector compared the shipment records with the harbor log.';
+  const postPackets: Record<string, unknown>[] = [];
+  await page.setViewportSize({ width: 320, height: 690 });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/, async route => {
+    if (!route.request().url().startsWith('https://api.venice.ai/')) return route.abort();
+    const { messages, stream } = route.request().postDataJSON();
+    const system = messages[0].content as string;
+    const data = JSON.parse(messages[1].content);
+    let content = JSON.stringify({ reply: '', ideas: [{ text: idea, target: null, type: 'plot', start: 'upcoming', activateWhen: condition }] });
+    if (stream) content = prose;
+    else if (system.startsWith('You are the scene editor.')) content = '{"sceneCuts":[]}';
+    else if (system.startsWith('Interpret the supplied')) content = '{"notes":[]}';
+    else if (system.includes('After writing')) {
+      postPackets.push(data);
+      content = JSON.stringify({ reply: '', timingMatches: [{ idea: data.waitingIdeas?.[0]?.idea, evidence: 'newestExchange', reason }] });
+    }
+    await route.fulfill({ json: { choices: [{ message: { content }, finish_reason: 'stop' }] } });
+  });
+  await setup(page, 'Shipment records');
+  await addPassage(page, 'The inspector entered the warehouse.');
+  const panes = page.getByRole('navigation', { name: 'Panes' });
+  const coauthor = page.getByTestId('coauthor-pane');
+  await panes.getByRole('button', { name: 'Coauthor' }).click();
+  await coauthor.getByLabel('Writing Coauthor draft').fill('What could we save for her inspection?');
+  await coauthor.getByRole('button', { name: 'Discuss', exact: true }).click();
+  await coauthor.getByRole('button', { name: 'Save for when this happens', exact: true }).click();
+  const receipt = coauthor.locator('.scheduled-receipt');
+  await expect(receipt).toContainText('Saved for when this happens');
+  await receipt.getByRole('button', { name: 'Edit', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit idea' });
+  const field = editor.getByRole('textbox', { name: 'When should Coauthor suggest this?' });
+  await expect(field).toHaveValue(condition);
+  await expect(field).toHaveAttribute('placeholder', 'When the inspector begins examining the shipment records…');
+  await expect(editor.getByLabel('Upcoming situation', { exact: true }).locator('option:checked')).toHaveText('Describe when');
+  await expect(editor.getByLabel('Activate automatically when the situation begins')).toHaveCount(0);
+  await field.fill(edited);
+  await field.press('Home');
+  expect(await editor.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath('activation-condition-320-dark.png') });
+  await editor.getByRole('button', { name: 'Save idea', exact: true }).click();
+  await expect(receipt).toContainText(edited);
+
+  await page.getByLabel('App menu').click();
+  await page.getByRole('button', { name: 'Lock vault', exact: true }).click();
+  await page.getByLabel('Vault passphrase').fill(passphrase);
+  await page.getByRole('button', { name: 'Unlock', exact: true }).click();
+  await panes.getByRole('button', { name: 'Coauthor' }).click();
+  await receipt.getByRole('button', { name: 'Edit', exact: true }).click();
+  await expect(field).toHaveValue(edited);
+  await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+  await panes.getByRole('button', { name: 'Story', exact: true }).click();
+  await page.getByTestId('story-pane').locator('.submit').click();
+  await expect(page.getByText(prose, { exact: true })).toBeVisible();
+  await expect.poll(() => postPackets.length).toBe(1);
+  expect(postPackets[0].waitingIdeas).toEqual([{ idea: expect.any(String), text: idea, start: 'upcoming', activateWhen: edited }]);
+  await testInfo.attach('post-waiting-ideas.json', { body: JSON.stringify({ waitingIdeas: postPackets[0].waitingIdeas }, null, 2), contentType: 'application/json' });
+  await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm', exact: true }).click();
+  await panes.getByRole('button', { name: 'Ideas', exact: true }).click();
+  const card = page.getByRole('region', { name: 'Ideas', exact: true }).getByRole('article').filter({ hasText: idea });
+  await expect(card).toContainText(`Timing suggestion · ${reason}`);
+  await expect(card.getByRole('button', { name: 'Use now', exact: true })).toBeVisible();
+});
+
 test('late scene discovery keeps the proposal, story divider and current reading position separate', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const first = 'At noon a records clerk met Mina on the roof to inspect the signal log.';

@@ -138,7 +138,7 @@ function replyFor(object: Record<string, unknown>, key: string, stage: Task, sta
     if (!text) continue;
     const explicitNow = Boolean(target && target.id === activateLinkedIdea(author));
     const classification = classifyIdea(entry.type);
-    const normalized = explicitNow ? { text } : normalizeProposalTiming(text, entry.start, plain(entry.description, 300) ?? '');
+    const normalized = explicitNow ? { text } : normalizeProposalTiming(text, entry.start, plain(entry.activateWhen, 300) ?? '');
     if (normalized.code) timingNormalization.push({ index, code: normalized.code });
     if (!normalized.text) continue;
     ideaTypes.push(classification);
@@ -3285,7 +3285,8 @@ export class Session {
             }
           }
           return { decoded: replyFor(response, key, 'post', current, author, prompt), timing, usedWaiting: Boolean(packet.waitingIdeas) };
-        }, author, { waiting: waiting.map(idea => ({ idea: idea.id, text: idea.text.slice(0, 1000), occasion: idea.timing?.description, start: idea.timing?.kind })) }, gate);
+        }, author, { waiting: waiting.map(idea => ({ idea: idea.id, text: idea.text.slice(0, 1000), start: idea.timing?.kind,
+          activateWhen: idea.timing?.kind === 'upcoming' ? idea.timing.description : undefined })) }, gate);
       const { decoded, timing, usedWaiting } = result;
       trace = accepted;
       if (!call.valid()) throw new DOMException('Operation superseded', 'AbortError');

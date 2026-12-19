@@ -7,7 +7,8 @@ export function IdeaTimingFields({ value, change, plans, retainedPlan, hasOrigin
   chooseStart?: boolean; choose?: () => void;
   hasOrigin: boolean; director: boolean; project: boolean; done: boolean;
 }) {
-  const automatic = value.kind === 'next-scene' ? hasOrigin : value.kind === 'upcoming' && value.selection !== 'occasion';
+  const freeform = value.kind === 'upcoming' && value.selection === 'condition';
+  const automatic = value.kind === 'next-scene' ? hasOrigin : value.kind === 'upcoming' && !freeform;
   const noun = director ? 'direction' : 'idea';
   return <>
     {!done && <label>Activate <select aria-label="Activate" name="idea-start" value={chooseStart ? "" : value.kind} onChange={event => {
@@ -27,18 +28,21 @@ export function IdeaTimingFields({ value, change, plans, retainedPlan, hasOrigin
         const selected = event.target.value;
         const base = { kind: 'upcoming' as const, duration: value.duration };
         change(selected === 'new' ? { ...base, selection: 'new', title: '', description: '', automatic: false } :
-          selected === 'occasion' ? { ...base, selection: 'occasion', description: '' } :
+          selected === 'condition' ? { ...base, selection: 'condition', description: '' } :
             { ...base, selection: 'plan', planId: selected.slice(5), automatic: false });
       }}>
-        <option value="occasion">Describe the occasion</option>
+        <option value="condition">Describe when</option>
         {plans.map(plan => <option key={plan.id} value={'plan:' + plan.id}>{plan.title}</option>)}
         {value.selection === 'plan' && !plans.some(plan => plan.id === value.planId) && <option value={'plan:' + value.planId} disabled>
           {retainedPlan?.title ?? 'Unavailable plan'}
         </option>}
         <option value="new">New planned situation…</option>
       </select></label>
-      {value.selection === 'occasion' && <label>Occasion <input required name="idea-occasion" maxLength={300} value={value.description}
-        onChange={event => change({ ...value, description: event.target.value })} /></label>}
+      {freeform && <label>When should Coauthor suggest this?
+        <input required name="idea-condition" maxLength={300} value={value.description}
+          placeholder="When the inspector begins examining the shipment records…"
+          aria-describedby="idea-condition-help" onChange={event => change({ ...value, description: event.target.value })} />
+      </label>}
       {value.selection === 'new' && <>
         <label>Planned situation name <input required name="plan-name" maxLength={100} value={value.title}
           onChange={event => change({ ...value, title: event.target.value })} /></label>
@@ -53,7 +57,8 @@ export function IdeaTimingFields({ value, change, plans, retainedPlan, hasOrigin
     {!done && value.kind !== 'now' && <>
       {automatic && 'automatic' in value && <label className="check"><input type="checkbox" name="idea-automatic" checked={value.automatic}
         onChange={event => change({ ...value, automatic: event.target.checked })} /> Activate automatically when the situation begins</label>}
-      {value.kind === 'maybe' || value.kind === 'unscheduled' ? <p className="muted">Only you can activate this {noun}.</p> :
+      {freeform ? <p id="idea-condition-help"><small>Describe what should happen in the story first. Coauthor will ask before activating it.</small></p> :
+        value.kind === 'maybe' || value.kind === 'unscheduled' ? <p className="muted">Only you can activate this {noun}.</p> :
         !(automatic && 'automatic' in value && value.automatic) && <p className="muted">{value.kind === 'next-scene' ? 'Ask me when the situation changes' : `Coauthor will ask before activating this ${noun}.`}</p>}
     </>}
   </>;

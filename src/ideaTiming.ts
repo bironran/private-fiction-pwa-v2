@@ -90,7 +90,7 @@ export function proposalPresentation(proposal: IdeaProposal, source: Source, der
       command = { action: 'save', state: 'now' };
     } else {
       const labels = { 'this-scene': 'Save for this situation', 'next-scene': 'Schedule for the next change',
-        upcoming: plan ? `Schedule for “${plan.title}”` : 'Save for this occasion',
+        upcoming: plan ? `Schedule for “${plan.title}”` : 'Save for when this happens',
         'later-story': 'Save for later', maybe: 'Save for someday' };
       label = labels[timing.kind];
       command = { action: 'save', state: 'later', timing: { ...timing, automatic: timing.kind === 'next-scene' || Boolean(plan) } };
@@ -118,7 +118,7 @@ export function authorTiming(source: Source, derived: Derived, choice: TimingCho
       }
       return { kind: 'upcoming', planId: choice.planId, automatic: choice.automatic === true, scheduledAt: retainedEnd(scenes) };
     }
-    if (!description || description.length > 300) throw new Error('Describe the occasion in 300 characters or fewer.');
+    if (!description || description.length > 300) throw new Error('Describe when Coauthor should suggest this in 300 characters or fewer.');
     return { kind: 'upcoming', description };
   }
   if (choice.kind === 'next-scene' || choice.kind === 'this-scene') return { kind: choice.kind, origin: sceneLink(scene), scheduledAt: retainedEnd(scenes),
@@ -318,7 +318,7 @@ export function remapIdeaTiming(idea: Idea, assign: (key: string) => string): Id
 export type ScheduleForm = { duration: IdeaDuration } & (
   { kind: 'now' | 'unscheduled' | 'this-scene' | 'later-story' | 'maybe' } |
   { kind: 'next-scene'; automatic: boolean } |
-  { kind: 'upcoming'; selection: 'occasion'; description: string } |
+  { kind: 'upcoming'; selection: 'condition'; description: string } |
   { kind: 'upcoming'; selection: 'plan'; planId: string; automatic: boolean } |
   { kind: 'upcoming'; selection: 'new'; title: string; description: string; automatic: boolean });
 
@@ -326,7 +326,7 @@ export function scheduleForm(state: Idea['state'], duration: IdeaDuration, timin
   if (state === 'now') return { kind: 'now', duration };
   if (timing?.kind === 'upcoming') return timing.planId
     ? { kind: 'upcoming', selection: 'plan', planId: timing.planId, automatic: Boolean(timing.automatic), duration }
-    : { kind: 'upcoming', selection: 'occasion', description: timing.description ?? '', duration };
+    : { kind: 'upcoming', selection: 'condition', description: timing.description ?? '', duration };
   if (timing?.kind === 'next-scene') return { kind: 'next-scene', automatic: Boolean(timing.automatic), duration };
   return { kind: timing?.kind ?? 'unscheduled', duration };
 }
@@ -342,41 +342,33 @@ export function readSchedule(value: ScheduleForm, hasOrigin: boolean): TimingCho
     return { kind: 'upcoming', newPlan: { title, description: value.description }, automatic: value.automatic };
   }
   const description = value.description.trim();
-  if (!description || description.length > 300) throw new Error('Describe the occasion in 300 characters or fewer.');
+  if (!description || description.length > 300) throw new Error('Describe when Coauthor should suggest this in 300 characters or fewer.');
   return { kind: 'upcoming', description };
-}
-
-export function modelTiming(kind: string, description: string): TimingChoice | undefined {
-  if (!Object.hasOwn(timingOptions, kind) || (kind === 'upcoming' && (!description.trim() || description.length > 300))) return undefined;
-  const selection = scheduleForm('later', 'few-turns', { kind: kind as StartKind, description });
-  return readSchedule(selection, false) ?? undefined;
 }
 
 const timingTag = /^(this-scene|next-scene|upcoming|later-story|maybe):[ \t]+(.+)$/su;
 const startsWithTag = /^(?:this-scene|next-scene|upcoming|later-story|maybe):/u;
 
-export function normalizeProposalTiming(text: string, start: unknown, description: string): {
+export function normalizeProposalTiming(text: string, start: unknown, activateWhen: string): {
   text: string; timing?: TimingChoice; timingReview?: true; code?: TimingNormalization;
 } {
   const prefix = timingTag.exec(text);
   const body = prefix?.[2].trimStart();
   const unambiguous = body && !startsWithTag.test(body) && !body.startsWith(':');
   if (/^(?:this-scene|next-scene|upcoming|later-story|maybe):$/u.test(text)) return { text: '' };
-  if (start != null) {
-    const timing = typeof start === 'string' && modelTiming(start, description);
-    if (!timing) return { text, timingReview: true, code: start === 'upcoming' ? 'incomplete' : 'unsupported' };
-    if (prefix && unambiguous) {
-      return prefix[1] === timing.kind ? { text: body, timing } :
-        { text: body, timing, timingReview: true, code: 'conflict' };
-    }
-    if (startsWithTag.test(text)) return { text, timing, timingReview: true, code: 'unsupported' };
-    return { text, timing };
+  const requested = start ?? (unambiguous ? prefix?.[1] : undefined);
+  if (typeof requested !== 'string' || !Object.hasOwn(timingOptions, requested)) {
+    return start != null || startsWithTag.test(text) ? { text, timingReview: true, code: 'unsupported' } : { text };
   }
-  if (!prefix || !unambiguous) {
-    return startsWithTag.test(text) ? { text, timingReview: true, code: 'unsupported' } : { text };
+  const incomplete = requested === 'upcoming' && (!activateWhen.trim() || activateWhen.length > 300);
+  const kind = incomplete ? 'later-story' : requested as StartKind;
+  const timing = readSchedule(scheduleForm('later', 'few-turns', { kind, description: activateWhen }), false)!;
+  if (prefix && unambiguous) {
+    if (prefix[1] !== requested) return { text: body, timing, timingReview: true, code: 'conflict' };
+    return { text: body, timing, code: incomplete ? 'incomplete' : start == null ? 'recovered' : undefined };
   }
-  const timing = modelTiming(prefix[1], description);
-  return timing ? { text: body, timing, code: 'recovered' } : { text, timingReview: true, code: 'incomplete' };
+  if (startsWithTag.test(text)) return { text, timing, timingReview: true, code: 'unsupported' };
+  return { text, timing, code: incomplete ? 'incomplete' : undefined };
 }
 
 export function validDirectorDuration(duration: IdeaDuration | undefined, source: Source): IdeaDuration | undefined {

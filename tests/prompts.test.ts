@@ -157,17 +157,38 @@ const retained = (version: string, prose: string, input = '', mode: Turn['mode']
 const windowStory = (...turns: Turn[]): Source => ({ ...newSource('The crossing', 'story', settings), turns });
 const hearing = 'The chair dismissed the hearing.';
 const crossing = 'On the ferry she sat alone. A stranger handed her an envelope.';
+test.each(systemPromptVersions)('Coauthor %s shares the activation condition contract in idea-producing prompts', version => {
+  const source = windowStory(retained('b', crossing));
+  const context = { systemPromptVersion: version };
+  for (const task of ['post', 'discuss', 'brainstorm'] as const) {
+    const system = packet(task, source, emptyDerived(), undefined, undefined, undefined, context).messages[0].content;
+    expect(system).toContain('can occur independently of the idea and is recognizable before the idea is introduced');
+    expect(system).toContain('use start "later-story" and omit activateWhen');
+    expect(system).toContain(JSON.stringify({ text: 'Have the inspector discover the missing seal.', target: null, type: 'plot',
+      start: 'upcoming', activateWhen: 'When the inspector begins examining the shipment records.' }));
+    expect(system).toContain(JSON.stringify({ text: 'Reveal that the inspector and the smuggler were childhood friends.',
+      target: null, type: 'plot', start: 'later-story' }));
+    for (const invalid of ['To expose the smuggler’s deception.', 'As a way to increase tension.', 'When the inspector discovers the missing seal.']) {
+      expect(system).toContain(`"${invalid}"`);
+    }
+    expect(system).not.toContain('"description":');
+  }
+});
+
 test.each(systemPromptVersions)('Post %s keeps waiting ideas for newest exchange timing and carries no detection fields', version => {
   const source = windowStory(retained('a', hearing), retained('b', crossing));
   source.background = [newBackgroundPart('Harbor reference', 'The ferry docks at Pier Three.', 'paste')];
   const author: Message = { id: 'author', kind: 'author', text: 'Could she stay quiet?', at: 1 };
-  const waiting = [{ idea: 'idea', text: 'Keep the letter sealed.', start: 'later-story' }];
+  const waiting = [{ idea: 'idea', text: 'Keep the letter sealed.', start: 'later-story' },
+    { idea: 'letter', text: 'Let her recognize the seal.', start: 'upcoming', activateWhen: 'When someone hands her the envelope.' }];
   const built = packet('post', source, emptyDerived(), undefined, author, { waiting },
     { post: postGate(source, 1, author), systemPromptVersion: version });
   const user = JSON.parse(built.messages[1].content);
   expect(user).toMatchObject({ waitingIdeas: waiting, currentAuthor: author.text,
     recent: [{ prose: hearing }, { prose: crossing }] });
   expect(built.messages[0].content).toContain('evidence "newestExchange"');
+  expect(built.messages[0].content).toContain('the newest retained narrative establishes that the condition has occurred or is now present');
+  expect(built.messages[0].content).toContain('A plan, prediction, possibility or thematic similarity is insufficient.');
   for (const field of ['sceneCuts', 'scenePositions', 'sceneWindow', 'plannedScenes', 'precedingSceneNamed']) {
     expect(user).not.toHaveProperty(field);
     expect(built.messages[0].content).not.toContain(field);
@@ -210,7 +231,9 @@ test('root exclusion, named flag, no Instruct evidence, fourteen refs and option
   expect(built.references).toHaveLength(14);
   expect(built.references.map(ref => ref.position.at)).toEqual(built.references.map(ref => ref.position.at).sort((a, b) => a - b));
   expect(built.references[0].position.at).toBe(2);
-  expect(JSON.parse(built.packet.messages[1].content)).toMatchObject({ precedingSceneNamed: true, currentPassage: current.prose });
+  const data = JSON.parse(built.packet.messages[1].content);
+  expect(data).toMatchObject({ precedingSceneNamed: true, currentPassage: current.prose });
+  expect(data.plannedScenes[0]).toEqual({ id: 'plan7', title: 'Plan 7', description: 'A specific possibility.' });
   expect(JSON.stringify(built.packet.messages)).not.toContain('Instruct sentinel');
   const bare = situationMarkerPacket({ ...source, plannedScenes: [] }, emptyDerived(), current);
   const budget = requestTokens(JSON.stringify(bare.packet.messages));

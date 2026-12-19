@@ -108,6 +108,12 @@ Idea `type` maps deterministically:
 
 A nervous habit is texture, not character-development. A tender gesture is emotional-glimmer, not necessarily relationship-development. A small idea may be valuable. Model returns only type, no idea importance or scope. App maps type and uses three scope opportunities + global as semantic guidance. Unknown type stays unclassified/global only, no extra call. Routine fulfilled-idea suggestions use existing lifecycle rules, not new creative opportunity. Keep existing R02 prompt and recovery/admission rules rather than rewrite participation.
 
+## Idea scheduling
+
+Post, Discuss and Brainstorm proposals can use `start` with `this-scene`, `next-scene`, `upcoming`, `later-story` or `maybe`. Ordinary ideas can omit `start`. An `upcoming` proposal supplies `activateWhen`, a specific story condition of up to 300 characters that can occur independently of the proposed idea. Use `later-story` without `activateWhen` for a possibility with no identifiable trigger. For example, “When the inspector begins examining the shipment records” is a condition for suggesting that she discover the missing seal. The proposal's rationale and dramatic purpose belong in `text`.
+
+Post sends `waitingIdeas` entries with `idea`, `text`, `start` and, for freeform upcoming conditions, `activateWhen`. Return a `timingMatches` suggestion with the supplied `idea`, `evidence: "newestExchange"` and a short grounded `reason` only when the newest retained narrative supports it. A freeform condition must already have occurred or be present. A match asks for author approval. The separate Situation marker uses the existing `description` on planned situations.
+
 ## Proposal kinds / other model output values
 
 - `idea` holds a prospective development or possibility. Preserve the author's degree of commitment and any open timing or outcome. New ideas use a null or omitted target. Revisions require an exact saved idea ID. `state: done` on an eligible active idea proposes completion for review. Writing cards need review. Structured Brainstorm ideas use the immediate-save rules.

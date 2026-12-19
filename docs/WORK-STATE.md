@@ -1,5 +1,7 @@
 # Engineering status
 
+- Post, Discuss and Brainstorm use `activateWhen` for an observable condition on an upcoming idea. Post can suggest it when that condition is present in the newest retained narrative. The writer still approves activation. A proposal with an unusable condition falls back to Later in the story, and the idea editor asks when Coauthor should suggest it.
+
 - The independent Situation marker admits at most one change across each retained Write contribution and reply. Several valid candidates wait in one nonblocking review with no preselected choice. Confirming keeps one boundary. Dismiss all and guarded Undo are available. Delayed Memory combines evidence across all covered parts of the turn. Guidance uses confirmed boundaries and can wait for an earlier review. Session Diagnostics captures marker requests, visible responses and candidate outcomes alongside local review decisions.
 
 - “Save that for later” and “Use that now” act immediately only when the latest discussion entry is a single eligible idea card by itself. Explicit linked-card commands keep their existing checks. Other implicit references go through Discuss or the linked Post with the proposals still pending.
@@ -26,6 +28,8 @@
 - Settings keeps v2.1 as the app default and offers v2.2 Beta across stories and generators. Each saved story can have custom prose instructions and an optional, cancellable AI review. Encrypted backups preserve the story instructions, and plain exports omit them. The storage contract advances so older stable readers cannot receive an incompatible direct copy from beta.
 
 ## Verification
+
+Idea scheduling passed `npm run build` on Node 24.19.0 with both standard and synthetic Drive settings. `npm test -- --maxWorkers=1 --testTimeout=30000` passed 303 tests with one opt-in benchmark skipped. `npm run test:browser` passed all 73 intercepted Chromium journeys with the synthetic Drive build. The 320 px editor saved and reopened an edited condition after vault unlock. The captured Post request carried `activateWhen`, and the resulting match stayed a suggestion. Focused tests covered incomplete proposals, retained evidence, idea revisions, planned situations, duration and Director instructions. Live matching quality and physical-device behavior remain unmeasured.
 
 The single-change refinement passed the synthetic Drive build and focused Chromium checks at desktop and 320 px and 390 px widths. The review journeys cover one radio choice, adjustment, dismissal, Undo, encrypted reopen, draft and focus preservation, and the private-content diagnostic download. The intercepted session fixture covers three candidates across Write input and reply, an immediate office transition, and scheduled idea use and expiry. The beta copy contract now preserves the original candidate references on portable reviews. These checks used synthetic prose and mocked responses.
 
