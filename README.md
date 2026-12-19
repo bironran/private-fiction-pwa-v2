@@ -98,7 +98,7 @@ npx playwright install chromium
 npm run test:browser
 ```
 
-The browser tests use installed Chrome or Playwright Chromium. Completions and Drive traffic are intercepted. To include the two-profile Drive and backup test, build and test with a synthetic public client ID.
+The browser tests use installed Chrome or Playwright Chromium. Completions and Drive traffic are intercepted. The suite uses three workers by default. Use `npm run test:browser -- --workers=1` to debug serially. To include the Drive journeys, build and test with a synthetic public client ID.
 
 ```sh
 export VITE_GOOGLE_DRIVE_CLIENT_ID=synthetic-client.invalid

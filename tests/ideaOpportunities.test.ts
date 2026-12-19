@@ -92,8 +92,14 @@ test('renewal preserves the original opening and closure permits a self-containe
   source.turns.push(prose('exit', 'Mara left the guest room.'));
   const closure = check({ ...open, status: 'closed', turn: 4, quote: 'left the guest room' }, rows(source).slice(3)).observations;
   expect(closure[0]?.status).toBe('closed');
+  const closed = { ...derived, ideaOpportunities: closure };
+  source.turns.push(prose('hallway', 'Mara adjusted her sleeve in the hallway.'));
+  const stale = decodeTimingChecks({ timingChecks: [open] }, source.ideas, rows(source), source, closed, clean);
+  expect(stale.report.checks).toEqual(['stale']);
+  expect(stale.observations).toEqual([]);
+  expect(projectActivations(source, closed).selected).toEqual([]);
   source.turns.push(prose('reentry', 'Mara came back inside.'));
-  const reopened = decodeTimingChecks({ timingChecks: [{ ...open, turn: 5, quote: 'came back inside' }] },
-    source.ideas, rows(source).slice(4), source, { ...derived, ideaOpportunities: closure }, clean);
-  expect(reopened.observations[0]).toMatchObject({ status: 'open', basis: { predecessor: 'exit', versions: ['reentry'] } });
+  const reopened = decodeTimingChecks({ timingChecks: [{ ...open, turn: 6, quote: 'came back inside' }] },
+    source.ideas, rows(source).slice(-1), source, closed, clean);
+  expect(reopened.observations[0]).toMatchObject({ status: 'open', basis: { predecessor: 'hallway', versions: ['reentry'] } });
 });

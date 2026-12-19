@@ -14,6 +14,20 @@ import type { ValidationIssue } from '../src/responseJson';
 import { copyPortableStory, decodeTransfer, encodeBackup, encodeLibrary, encodeTransfer } from '../src/transfer';
 import { newBackgroundPart, requestTokens } from '../src/background';
 
+vi.mock(import('../src/crypto'), async importOriginal => {
+  const crypto = await importOriginal();
+  let storyVault: ReturnType<typeof crypto.makeVault> | undefined;
+  return {
+    ...crypto,
+    makeVault(password: string) {
+      // Reuse one real synthetic vault setup. Each journey still writes fresh
+      // encrypted records to its own database and can lock and reopen normally.
+      if (password === 'synthetic writing test') return storyVault ??= crypto.makeVault(password);
+      return crypto.makeVault(password);
+    },
+  };
+});
+
 const emptyPost = JSON.stringify({ reply: '', ideas: [], changes: [] });
 type ReleasedSegment = { segmentId: string; part: number; count: number; input: string; prose: string; precedingProse?: string };
 const fixtureTurn = (version: string, prose: string): Turn => ({ id: `turn-${version}`, version, input: '', mode: 'write', pov: '', prose });
@@ -1290,7 +1304,7 @@ test('full extraction batches update, retire and retain old facts with source an
   local.db.close();
 });
 
-test.each([
+test.concurrent.each([
   ['numeric zero', [0], true, false],
   ['numeric one', [1], true, false],
   ['unknown and wrong-case IDs', ['Scene1', 'Segment999', 'segment1'], true, false],
@@ -1326,7 +1340,7 @@ test.each([
   local.db.close();
 });
 
-test.each(['corrected', 'still invalid', 'format repair rejected'] as const)('Memory saves only an admitted batch when the next candidate is %s', async outcome => {
+test.concurrent.each(['corrected', 'still invalid', 'format repair rejected'] as const)('Memory saves only an admitted batch when the next candidate is %s', async outcome => {
   const priorAnchor = fixtureTurn('afternoon-version', 'Mara stood in the gallery that afternoon.');
   const preceding = fixtureTurn('earlier-version', 'Mara watched the gate at dusk.');
   const split = fixtureTurn('split-version', 'Mara waited by the water. '.repeat(700) + 'The distant lamps flickered.');
@@ -3065,7 +3079,7 @@ test('a real next Narrative packet withholds stale timing when the original open
   } finally { finishOpening(); finishSecond(); await session.lock(); local.db.close(); }
 });
 
-test.each([
+test.concurrent.each([
   ['omitted', {}, true], ['continues', { sceneCuts: [] }, false],
   ['null', { sceneCuts: null }, true], ['wrong shape', { sceneCuts: {} }, true],
   ['invalid', { sceneCuts: [{ ref: 'missing' }] }, true],

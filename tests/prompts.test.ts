@@ -239,6 +239,13 @@ test('the native packet survives a tight budget, and an oversized first waiting 
   expect(fitting.sent).toEqual([b]);
   expect(fitting.budgetSkipped).toBe(1);
   expect(fitting.packet.messages).toEqual(oneOnly.packet.messages);
+  const [system, user] = oneOnly.packet.messages;
+  const latestOnly = { ...JSON.parse(user.content), earlierOmitted: true, recent: data.recent.slice(-1) };
+  const latestMessages = [system, { ...user, content: JSON.stringify(latestOnly) }];
+  const latestCapacity = requestTokens(JSON.stringify(latestMessages)) + 768;
+  expect(build(latestCapacity, [b])).toMatchObject({ sent: [b], earlierOmitted: true, packet: { messages: latestMessages } });
+  expect(build(latestCapacity - 1, [b])).toMatchObject({ shouldSend: true, sent: [], budgetSkipped: 1,
+    packet: build(latestCapacity - 1, []).packet });
   const minimal = requestTokens(JSON.stringify(build(capacity, []).packet.messages));
   expect(build(minimal, [a, b]).packet).toEqual(build(minimal, []).packet);
   expect(build(minimal - 1, [a, b]).shouldSend).toBe(false);
@@ -259,11 +266,21 @@ test('the combined marker sends only whole contiguous story, and verifies the ac
   const data = JSON.parse(body.messages[1].content);
   expect(data).toMatchObject({ earlierOmitted: true, previousEnding: 'She crossed the landing.',
     recent: [{ turn: 3, prose: 'She crossed the landing.' }, { turn: 4, write: '  Ada boarded the ferry. ', prose: crossing }],
-    plannedScenes: [{ id: 'p', title: 'The crossing' }] });
+    plannedScenes: [{ id: 'p', title: 'The crossing' }], waitingIdeas: [
+      { idea: 'W1', text: 'Possibility a', start: 'upcoming', activateWhen: 'When she boards.' },
+      { idea: 'W2', text: 'Possibility b', start: 'upcoming', activateWhen: 'When she boards.' },
+    ] });
   expect(data.scenePositions[0].field).toBe('write');
   expect(built.references[0].position.field).toBe('input');
   expect(body.messages[0].content).toContain('An entrance in an earlier exchange must not create a divider');
   expect(body.messages[0].content).toContain('Explicit non-entry, unmet conditions and rejected plans are waiting');
+  const lifetimeStart = 'An activation condition says when an opportunity begins.';
+  const [base, lifetime, duplicate] = body.messages[0].content.split(lifetimeStart);
+  expect(base.endsWith('check later retained text for a reversal.\n\n')).toBe(true);
+  expect(lifetime).toContain('still naturally happen in the NEXT reply');
+  expect(lifetime).toContain('A chance to catch a dropped glass before it hits the floor ends when it shatters.');
+  expect(lifetime.endsWith('When evidence is insufficient, return uncertain.')).toBe(true);
+  expect(duplicate).toBeUndefined();
   for (const omit of ['Instruction sentinel', 'Discussion sentinel', 'Fact sentinel', '"version"']) {
     expect(JSON.stringify(body.messages)).not.toContain(omit);
   }
@@ -276,6 +293,7 @@ test('the combined marker sends only whole contiguous story, and verifies the ac
   const root = { ...source, turns: [retained('root', 'A single sentence.')] };
   const timingOnly = situationMarkerPacket(root, emptyDerived(), root.turns[0]);
   expect(timingOnly).toMatchObject({ shouldSend: true, timingOnly: true, references: [] });
+  expect(timingOnly.packet.messages[0].content.split(lifetimeStart).slice(1)).toEqual([lifetime]);
   expect(JSON.parse(timingOnly.packet.messages[1].content)).toMatchObject({ earlierOmitted: false, scenePositions: [], recent: [{ turn: 1 }] });
 });
 

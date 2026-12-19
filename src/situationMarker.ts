@@ -20,6 +20,11 @@ const timing = [
 const clarification = `Judge sceneCuts from previousEnding, currentPassage and scenePositions. Use plannedScenes only to match a genuine break in the current passage. The recent exchanges are timing evidence. An entrance in an earlier exchange must not create a divider in the current one. Finding an object or opening or closing an idea can occur within the same situation.
 
 For timingChecks, closed requires evidence that an opportunity actually opened and then ended, or that the proposed development was already realized. Explicit non-entry, unmet conditions and rejected plans are waiting. If the missing prefix is needed to decide, use uncertain. Quote the words that establish the trigger or the end and check later retained text for a reversal.`;
+const lifetime = `An activation condition says when an opportunity begins. Ask whether the proposed development could still naturally happen in the NEXT reply, given what is true at the end of the retained story. Completing the trigger does not by itself complete the development. "When someone arrives" normally opens a window during their stay. Do not add an unstated requirement to act while entering.
+
+Settling in, sitting down, talking, thinking, doing something unrelated or reaching the end of a passage does not by itself end the opportunity. For example, someone who enters a workshop and sits reading a letter could still discover something in a workbench drawer. Leaving the workshop or already making the discovery can close that opportunity.
+
+Respect genuine deadlines and fleeting actions. A chance to catch a dropped glass before it hits the floor ends when it shatters. For closed, quote positive evidence of what ended the opportunity or fulfilled the development. Inaction alone is insufficient. When the opening is established and still usable, return open and cite the opening. When evidence is insufficient, return uncertain.`;
 const planGuidance = ' Only while detecting an actual break, compare its new retained events with plannedScenes. Include planMatch {id, quote, reason} inside the cut only for one specific match. Quote exact words from the right of its supplied scenePosition. A future promise, casual mention, or title equality alone is insufficient. Plans never guide prose or the visible reply.';
 
 export function situationMarkerPacket(source: Source, derived: Derived, turn?: Turn, budget = fallbackBackgroundInputBudget) {
@@ -60,7 +65,7 @@ export function situationMarkerPacket(source: Source, derived: Derived, turn?: T
     timingOnly: false, earlierOmitted: false, budgetSkipped: Math.min(3, eligible.length) };
   if (!turn || !eligible.length || (!shouldSend && references.length)) return native;
 
-  const system = combinedPrompt + (includePlans ? planGuidance : '') + ' ' + timing + '\n' + clarification;
+  const system = combinedPrompt + (includePlans ? planGuidance : '') + ' ' + timing + '\n' + clarification + '\n\n' + lifetime;
   const scenePositions = data.scenePositions.map(position => ({ ...position,
     field: position.field === 'input' ? 'write' : position.field }));
   const exchange = ({ version, mode, input, prose }: Turn, index: number): SentExchange =>
