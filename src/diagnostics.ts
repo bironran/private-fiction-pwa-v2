@@ -2,7 +2,7 @@ import { countedAttempt, mergeUsage, type AttemptResult, type DiagnosticTask, ty
 import type { BackgroundCoverage } from './backgroundPrompts';
 import type { Usage } from './provider';
 import type { TimingNormalization } from './ideaTiming';
-import type { SceneAssessmentOutcome } from './scenes';
+import type { SceneAssessmentOutcome, SceneCandidateEvidence, ScenePosition } from './scenes';
 import type { Model } from './domain';
 import type { classifyIdea, PostGate, ReplyAdmission } from './participation';
 import type { packet } from './prompts';
@@ -15,11 +15,17 @@ type PostTrace = {
   ideas?: ReturnType<typeof classifyIdea>[];
   observation?: ObservationStatus;
 };
+type ReviewReference = { id: string; ref?: string; position: ScenePosition };
+type ReviewEvidence = {
+  original: ReviewReference[]; selected?: ReviewReference; accepted: ReviewReference[]; rejected: ReviewReference[];
+  adjusted?: { position?: ScenePosition; title?: string };
+};
 export type SceneTrace = { stage: 'marker' | 'memory' | 'review'; turn?: number; candidates: number; sent: number;
   outcome: SceneAssessmentOutcome; invalid: number; committed: number; provisional?: number; disposition?: 'confirmed' | 'dismissed' | 'undone';
+  evidence?: SceneCandidateEvidence[]; review?: ReviewEvidence;
   skip?: 'budget' | 'insufficient evidence' | 'author decision' | 'stale' | 'save failed' | 'authority unavailable' | 'overflow' };
 
-export type Trace = { id: string; chain: string; task: DiagnosticTask; stage?: string; attempt?: 'format repair' | 'second chance'; model?: Pick<Model, 'provider' | 'id'>; started: number; providerStarted?: number; providerMs?: number; transport?: AttemptResult; estimatedInput?: number; allowance?: number; actionMs?: number; writingAnchor?: string; first?: number; ms?: number; outcome: string; omitted: string[]; before?: { turns: number; derivedBatches: number; founded: boolean }; request: unknown; response: string; after?: string; detail?: string; post?: PostTrace; scenes?: SceneTrace[]; timingNormalization?: { index: number; code: TimingNormalization }[]; returnedImportance?: string; background?: BackgroundCoverage; usage?: Usage };
+export type Trace = { id: string; chain: string; task: DiagnosticTask; stage?: string; attempt?: 'format repair' | 'second chance'; model?: Pick<Model, 'provider' | 'id'>; started: number; providerStarted?: number; providerMs?: number; transport?: AttemptResult; estimatedInput?: number; allowance?: number; actionMs?: number; writingAnchor?: string; first?: number; ms?: number; outcome: string; omitted: string[]; before?: { turns: number; derivedBatches: number; founded: boolean }; request?: unknown; response?: string; after?: string; detail?: string; post?: PostTrace; scenes?: SceneTrace[]; timingNormalization?: { index: number; code: TimingNormalization }[]; returnedImportance?: string; background?: BackgroundCoverage; usage?: Usage };
 
 function decodedContainer(text: string): unknown {
   try {
@@ -29,6 +35,11 @@ function decodedContainer(text: string): unknown {
       if (value && typeof value === 'object') return value;
     }
   } catch { /* Ordinary prose and malformed JSON remain readable text. */ }
+}
+
+export function formatDiagnosticRequest(request: unknown) {
+  return JSON.stringify(request, (_key, value) =>
+    typeof value === 'string' ? decodedContainer(value) ?? value : value, 2);
 }
 
 export class Diagnostics {
@@ -95,18 +106,38 @@ export class Diagnostics {
   }
 
   start(trace: Trace, keys: string[]) {
+    let changed = false;
+    const redact = (value: string) => {
+      const clean = this.redact(value, keys);
+      changed ||= clean !== value;
+      return clean;
+    };
     const decode = (value: unknown, depth = 0): unknown => {
       if (typeof value === 'string') {
         const decoded = depth < 64 ? decodedContainer(value) : undefined;
-        return decoded === undefined ? this.redact(value, keys) : decode(decoded, depth + 1);
+        return decoded === undefined ? redact(value) : decode(decoded, depth + 1);
       }
-      if (depth >= 64 && value && typeof value === 'object') return '[Nested content omitted]';
+      if (depth >= 64 && value && typeof value === 'object') {
+        changed = true;
+        return '[Nested content omitted]';
+      }
       if (Array.isArray(value)) return value.map(item => decode(item, depth + 1));
       if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) =>
-        [this.redact(key, keys), decode(item, depth + 1)]));
+        [redact(key), decode(item, depth + 1)]));
       return value;
     };
-    trace.request = decode(trace.request);
+    // Keep the wire messages verbatim unless nested redaction is necessary.
+    // Other request fields keep the existing structured sanitization.
+    if (trace.request && typeof trace.request === 'object' && 'messages' in trace.request && Array.isArray(trace.request.messages)) {
+      const { messages, ...body } = trace.request;
+      trace.request = { ...decode(body) as object, messages: messages.map(message => {
+        const content = typeof message.content === 'string' ? redact(message.content) : message.content;
+        changed = false;
+        const sanitized = decode(content);
+        const visible = !changed ? content : typeof sanitized === 'string' ? sanitized : JSON.stringify(sanitized);
+        return { role: redact(message.role), content: visible };
+      }) };
+    } else trace.request = decode(trace.request);
     this.entries.push(trace);
     if (this.entries.length > 36) {
       const narrative = this.entries.findLast(item => item.task === 'narrative' && item.outcome === 'saved locally');
@@ -149,10 +180,12 @@ export class Diagnostics {
 
   copy(chain: string, content: boolean) {
     return JSON.stringify(this.entries.filter(trace => trace.chain === chain).map(trace => ({
-      id: trace.id, action: trace.task, stage: trace.stage, attempt: trace.attempt, provider: trace.model?.provider, model: trace.model?.id, elapsedMs: trace.ms,
+      id: trace.id, action: trace.task, stage: trace.stage, attempt: trace.attempt, providerCall: trace.providerStarted !== undefined,
+      provider: trace.model?.provider, model: trace.model?.id, elapsedMs: trace.ms,
       estimatedInput: trace.estimatedInput, completionAllowance: trace.allowance, transport: trace.transport,
       firstTextMs: trace.first, providerElapsedMs: trace.providerMs, actionElapsedMs: trace.actionMs, outcome: trace.outcome, omitted: trace.omitted, before: trace.before, receipt: trace.after,
-      post: trace.post, scenes: trace.scenes, timingNormalization: trace.timingNormalization, background: trace.background, usage: trace.usage,
+      post: trace.post, scenes: trace.scenes?.map(({ evidence, review, ...summary }) => content ? { ...summary, evidence, review } : summary),
+      timingNormalization: trace.timingNormalization, background: trace.background, usage: trace.usage,
       ...(content ? { request: trace.request, response: trace.response, detail: trace.detail, returnedImportance: trace.returnedImportance } : {}),
     })), null, 2);
   }

@@ -66,7 +66,13 @@ test('scene positions deduplicate, preserve emoji offsets and reserve explicit p
     { ref: second.ref, title: 'The  crossing' },
     { ref: third.ref, title: 'The crossing part 2', previousTitle: 'Invalid\nTitle' },
   ], refs);
-  const view = resolveScenes(source, { batches: [], sceneObservations: [{ id: 'first', version: 'v', cuts }, { id: 'replay', version: 'v', cuts }] });
+  const [first, ...remaining] = cuts;
+  const observation = { id: 'first', version: 'v', cuts: [first] };
+  const replay = { ...observation, id: 'replay' };
+  const conflict = resolveScenes(source, { batches: [], sceneObservations: [observation, { ...replay, cuts: remaining }] });
+  expect(conflict.ranges).toHaveLength(1);
+  const manual = { ...source, sceneMarks: remaining.map(cut => ({ ...cut, revision: cut.id })) };
+  const view = resolveScenes(manual, { batches: [], sceneObservations: [observation, replay] });
   expect(view.ranges.map(scene => scene.title)).toEqual(['The crossing', 'The  crossing part 3', 'The crossing part 2', 'the crossing part 4']);
   expect(view.ranges.flatMap(scene => scene.spans.map(span => span.text)).join('')).toBe(turn.prose);
   expect(view.valid({ ...second.position, at: second.position.at + 1 })).toBe(false);

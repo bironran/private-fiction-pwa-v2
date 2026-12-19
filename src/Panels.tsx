@@ -5,7 +5,7 @@ import { environment } from './environment';
 import { acceptedBriefSourceStatus, briefTokens, sourceTokens } from './background';
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { conversationModes, coveredMemory, defaultParticipation, eligibleVersions, memoryParts, foundationFields, id, partnershipVoiceProblem, ideaModes, replaceUnique, same, samples, storyVoices, uniqueTitle, viewpoints, type Entry, type Participation, type Settings, type Source, type Workspace } from './domain';
-import type { Trace } from './diagnostics';
+import { formatDiagnosticRequest, type Trace } from './diagnostics';
 import type { Panel } from './Panes';
 import { MaterialEditor } from './Panes';
 import type { Session } from './session';
@@ -418,7 +418,7 @@ function DiagnosticsPanel({ panel, session, close, previewWorkspace }: Props & {
       <button type="button" onClick={() => download('private-fiction-diagnostics.json', session.diagnostics.copy(chain, true))}>Download private content</button>
       <button type="button" onClick={() => setFull(false)}>Cancel</button></div>}
     <div className="diagnostic-summary">
-      <div className="card"><small>Captured requests</small><strong>{traces.length}</strong></div>
+      <div className="card"><small>Captured requests</small><strong>{traces.filter(trace => trace.providerStarted !== undefined).length}</strong></div>
       <div className="card"><small>Local saves</small><strong>{saving ? 'Saving…' : 'On this device'}</strong></div>
       {source && <div className="card"><small>Automatic memory</small><strong>{memoryPending} released {memoryPending === 1 ? 'turn' : 'turns'} pending</strong></div>}
     </div>
@@ -454,7 +454,8 @@ function DiagnosticsPanel({ panel, session, close, previewWorkspace }: Props & {
       <div className="diagnostic-timeline" aria-label="Action timeline">
         {records.length ? records.map((record, index) => <section key={record.id} className="diagnostic-step">
           <h3>{record.stage ?? record.background?.stage ?? traceNames[record.task]}{record.attempt === 'format repair' ? ' · Format repair' : record.attempt === 'second chance' ? ' · Second chance' :
-            record.task !== 'background-analysis' && records.slice(0, index).some(item => item.task === record.task) ? ' · Retry' : ''}</h3>
+            record.providerStarted !== undefined && record.task !== 'background-analysis' &&
+              records.slice(0, index).some(item => item.task === record.task && item.providerStarted !== undefined) ? ' · Retry' : ''}</h3>
           {record.background && <p><strong>Background coverage</strong> · {record.background.supplied}/{record.background.total} passages
             {record.background.estimatedInput !== undefined && ` · ~${record.background.estimatedInput.toLocaleString()} input tokens`}
             {record.background.omittedBriefSections ? ` · ${record.background.omittedBriefSections} brief sections over budget` : ''}
@@ -472,8 +473,8 @@ function DiagnosticsPanel({ panel, session, close, previewWorkspace }: Props & {
             {record.first !== undefined && ` · First visible text from request start ${record.first} ms`}
             {record.usage?.output !== undefined && record.providerMs > 0 && ` · ${(record.usage.output * 1000 / record.providerMs).toLocaleString(undefined, { maximumFractionDigits: 1 })} reported output tokens per provider second`}.</p>}
           {record.actionMs !== undefined && <p><strong>Action to local outcome</strong> · {record.actionMs} ms.</p>}
-          <details><summary>{record.model ? `Request · ${record.model.provider} / ${record.model.id}` : 'Sync action'}</summary>
-            {record.omitted.length > 0 && <p>Omitted context · {record.omitted.join(', ')}</p>}<pre>{JSON.stringify(record.request, null, 2)}</pre></details>
+          {record.request !== undefined && <details><summary>{record.model ? `Request · ${record.model.provider} / ${record.model.id}` : 'Request'}</summary>
+            {record.omitted.length > 0 && <p>Omitted context · {record.omitted.join(', ')}</p>}<pre>{formatDiagnosticRequest(record.request)}</pre></details>}
           {record.model && <details><summary>Provider response</summary>
             <pre>{record.response || 'No response captured'}</pre></details>}
           <p><strong>Local result</strong> · {record.outcome}{record.after ? ` · ${record.after}` : ''}</p>
@@ -486,14 +487,17 @@ function DiagnosticsPanel({ panel, session, close, previewWorkspace }: Props & {
             <p>Idea opportunities · Small {record.post.gate.opportunities.small}, Medium {record.post.gate.opportunities.medium}, Large {record.post.gate.opportunities.large}, overall {record.post.gate.opportunities.global}{record.post.gate.solicitation.ideas ? ' · bypassed for requested ideas' : ''}</p>
             {record.post.ideas?.length ? <p>Idea types · {record.post.ideas.map(idea => idea.type ? `${idea.type} → ${idea.scope}` : `unclassified (${idea.provenance} type)`).join(', ')}</p> : null}
           </details>}
-          {record.scenes?.map((assessment, index) => <p key={index}>
+          {record.scenes?.map((assessment, index) => <div key={index}><p>
             {assessment.stage === 'review' ? 'Author review' : assessment.stage === 'marker' ? 'Situation marker' : 'Memory'} · {assessment.disposition ??
               (assessment.provisional ? `${assessment.provisional} awaiting review` : assessment.committed
-                ? `${assessment.committed} situation ${assessment.committed === 1 ? 'change' : 'changes'} saved`
+                ? 'Situation change saved automatically'
                 : assessment.outcome === 'continues' ? 'Situation continues' : assessment.outcome.replaceAll('-', ' '))}
             {assessment.skip && ` · ${assessment.skip}`}{assessment.turn && ` · Turn ${assessment.turn}`}
-            {' '}{assessment.sent}/{assessment.candidates} positions sent · {assessment.invalid} invalid
-          </p>)}
+            {assessment.stage !== 'review' && ` · ${assessment.sent}/${assessment.candidates} positions sent · ${assessment.invalid} invalid`}
+          </p>
+            {assessment.evidence?.length ? <details><summary>Candidate evidence</summary><pre>{JSON.stringify(assessment.evidence, null, 2)}</pre></details> : null}
+            {assessment.review && <details><summary>Review decision</summary><pre>{JSON.stringify(assessment.review, null, 2)}</pre></details>}
+          </div>)}
           {record.timingNormalization?.map(item => <p key={item.index}>Idea {item.index + 1} · Timing {item.code}</p>)}
           {record.detail && <p className="warning">{record.detail}</p>}
         </section>) : <p>{panel.chain ? 'Nothing was captured in this session for this action.' : 'No requests have been captured this session.'}</p>}

@@ -63,7 +63,8 @@ const proposal = z.discriminatedUnion('kind', [
 const message = z.object({ id: tag, kind: z.enum(['author', 'partner', 'epoch', 'summary', 'imported']), text, at: z.number(),
   anchor: anchor.optional(), post: tag.optional(), proposals: z.array(proposal).max(4).optional(),
   idea: tag.optional(), revision: text.optional(), replyTo: tag.optional(), turnId: tag.optional() });
-const sceneCut = z.object({ id: tag, position: scenePosition, title: z.string().max(100).optional(), previousTitle: z.string().max(100).optional(),
+const sceneCut = z.object({ id: tag, ref: z.string().regex(/^(?:s\d+)?p\d+$/u).max(20).optional(),
+  position: scenePosition, title: z.string().max(100).optional(), previousTitle: z.string().max(100).optional(),
   late: z.object({ version: tag, turnId: tag, message: tag.optional() }).optional(),
   planMatch: z.object({ id: tag, revision: tag }).optional() });
 const sceneMark = sceneCut.extend({ group: tag.optional(), previousStart: scenePosition.optional(), revision: tag, removed: z.literal(true).optional(), suppresses: z.array(scenePosition).optional(), preview: z.string().max(95).optional() });

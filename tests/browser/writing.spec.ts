@@ -1754,7 +1754,7 @@ test('late scene discovery keeps the proposal, story divider and current reading
   } finally { finishMemory(); }
 });
 
-test('late Situation review survives encrypted reopen and saves or undoes one batch', async ({ page }) => {
+test('late Situation review survives encrypted reopen and saves or undoes one selection', async ({ page }, testInfo) => {
   let forward = 0;
   await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/, async route => {
     if (!route.request().url().startsWith('https://api.venice.ai/')) return route.abort();
@@ -1787,8 +1787,8 @@ test('late Situation review survives encrypted reopen and saves or undoes one ba
   await expect(cards).toHaveCount(1);
   await expect(cards).toContainText('Review earlier situation changes');
   await expect(cards).toContainText('Turn 2');
-  await expect(cards.getByRole('checkbox').nth(0)).toHaveAccessibleName(/The auction/);
-  await expect(cards.getByRole('checkbox').nth(1)).toHaveAccessibleName(/The sealed orders/);
+  await expect(cards.getByRole('radio').nth(0)).toHaveAccessibleName(/The auction/);
+  await expect(cards.getByRole('radio').nth(1)).toHaveAccessibleName(/The sealed orders/);
   await expect(coauthor.locator('.message')).toHaveCount(0);
   await expect(story.getByRole('separator')).toHaveCount(0);
   await page.getByLabel('App menu').click();
@@ -1797,18 +1797,24 @@ test('late Situation review survives encrypted reopen and saves or undoes one ba
   await page.getByRole('button', { name: 'Unlock', exact: true }).click();
   await expect(cards).toHaveCount(1);
   await expect(coauthor.locator('.scene-announcement')).toHaveText('');
-  await expect(cards.getByRole('button', { name: 'Confirm 2 changes' })).toBeEnabled();
-  await cards.getByRole('button', { name: 'Confirm 2 changes' }).click();
-  await expect(cards).toContainText('Changes confirmed');
+  await expect(cards.getByRole('button', { name: 'Confirm change' })).toBeDisabled();
+  await expect(cards.getByRole('radio', { checked: true })).toHaveCount(0);
+  await cards.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath('situation-review-desktop.png') });
+  await cards.getByRole('radio').nth(1).check();
+  await cards.getByRole('radio').nth(0).check();
+  await expect(cards.getByRole('radio').nth(1)).not.toBeChecked();
+  await cards.getByRole('button', { name: 'Confirm change' }).click();
+  await expect(cards).toContainText('Change confirmed');
   await expect(story.getByRole('separator', { name: 'The auction', exact: true })).toHaveCount(1);
-  await expect(story.getByRole('separator', { name: 'The sealed orders', exact: true })).toHaveCount(1);
+  await expect(story.getByRole('separator', { name: 'The sealed orders', exact: true })).toHaveCount(0);
   await cards.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(cards).toContainText('Review earlier situation changes');
   await expect(story.getByRole('separator')).toHaveCount(0);
   await cards.getByRole('button', { name: 'Dismiss all' }).click();
   await expect(cards).toContainText('Changes dismissed');
   await cards.getByRole('button', { name: 'Undo', exact: true }).click();
-  await expect(cards.getByRole('button', { name: 'Confirm 2 changes' })).toBeEnabled();
+  await expect(cards.getByRole('button', { name: 'Confirm change' })).toBeDisabled();
 });
 
 test('Situation review keeps the mobile draft and exact row when previewing, adjusting and confirming', async ({ page }, testInfo) => {
@@ -1847,8 +1853,8 @@ test('Situation review keeps the mobile draft and exact row when previewing, adj
   await expect(card).toBeFocused();
   await expect(draft).toHaveValue('Keep this draft for later.');
 
-  await expect(card.getByRole('checkbox')).toHaveCount(3);
-  await expect(card.getByRole('status')).toHaveText('4 of 4 selected');
+  await expect(card.getByRole('radio')).toHaveCount(3);
+  await expect(card.getByRole('radio', { checked: true })).toHaveCount(0);
   await card.getByRole('button', { name: 'Show all 4' }).click();
   const view = card.getByRole('button', { name: 'View', exact: true }).nth(1);
   await view.focus();
@@ -1859,10 +1865,9 @@ test('Situation review keeps the mobile draft and exact row when previewing, adj
   await expect(view).toBeFocused();
   await expect(draft).toHaveValue('Keep this draft for later.');
   const fixed = await geometry(page);
-  for (const checkbox of await card.getByRole('checkbox').all()) await checkbox.uncheck();
-  await expect(card.getByRole('button', { name: 'Confirm 0 changes' })).toBeDisabled();
+  await expect(card.getByRole('button', { name: 'Confirm change' })).toBeDisabled();
   await expect(card.getByRole('button', { name: 'Dismiss all' })).toBeEnabled();
-  await card.getByRole('checkbox').nth(1).check();
+  await card.getByRole('radio').nth(1).check();
   await card.getByRole('button', { name: 'Adjust' }).click();
   const row = card.locator('.situation-choice').nth(1);
   await row.getByRole('textbox', { name: 'Title', exact: true }).fill('Over the bridge');
@@ -1877,17 +1882,44 @@ test('Situation review keeps the mobile draft and exact row when previewing, adj
     expect(await card.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
     await page.screenshot({ path: testInfo.outputPath(`situation-review-${width}.png`) });
   }
-  await card.getByRole('button', { name: 'Confirm 1 change' }).click();
-  const result = coauthor.getByRole('complementary', { name: 'Changes confirmed' });
+  await card.getByRole('button', { name: 'Confirm change' }).click();
+  const result = coauthor.getByRole('complementary', { name: 'Change confirmed' });
   await expect(result.getByRole('button', { name: 'Undo' })).toBeFocused();
   await expect(result).toContainText('Over the bridge');
   await panes.getByRole('button', { name: 'Story', exact: true }).click();
   const divider = story.getByRole('separator', { name: 'Over the bridge' });
   await expect(divider).toBeVisible();
   expect(await divider.evaluate(node => node.nextSibling?.textContent?.startsWith('The driver'))).toBe(true);
+  await story.getByLabel('Actions for turn 2').click();
+  await story.getByRole('button', { name: 'Diagnostics', exact: true }).click();
+  const diagnostics = page.getByRole('dialog', { name: 'Action diagnostics' });
+  const marker = diagnostics.locator('section.diagnostic-step').filter({ has: page.getByRole('heading', { name: 'Situation marker', exact: true }) });
+  await marker.getByText(/^Request ·/).click();
+  await expect(marker.getByText(/previousEnding.*doorman/s)).toBeVisible();
+  await expect(marker.getByText(/scenePositions/)).toBeVisible();
+  await marker.getByText('Provider response', { exact: true }).click();
+  await expect(marker.getByText(/"sceneCuts":/)).toBeVisible();
+  await marker.getByText('Candidate evidence', { exact: true }).click();
+  await expect(marker.getByText(/"result": "provisional"/)).toBeVisible();
+  const review = diagnostics.locator('section.diagnostic-step').filter({ has: page.getByRole('heading', { name: 'Author review', exact: true }) });
+  await review.getByText('Review decision', { exact: true }).click();
+  await expect(review.getByText(/"title": "Over the bridge"/)).toBeVisible();
+  await expect(review.getByText('Provider response', { exact: true })).toHaveCount(0);
+  await diagnostics.getByRole('button', { name: 'Copy with content' }).click();
+  const download = page.waitForEvent('download');
+  await diagnostics.getByRole('button', { name: 'Download private content' }).click();
+  const exported = JSON.parse(await readFile((await (await download).path())!, 'utf8'));
+  const markerRecord = exported.find((record: { action: string; providerCall: boolean }) =>
+    record.action === 'situation-marker' && record.providerCall);
+  expect(JSON.parse(markerRecord.request.messages[1].content).currentPassage).toBe(passage);
+  expect(JSON.parse(markerRecord.response).sceneCuts).toHaveLength(4);
+  expect(exported.find((record: { stage?: string }) => record.stage === 'Author review')).toMatchObject({
+    providerCall: false, scenes: [{ disposition: 'confirmed', review: { adjusted: { title: 'Over the bridge', position: { at: passage.indexOf('The driver') } } } }],
+  });
+  await diagnostics.getByRole('button', { name: 'Close dialog' }).click();
   await panes.getByRole('button', { name: 'Coauthor' }).click();
   await result.getByRole('button', { name: 'Undo' }).click();
-  await expect(card.getByRole('button', { name: 'Confirm 1 change' })).toBeEnabled();
+  await expect(card.getByRole('button', { name: 'Confirm change' })).toBeDisabled();
   await expect(story.getByRole('separator')).toHaveCount(0);
   await expect(draft).toHaveValue('Keep this draft for later.');
 });

@@ -1043,6 +1043,8 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
 .situation-review { overflow-wrap: anywhere; min-width: 0; }
 .situation-review-heading { position: sticky; top: 0; z-index: 2; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; background: var(--surface); padding-block: 4px; }
 .situation-review :is(button, input, summary) { scroll-margin-top: 52px; }
+.situation-options { border: 0; padding: 0; margin: 0 0 12px; min-inline-size: 0; }
+.situation-options legend { padding: 0 0 6px; }
 .situation-choice { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 8px; align-items: start; padding-block: 10px; border-top: 1px solid var(--border); }
 .situation-choice > input { inline-size: 20px; block-size: 20px; margin: 10px 0 0; accent-color: var(--accent); }
 .situation-choice-copy { min-width: 0; }

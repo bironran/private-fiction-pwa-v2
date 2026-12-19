@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest';
-import { Diagnostics } from '../src/diagnostics';
+import { Diagnostics, formatDiagnosticRequest } from '../src/diagnostics';
 import { createCompletion, MissingAIConnection, resolveModel, testAIConnection, wire } from '../src/provider';
 import { initialGlobals, type Model } from '../src/domain';
 import { normalizeCustomUrl, parallelAnalysisLimit, parseParameters, providerIds, providers } from '../src/providerConfig';
@@ -145,7 +145,7 @@ test('diagnostics display nested JSON request values and keep raw visible replie
     }) }] }, response: "a raw reply's exact spelling" };
   chain.start(trace, ['\\"token\\"']);
   const [copy] = JSON.parse(chain.copy('a', true));
-  expect(copy.request.messages[0].content).toEqual({ payload: [{ text: 'a secret [redacted] with prose' }], ordinary: 'true' });
+  expect(JSON.parse(formatDiagnosticRequest(copy.request)).messages[0].content).toEqual({ payload: [{ text: 'a secret [redacted] with prose' }], ordinary: 'true' });
   expect(copy.response).toBe(trace.response);
   expect(chain.copy('a', false)).not.toContain('prose');
 });

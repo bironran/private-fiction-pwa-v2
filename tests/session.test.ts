@@ -1,4 +1,5 @@
-import { pendingSceneGroups, resolveScenes, sceneReviewBasis } from '../src/scenes';
+import { admitSceneCuts, pendingSceneGroups, resolveScenes, sceneReviewBasis } from '../src/scenes';
+import { ideaTimingStatus } from '../src/ideaTiming';
 import 'fake-indexeddb/auto';
 import { expect, test, vi } from 'vitest';
 import type { Envelope } from '../src/crypto';
@@ -1086,7 +1087,7 @@ test.each(['venice', 'openrouter', 'huggingface'] as const)('%s sends a correcti
   expect(JSON.stringify(retry)).not.toMatch(/synthetic-configured-provider-key|Internal reasoning fixture/);
   const [admitted, rejected] = session.diagnostics.list();
   expect(admitted).toMatchObject({ attempt: 'second chance', outcome: 'admitted', chain: rejected.chain,
-    request: { ...retry, messages: [retry.messages[0], { role: 'user', content: JSON.parse(retry.messages[1].content) }] } });
+    request: retry });
   expect(rejected).toMatchObject({ outcome: 'reply rejected' });
   expect(rejected.detail?.split('\n').map(line => line.split(':')[0])).toEqual(['reply', 'ideas', 'changes']);
   expect(session.diagnostics.copy(rejected.chain, true)).not.toMatch(/synthetic-configured-provider-key|Internal reasoning fixture/);
@@ -2348,7 +2349,8 @@ test('instruction review traces retain redacted content and never save advice', 
       expect(session.diagnostics.copy(trace.chain, true)).not.toContain('unit-only-key');
       expect(session.diagnostics.copy(trace.chain, false)).not.toMatch(/PRIVATE_(?:DRAFT|REVIEW)|unit-only-key/);
     }
-    expect(cleared.request).toMatchObject({ messages: [expect.anything(), { content: { draft: 'PRIVATE_DRAFT [redacted]' } }] });
+    const { messages } = cleared.request as { messages: Prompt };
+    expect(JSON.parse(messages[1].content)).toMatchObject({ draft: 'PRIVATE_DRAFT [redacted]' });
     expect(initial.response).toBe(malformed);
     expect(repair.response).toBe(fit);
     expect(await repo.sourceRevision(scope)).toEqual(saved);
@@ -2635,7 +2637,8 @@ test.each([false, true])('Marker reviews both full-field cuts with constrained B
     const trace = session.diagnostics.list().find(record => record.task === 'situation-marker')!;
     expect(trace.outcome).toBe('pending review');
     expect(trace.scenes).toMatchObject([{ stage: 'marker', outcome: 'pending', candidates: 3, sent: 3, committed: 0, provisional: 2 }]);
-    expect(trace.request).toEqual({ max_tokens: 1024, stream: false });
+    expect(trace.request).toMatchObject({ max_tokens: 1024, stream: false, messages: sent });
+    expect(trace.response).toBe(JSON.stringify({ reply: '', sceneCuts: [{ ref: 'p3', title: 'The archive' }, { ref: 'p2', title: 'The cabin' }] }));
     expect(trace.estimatedInput).toBe(requestTokens(JSON.stringify(wire(session.snapshot.globals.settings.model, 'situation-marker', sent!))));
     expect(data).toMatchObject({ previousEnding: previous.trimEnd(), currentPassage: passage });
     expect(data).not.toHaveProperty('background');
@@ -2645,13 +2648,12 @@ test.each([false, true])('Marker reviews both full-field cuts with constrained B
     const [group] = pendingSceneGroups(retained!, derived);
     expect(group.cuts).toEqual([]);
     expect(resolveScenes(retained!, derived).ranges).toHaveLength(1);
-    expect(await session.reviewSceneGroup(group, sceneReviewBasis(retained!, derived, group), group.proposals!)).toBeUndefined();
+    expect(await session.reviewSceneGroup(group, sceneReviewBasis(retained!, derived, group), group.proposals![0])).toBeUndefined();
     const source = await repo.source(scope);
     const [, turn] = source.turns;
     const saved = resolveScenes(source, session.snapshot.derived);
     expect(saved.ranges.slice(1).map(range => [range.title, range.position])).toEqual([
       ['The cabin', { field: 'prose', at: opening.length, turnId: turn.id, version: turn.version }],
-      ['The archive', { field: 'prose', at: passage.indexOf(later), turnId: turn.id, version: turn.version }],
     ]);
     expect(saved.ranges.flatMap(range => range.spans).filter(span => span.position.version === turn.version)
       .map(span => span.text).join('')).toBe(passage);
@@ -2750,6 +2752,14 @@ test.each(['manual precedence', 'review group'])('split Memory keeps exact posit
       const [group] = pendingSceneGroups(source, session.snapshot.derived);
       expect(group.proposals?.map(cut => cut.position.at)).toEqual([0, long.indexOf('🧭')]);
       expect(group.proposals?.every(cut => cut.late?.version === protectedTurn.version)).toBe(true);
+      expect(await session.reviewSceneGroup(group, sceneReviewBasis(source, session.snapshot.derived, group), group.proposals![1])).toBeUndefined();
+      expect(resolveScenes(session.snapshot.source!, session.snapshot.derived).ranges.slice(1).map(range => range.position.at))
+        .toEqual([long.indexOf('🧭')]);
+      expect(await session.undoScene()).toBe(true);
+      const basis = sceneReviewBasis(session.snapshot.source!, session.snapshot.derived, group);
+      await session.editTurn(changing.version, changing.input, 'Iona stayed at the signal desk.');
+      expect(await session.reviewSceneGroup(group, basis, group.proposals![1])).toMatch(/passage changed/);
+      expect(resolveScenes(session.snapshot.source!, session.snapshot.derived).ranges).toHaveLength(1);
       return;
     }
     expect(scenes.ranges.slice(1).map(range => [range.title, range.position.at])).toEqual([
@@ -2861,6 +2871,15 @@ test.each(['marker first', 'Post first', 'failed Post', 'failed marker', 'trunca
       await session.flush();
       const traces = session.diagnostics.list().filter(trace => trace.chain === turn.operation);
       expect(new Set(traces.map(trace => trace.id)).size).toBe(traces.length);
+      if (order === 'malformed marker') {
+        expect(traces.find(trace => trace.task === 'situation-marker')).toMatchObject({
+          outcome: 'parse failure', response: '{"sceneCuts":[', detail: expect.any(String),
+        });
+        expect(JSON.parse(session.diagnostics.copy(turn.operation!, true))).toContainEqual(expect.objectContaining({
+          action: 'situation-marker', providerCall: true, request: expect.objectContaining({ messages: expect.any(Array) }),
+          response: '{"sceneCuts":[',
+        }));
+      }
       expect(session.diagnostics.usage()['situation-marker']).toMatchObject({ attempts: 1, usd: { sum: 0.001 } });
       expect(calls.filter(task => task === 'situation-marker')).toHaveLength(1);
       expect(calls.filter(task => task === 'post')).toHaveLength(order === 'failed Post' ? 2 : 1);
@@ -2939,11 +2958,11 @@ test('a group stays provisional when its source save fails, keeps source decisio
     const update = repo.update.bind(repo);
     const storage = vi.spyOn(repo, 'update').mockImplementationOnce((...args) =>
       args[0] === sourceKey(scope) ? Promise.reject(new Error('Synthetic save failure')) : update(...args));
-    expect(await session.reviewSceneGroup(group, basis, [choice])).toBe('Couldn’t save these changes. Try again.');
+    expect(await session.reviewSceneGroup(group, basis, choice)).toBe('Couldn’t save the review. Try again.');
     storage.mockRestore();
     expect(pendingSceneGroups(session.snapshot.source!, session.snapshot.derived)).toEqual([group]);
     expect(resolveScenes(session.snapshot.source!, session.snapshot.derived).ranges).toHaveLength(1);
-    expect(await session.reviewSceneGroup(group, basis, [choice])).toBeUndefined();
+    expect(await session.reviewSceneGroup(group, basis, choice)).toBeUndefined();
     const decided = session.snapshot.source!;
     expect(decided.sceneMarks?.filter(mark => mark.removed)).toHaveLength(2);
     const view = resolveScenes(decided, derived);
@@ -2957,11 +2976,13 @@ test('a group stays provisional when its source save fails, keeps source decisio
     expect(pendingSceneGroups(session.snapshot.source!, derived)).toEqual([group]);
     const handPlaced = group.proposals![0].position;
     expect(await session.saveScene(handPlaced, 'Manual stairs')).toBe(true);
-    expect(await session.reviewSceneGroup(group, basis, [choice])).toBe('This passage changed. Reopen the suggestions to review them.');
+    expect(await session.reviewSceneGroup(group, basis, choice)).toBe('This passage changed. Reopen the suggestions to review them.');
     const refreshed = sceneReviewBasis(session.snapshot.source!, derived, group);
-    expect(await session.reviewSceneGroup(group, refreshed, [])).toBeUndefined();
+    expect(await session.reviewSceneGroup(group, refreshed)).toBeUndefined();
     expect(resolveScenes(session.snapshot.source!, derived).current?.title).toBe('Manual stairs');
     expect(session.canUndoSceneGroup(group.id)).toBe(true);
+    expect(await session.saveScene(group.proposals![2].position, 'Manual bridge')).toBe(true);
+    expect(resolveScenes(session.snapshot.source!, derived).ranges.slice(1).map(range => range.title)).toEqual(['Manual stairs', 'Manual bridge']);
     await session.appendPassage('Ada drew a breath.');
     expect(await session.undoScene()).toBe(false);
     expect(pendingSceneGroups(session.snapshot.source!, derived)).toHaveLength(0);
@@ -2970,6 +2991,111 @@ test('a group stays provisional when its source save fails, keeps source decisio
     local.db.close();
   }
 });
+
+test('one exchange-wide review preserves the first successor and permits another change on the next turn', async () => {
+  const previous = 'The briefing ended with three unsigned orders.';
+  const input = 'Outside the briefing room, Jo packed the orders away.';
+  const replies = [
+    'In the private transport, Jo handed the case to Mae.\n\nDuring the elevator descent, they checked the lock.',
+    'In the office, Mae greeted the director.',
+    'They spoke quietly about the case.',
+    'Jo confirmed the address.',
+  ];
+  const idea = { id: id(), text: 'Ask about the sealed case.', state: 'later' as const, updated: 1, duration: 'scene' as const };
+  const markerRequests: Prompt[] = [];
+  const narrativeRequests: { activeIdeas: string[] }[] = [];
+  let firstResponse = '';
+  const fetcher: typeof fetch = async (_url, init) => {
+    const { stream, max_tokens, messages } = JSON.parse(String(init?.body));
+    let content = emptyPost;
+    if (stream) {
+      narrativeRequests.push(JSON.parse(messages[1].content));
+      content = replies[narrativeRequests.length - 1];
+    } else if (max_tokens === 1024) {
+      markerRequests.push(messages);
+      const { currentPassage, scenePositions } = JSON.parse(messages[1].content);
+      if (currentPassage.startsWith(input)) {
+        firstResponse = '  ' + JSON.stringify({ sceneCuts: [
+          { ref: scenePositions.find((item: { field: string }) => item.field === 'input').ref, title: 'Leaving the briefing room' },
+          { ref: scenePositions.find((item: { right: string }) => item.right.startsWith('In the private transport')).ref, title: 'The private transport' },
+          { ref: scenePositions.find((item: { right: string }) => item.right.startsWith('During the elevator descent')).ref, title: 'The elevator descent' },
+          { ref: 'unlisted', title: 'unit-only-key' },
+        ] }) + '\n';
+        content = '<think>PRIVATE_REASONING</think>' + firstResponse;
+      } else content = JSON.stringify({ sceneCuts: currentPassage === replies[1] ? [{ ref: scenePositions[0].ref, title: 'The office' }] : [] });
+    } else if (messages[0].content.startsWith('Interpret the supplied')) content = '{"notes":[]}';
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content, reasoning_content: 'PRIVATE_REASONING' } }],
+      ...(max_tokens === 1024 && { usage: { prompt_tokens: 150, completion_tokens: 20 }, cost: { usd: 0.001 } }) });
+  };
+  const { session, local, repo, scope } = await story(createCompletion(fetcher), true, true);
+  const status = () => {
+    const { source, derived } = session.snapshot;
+    return ideaTimingStatus(source!.ideas[0], source!, derived).state;
+  };
+  const ranges = () => resolveScenes(session.snapshot.source!, session.snapshot.derived).ranges.slice(1).map(range => range.title);
+  const finishMarker = () => vi.waitFor(() => expect(session.busy('situation-marker')).toBe(false), { timeout: 4500 });
+  try {
+    await session.appendPassage(previous);
+    await session.updateIdea(idea, false, { kind: 'next-scene', automatic: true });
+    session.draft('story', input);
+    await session.sendNarrative();
+    await finishMarker();
+    const { source, derived } = session.snapshot;
+    const [group] = pendingSceneGroups(source!, derived);
+    const [departure, transport, elevator] = group.proposals!;
+    expect(group.proposals?.map(cut => [cut.title, cut.position.field])).toEqual([
+      ['Leaving the briefing room', 'input'], ['The private transport', 'prose'], ['The elevator descent', 'prose'],
+    ]);
+    expect(status()).toBe('wait');
+    expect(ranges()).toEqual([]);
+    const basis = sceneReviewBasis(source!, derived, group);
+    expect(await session.reviewSceneGroup(group, basis, transport)).toBeUndefined();
+    expect(ranges()).toEqual(['The private transport']);
+    expect(status()).toBe('eligible');
+    expect(narrativeRequests[0].activeIdeas).toEqual([]);
+    const saved = await repo.source(scope);
+    expect(saved.sceneMarks?.filter(mark => mark.removed).map(mark => mark.id)).toEqual([departure.id, elevator.id]);
+    expect(admitSceneCuts(saved, derived, group, [{ ...departure, id: id(), position: { ...elevator.position, at: elevator.position.at + 1 } }]).cuts).toEqual([]);
+    const chain = source!.turns.at(-1)!.operation!;
+    const sourceTrace = session.diagnostics.list().find(trace => trace.task === 'situation-marker' && trace.model)!;
+    expect(sourceTrace).toMatchObject({ request: { messages: markerRequests[0] }, response: firstResponse.replace('unit-only-key', '[redacted]'),
+      transport: 'received', usage: { input: 150, output: 20, costUsd: 0.001 },
+      scenes: [{ committed: 0, provisional: 3, evidence: [
+        { ref: departure.ref, title: departure.title, result: 'provisional' },
+        { ref: transport.ref, title: transport.title, result: 'provisional' },
+        { ref: elevator.ref, title: elevator.title, result: 'provisional' },
+        { ref: 'unlisted', result: 'rejected', reason: 'Position reference was not supplied' },
+      ] }],
+    });
+    expect(JSON.parse(markerRequests[0][1].content)).toMatchObject({
+      previousEnding: previous, currentPassage: input + '\n\n' + replies[0], scenePositions: expect.any(Array),
+    });
+    const fullExport = session.diagnostics.copy(chain, true);
+    expect(fullExport).not.toMatch(/unit-only-key|PRIVATE_REASONING|authorization/i);
+    expect(JSON.parse(fullExport)).toContainEqual(expect.objectContaining({ providerCall: false, stage: 'Author review', outcome: 'confirmed',
+      scenes: [expect.objectContaining({ disposition: 'confirmed', review: expect.objectContaining({
+        selected: expect.objectContaining({ ref: transport.ref }),
+        accepted: [expect.objectContaining({ ref: transport.ref })],
+        rejected: [expect.objectContaining({ ref: departure.ref }), expect.objectContaining({ ref: elevator.ref })],
+      }) })],
+    }));
+    expect(JSON.parse(fullExport).find((trace: { stage?: string }) => trace.stage === 'Author review')).not.toHaveProperty('request');
+    expect(JSON.parse(fullExport).find((trace: { stage?: string }) => trace.stage === 'Author review')).not.toHaveProperty('response');
+    expect(session.diagnostics.copy(chain, false)).not.toMatch(/private transport|briefing room|elevator descent|Position reference was not supplied/);
+    expect(session.diagnostics.usage()['situation-marker']?.attempts).toBe(1);
+    await session.sendNarrative();
+    await finishMarker();
+    expect(ranges()).toEqual(['The private transport', 'The office']);
+    expect(narrativeRequests[1].activeIdeas).toEqual([idea.text]);
+    expect(session.snapshot.source!.ideas[0].activation?.firstUsed).toBe(session.snapshot.source!.turns.at(-1)!.id);
+    for (let index = 2; index < replies.length; index++) {
+      await session.sendNarrative();
+      await finishMarker();
+      expect(ranges()).toEqual(['The private transport', 'The office']);
+      expect(narrativeRequests[index].activeIdeas).toEqual([]);
+    }
+  } finally { await session.lock(); local.db.close(); }
+}, 20_000);
 
 test.each(['provider switch', 'source navigation', 'lock', 'stop marker', 'predecessor edit'] as const)(
   'a retained marker cannot publish after %s', async action => {
