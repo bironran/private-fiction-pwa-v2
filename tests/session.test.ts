@@ -1,4 +1,4 @@
-import { resolveScenes } from '../src/scenes';
+import { pendingSceneGroups, resolveScenes, sceneReviewBasis } from '../src/scenes';
 import 'fake-indexeddb/auto';
 import { expect, test, vi } from 'vitest';
 import type { Envelope } from '../src/crypto';
@@ -31,10 +31,11 @@ function expectCorrection(original: Prompt, retry: Prompt, fields: string[]) {
   return errors;
 }
 
-async function story(complete: Completion, configured = false) {
+async function story(complete: Completion, configured = false, marker = false) {
   const local = await LocalDatabase.open(id());
   const repo = await Repository.create(local, 'synthetic writing test');
-  const session = new Session(repo, await repo.globals(), await repo.read<Activity>(activityKey), complete);
+  const session = new Session(repo, await repo.globals(), await repo.read<Activity>(activityKey), options =>
+    options.task === 'situation-marker' && !marker ? Promise.resolve('{"sceneCuts":[]}') : complete(options));
   if (configured) {
     const settings = session.snapshot.globals.settings;
     await session.settings({ ...settings, keys: { venice: 'unit-only-key' } });
@@ -536,7 +537,7 @@ test('an old Post cannot attach after narrative capture or publish against an ob
   await vi.waitFor(() => expect(posts).toHaveLength(1));
   await session.sendNarrative();
   posts[0]('{"reply":"A belated reaction.","importance":"worthwhile"}');
-  await vi.waitFor(() => expect(session.busy('post')).toBe(false));
+  await vi.waitFor(() => expect(session.busy('post')).toBe(false), { timeout: 3500 });
   expect(session.diagnostics.list().find(trace => trace.task === 'post')?.post).toMatchObject({ observation: 'expired',
     reply: { route: 'discarded', reason: 'next narrative already captured' } });
   await session.sendNarrative(true);
@@ -544,7 +545,7 @@ test('an old Post cannot attach after narrative capture or publish against an ob
   await vi.waitFor(() => expect(posts).toHaveLength(2));
   await session.changeSource(source => ({ ...source, partnership: { ...source.partnership, participation: { conversation: 'chatty', ideas: 'inventive' } } }));
   posts[1]('{"reply":"A critical but obsolete response.","importance":"critical"}');
-  await vi.waitFor(() => expect(session.busy('post')).toBe(false));
+  await vi.waitFor(() => expect(session.busy('post')).toBe(false), { timeout: 3500 });
   expect(session.diagnostics.list().find(trace => trace.task === 'post')).toMatchObject({ outcome: 'cancelled or superseded', post: { gate: { threshold: 'interesting' } } });
   expect(session.snapshot.source?.writing).toEqual([]);
   await session.lock();
@@ -877,12 +878,13 @@ test('idea timelines affect narrative requests while fixed viewpoint and tense s
   const packets: { system: string; ideas: string[]; fixed: string }[] = [];
   const { local, repo, scope, session } = await story(async ({ task, messages }) => {
     const input = JSON.parse(messages[1].content);
-    if (task === 'post') return input.recent.length === 2 && input.scenePositions?.length
-      ? JSON.stringify({ reply: '', sceneCuts: [{ ref: input.scenePositions[0].ref, title: 'On the roof' }] }) : emptyPost;
+    if (task === 'situation-marker') return JSON.stringify({ sceneCuts: input.previousEnding.startsWith('The bells')
+      ? [{ ref: input.scenePositions[0].ref, title: 'On the roof' }] : [] });
+    if (task === 'post') return emptyPost;
     if (task === 'memory') return '{"notes":[]}';
     packets.push({ system: input.narrativeAgreement.tense, ideas: input.activeIdeas, fixed: input.narrativeAgreement.fixedAIViewpoint });
     return 'The wind lowered across the roof.';
-  }, true);
+  }, true, true);
   await session.changeSource(source => ({ ...source, partnership: { ...source.partnership, voice: 'alternating-fixed', tense: 'past',
     fixedViewpoint: 'Mara', characters: [{ name: 'Mara', owner: 'coauthor' }] } }));
   await session.appendPassage('The bells rang across the empty plaza.');
@@ -1954,16 +1956,17 @@ test('Independent forward slots recover by default from encrypted device storage
   } finally { local.db.close(); }
 });
 
-test('Scene starts resolve from Post, preserve exact prose, and honor manual removal through export', async () => {
+test('Situation starts resolve from the marker, preserve exact prose, and honor manual removal through export', async () => {
   const requests: Task[] = [];
   const prose = 'Mira left the untouched cup.\n\nAt dawn the ferry sounded its horn.';
   const { session, repo, local, scope } = await story(async ({ task, messages }) => {
     requests.push(task);
     if (task === 'narrative') return prose;
+    if (task === 'post') return emptyPost;
     const input = JSON.parse(messages[1].content);
     const ref = input.scenePositions?.find((position: { right: string }) => position.right.startsWith('At dawn'))?.ref;
     return JSON.stringify({ reply: '', ideas: [], sceneCuts: [{ ref, title: 'Morning ferry' }, { ref: 'invented' }] });
-  });
+  }, false, true);
   try {
     await session.sendNarrative();
     await vi.waitFor(() => expect(resolveScenes(session.snapshot.source!, session.snapshot.derived).ranges).toHaveLength(2), { timeout: 3500 });
@@ -1971,7 +1974,7 @@ test('Scene starts resolve from Post, preserve exact prose, and honor manual rem
     const derived = (await repo.derived(scope)).value;
     const { ranges } = resolveScenes(source, derived);
     expect(ranges.flatMap(range => range.spans.map(span => span.text)).join('')).toBe(prose);
-    expect(requests).toEqual(['narrative', 'post']);
+    expect(requests.toSorted()).toEqual(['narrative', 'post', 'situation-marker']);
     expect(source.turns).toHaveLength(1);
     expect(source.writing).toEqual([]);
     expect(source.released).toEqual([]);
@@ -2036,15 +2039,16 @@ test('An approved next-scene idea starts only after a matching forward save and 
     return 'A forward beat.';
   });
   try {
-    await session.appendPassage('The quiet kitchen.\n\nThe ferry at dawn.');
-    const turn = session.snapshot.source!.turns[0];
+    await session.appendPassage('The quiet kitchen.');
     const ticket: import('../src/domain').Idea = { id: id(), text: 'Show the brass ticket.', state: 'later', updated: 1, duration: 'few-turns' };
     await session.updateIdea(ticket, false, { kind: 'next-scene', automatic: true });
     await session.updateIdea({ ...ticket, id: id(), text: 'BLUE_COMET_47' }, false, { kind: 'maybe', automatic: true });
     fail = true;
     await session.sendNarrative();
     expect(JSON.stringify(requests[0])).not.toMatch(/brass ticket|BLUE_COMET_47/);
-    await session.saveScene({ turnId: turn.id, version: turn.version, field: 'prose', at: turn.prose.indexOf('The ferry') }, 'Ferry');
+    await session.appendPassage('The ferry at dawn.');
+    const turn = session.snapshot.source!.turns.at(-1)!;
+    await session.saveScene({ turnId: turn.id, version: turn.version, field: 'prose', at: 0 }, 'Ferry');
     await session.sendNarrative();
     expect(requests[1].activeIdeas).toEqual([ticket.text]);
     expect(session.snapshot.source!.ideas[0]).toMatchObject({ state: 'later' });
@@ -2072,8 +2076,7 @@ test('Director suggestions require review and scheduled replacements are atomic 
     return 'Jo stayed by the window.';
   });
   try {
-    await session.appendPassage('The quiet kitchen.\n\nThe ferry at dawn.');
-    const turn = session.snapshot.source!.turns[0];
+    await session.appendPassage('The quiet kitchen.');
     session.draft('brainstorm', 'Could we keep the dialogue formal?');
     await session.discuss('brainstorm');
     const proposal = session.snapshot.source!.brainstorm.at(-1)!.proposals![0];
@@ -2090,7 +2093,9 @@ test('Director suggestions require review and scheduled replacements are atomic 
     fail = true;
     await session.sendNarrative();
     expect(requests[0].directorInstructions).toEqual([original.text]);
-    await session.saveScene({ turnId: turn.id, version: turn.version, field: 'prose', at: turn.prose.indexOf('The ferry') }, 'Ferry');
+    await session.appendPassage('The ferry at dawn.');
+    const turn = session.snapshot.source!.turns.at(-1)!;
+    await session.saveScene({ turnId: turn.id, version: turn.version, field: 'prose', at: 0 }, 'Ferry');
     await session.sendNarrative();
     expect(requests[1].directorInstructions).toEqual([successor.text]);
     expect((await repo.source(scope)).ideas.find(item => item.id === original.id)?.state).toBe('now');
@@ -2218,7 +2223,7 @@ test('A forward attempt cancelled before Completion leaves edit history and obse
     await vi.waitFor(() => {
       expect(session.postStatus(session.snapshot.source!.turns[0])).toBe('admitted');
       expect(session.busy('post')).toBe(false);
-    });
+    }, { timeout: 3500 });
     vi.spyOn(repo, 'optimizeSource').mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     const optimizing = session.optimize();
     await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
@@ -2279,11 +2284,12 @@ test('A retained-prefix fork cannot re-use an activation whose first turn was ex
     return 'Jo waited by the railing.';
   });
   try {
-    await session.appendPassage('The quiet kitchen.\n\nAt dawn the ferry came.');
-    const turn = session.snapshot.source!.turns[0];
+    await session.appendPassage('The quiet kitchen.');
     await session.updateIdea({ id: id(), text: 'Bring out the ticket.', state: 'later', updated: 1, duration: 'permanent' },
       false, { kind: 'next-scene', automatic: true });
-    await session.saveScene({ turnId: turn.id, version: turn.version, field: 'prose', at: turn.prose.indexOf('At dawn') }, 'Ferry');
+    await session.appendPassage('At dawn the ferry came.');
+    const turn = session.snapshot.source!.turns.at(-1)!;
+    await session.saveScene({ turnId: turn.id, version: turn.version, field: 'prose', at: 0 }, 'Ferry');
     await session.sendNarrative();
     const firstUse = session.snapshot.source!.turns.at(-1)!.id;
     expect(requests[0].activeIdeas).toEqual(['Bring out the ticket.']);
@@ -2293,8 +2299,8 @@ test('A retained-prefix fork cannot re-use an activation whose first turn was ex
     expect(session.snapshot.source!.ideas[0].activation?.firstUsed).toBe(firstUse);
     expect(await session.copy('Earlier fork', 'story', turn.version)).toBe(true);
     const fork = session.snapshot.source!;
-    expect(fork.turns).toHaveLength(1);
-    expect(fork.sceneMarks?.[0].position.version).toBe(fork.turns[0].version);
+    expect(fork.turns).toHaveLength(2);
+    expect(fork.sceneMarks?.[0].position.version).toBe(fork.turns[1].version);
     expect(fork.ideas[0].activation?.firstUsed).not.toBe(firstUse);
     await session.sendNarrative();
     expect(requests[2].activeIdeas).toEqual([]);
@@ -2365,13 +2371,14 @@ test('confirmed plans are remapped and use only retained cuts, with byte-exact s
       requests.push(data);
       return prose[forward++] ?? 'The keeper folded the chart.';
     }
-    if (task !== 'post') return '{"notes":[]}';
+    if (task === 'post') return emptyPost;
+    if (task !== 'situation-marker') return '{"notes":[]}';
     const ref = data.scenePositions?.find((item: { right: string }) => item.right.startsWith('At dawn Ada'));
     if (ref) return JSON.stringify({ reply: '', sceneCuts: [{ ref: ref.ref, title: 'The signal room', previousTitle: 'The crossing',
       planMatch: { id: data.plannedScenes[0].id, quote: 'Ada unlocked the signal room', reason: 'The arrival took place.' } }] });
     const dusk = data.scenePositions?.find((item: { right: string }) => item.right.startsWith('At dusk the ferry'));
     return JSON.stringify({ reply: '', sceneCuts: dusk ? [{ ref: dusk.ref, title: 'The crossing' }] : [] });
-  }, true);
+  }, true, true);
   const view = () => resolveScenes(session.snapshot.source!, session.snapshot.derived);
   try {
     const idea = { id: id(), state: 'later' as const, text: 'SECRET_TICKET_PLANNED', duration: 'few-turns' as const, updated: 1 };
@@ -2485,6 +2492,7 @@ test('recovers scheduled suggestions in Discuss and Post and saves ordinary Brai
   const { proposalPresentation } = await import('../src/ideaTiming');
   const { session, local, repo, scope } = await story(async ({ task, messages }) => {
     if (task === 'narrative') return 'The glasshouse opened at dawn.';
+    if (task === 'situation-marker') return '{"sceneCuts":[{"ref":"p1","title":"The glasshouse"}]}';
     const system = messages[0].content;
     expect(system).toContain('"start":"next-scene","duration":"few-turns"');
     if (task === 'post') return JSON.stringify({ reply: '', importance: 'none', sceneCuts: [{ ref: 'p1', title: 'The glasshouse' }],
@@ -2493,7 +2501,7 @@ test('recovers scheduled suggestions in Discuss and Post and saves ordinary Brai
       { text: 'next-scene: Save a bulb.', automatic: true },
       task === 'brainstorm' ? { text: 'Keep the spare pot.', start: 'unknown' } : { text: 'next-scene: Fold the tarpaulin.' },
     ] });
-  });
+  }, false, true);
   try {
     await session.appendPassage('The gatekeeper closed the shed.');
     await session.discuss('writing', undefined, undefined, 'What should we remember?');
@@ -2512,13 +2520,16 @@ test('recovers scheduled suggestions in Discuss and Post and saves ordinary Brai
     expect(brainstorm.brainstorm.at(-1)!.proposals?.[1]).toMatchObject({ timingReview: true });
     await session.sendNarrative();
     await vi.waitFor(() => expect(resolveScenes(session.snapshot.source!, session.snapshot.derived).current?.title).toBe('The glasshouse'), { timeout: 4000 });
+    await vi.waitFor(() => expect(session.postStatus(session.snapshot.source!.turns.at(-1)!)).toBe('admitted'));
     const post = session.snapshot.source!.writing.at(-1)!.proposals![0] as typeof offers[number];
     expect(post.text).toBe('Bring a ruler.');
-    expect(proposalPresentation(post, session.snapshot.source!, session.snapshot.derived).label).toBe('Activate next scene');
+    expect(proposalPresentation(post, session.snapshot.source!, session.snapshot.derived).label).toBe('Review timing');
     expect(proposalPresentation(offers[0], session.snapshot.source!, session.snapshot.derived).label).toBe('Review timing');
     const trace = session.diagnostics.list().find(item => item.task === 'post')!;
     expect(trace.timingNormalization).toEqual([{ index: 0, code: 'recovered' }]);
-    expect(trace.scenes).toMatchObject([{ stage: 'post', outcome: 'detected', committed: 1 }]);
+    expect(trace.scenes).toBeUndefined();
+    expect(session.diagnostics.list().find(item => item.task === 'situation-marker')?.scenes)
+      .toMatchObject([{ stage: 'marker', outcome: 'detected', committed: 1 }]);
   } finally { await session.lock(); local.db.close(); }
 });
 
@@ -2528,7 +2539,7 @@ test.each([
   ['invalid', { sceneCuts: [{ ref: 'missing' }] }, true],
   ['oversized', { sceneCuts: Array.from({ length: 15 }, () => ({ ref: 'p1' })) }, true],
   ['partial', { sceneCuts: [{ ref: 'p1', title: 'The roof' }, { ref: 'missing' }] }, false],
-] as const)('ordinary Memory after %s Post admits independent notes and only checks unresolved passages', async (name, scene, fallback) => {
+] as const)('ordinary Memory after %s marker admits independent notes and only checks unresolved passages', async (name, scene, fallback) => {
   const calls: { task: Task; data: Record<string, any> }[] = [];
   let forward = 0;
   const continuous = name === 'continues';
@@ -2538,32 +2549,34 @@ test.each([
     const data = JSON.parse(messages[1].content);
     calls.push({ task, data });
     if (task === 'narrative') return ++forward === 1 ? crossing : 'The protected passage has a blue kite.';
+    if (task === 'situation-marker') return JSON.stringify(forward === 1 ? scene : { sceneCuts: [] });
     if (task === 'post') return JSON.stringify(forward === 1
-      ? { ...scene, reply: 'Let her turn the page slowly.', importance: 'critical', ideas: [{ text: 'Let the bell interrupt.' }] }
+      ? { reply: 'Let her turn the page slowly.', importance: 'critical', ideas: [{ text: 'Let the bell interrupt.' }] }
       : { reply: '', importance: 'none', sceneCuts: [] });
     const expected = data.releasedExchanges.find((item: ReleasedSegment) => item.prose === crossing);
     const check = data.sceneChecks?.find((item: { segmentId: string }) => item.segmentId === expected?.segmentId);
     return JSON.stringify({ notes: expected ? [{ text: 'The clerk handled the signal log.', lasting: true }] : [],
       ...(check && { sceneAssessments: name === 'wrong shape' ? { ignored: true } : [{ segmentId: check.segmentId,
         sceneCuts: [{ ref: check.positions[0].ref, title: 'The roof', previousTitle: 'The signal room' }] }] }) });
-  }, true);
+  }, true, true);
   try {
     await session.appendPassage(previous);
     await session.sendNarrative();
     const releasedLater = session.snapshot.source!.turns.at(-1)!;
     await vi.waitFor(() => expect(calls.filter(call => call.task === 'memory')).toHaveLength(1), { timeout: 4600 });
     expect(calls[0].task).toBe('narrative');
-    expect(calls[1].task).toBe('post');
-    expect(calls[1].data.scenePositions[0].right).toBe(crossing);
-    expect(calls[1].data.sceneWindow).toEqual({ previousEnding: previous, currentOpening: crossing });
+    expect(calls.find(call => call.task === 'situation-marker')?.data).toMatchObject({ previousEnding: previous, currentPassage: crossing,
+      scenePositions: [{ right: crossing }] });
+    expect(calls.find(call => call.task === 'post')?.data).not.toHaveProperty('scenePositions');
     expect(session.snapshot.source!.writing.at(-1)?.proposals).toHaveLength(1);
-    expect(calls[2].data).not.toHaveProperty('sceneChecks');
-    expect(JSON.stringify(calls[2].data)).not.toContain(crossing);
+    const firstMemory = calls.find(call => call.task === 'memory')!;
+    expect(firstMemory.data).not.toHaveProperty('sceneChecks');
+    expect(JSON.stringify(firstMemory.data)).not.toContain(crossing);
     await session.sendNarrative();
     await vi.waitFor(() => expect(coveredMemory(session.snapshot.source!, session.snapshot.derived).has(releasedLater.version + '/0')).toBe(true), { timeout: 4600 });
     const memories = calls.filter(call => call.task === 'memory');
     expect(memories).toHaveLength(2);
-    expect(calls.map(call => call.task)).toEqual(['narrative', 'post', 'memory', 'narrative', 'post', 'memory']);
+    expect(calls.map(call => call.task).sort()).toEqual(['memory', 'memory', 'narrative', 'narrative', 'post', 'post', 'situation-marker', 'situation-marker']);
     expect(memories[1].data.releasedExchanges[0].precedingProse).toBe(previous);
     expect(JSON.stringify(memories[1].data)).not.toContain('protected passage');
     expect(Boolean(memories[1].data.sceneChecks)).toBe(fallback);
@@ -2588,7 +2601,7 @@ test.each([
   } finally { await session.lock(); local.db.close(); }
 }, 12_000);
 
-test.each([false, true])('Post admits both full-field cuts with constrained Background: %s', async constrained => {
+test.each([false, true])('Marker reviews both full-field cuts with constrained Background: %s', async constrained => {
   const previous = 'The chair closed the hearing. ' + 'The staff put away the minutes. '.repeat(20);
   const opening = 'She walked out beside Iona. ';
   const middle = 'In her cabin she set down the papers and ' + 'watched the lights fade over the water and '.repeat(18) + 'waited.';
@@ -2599,10 +2612,11 @@ test.each([false, true])('Post admits both full-field cuts with constrained Back
   const { session, local, repo, scope } = await story(async ({ task, messages }) => {
     calls.push(task);
     if (task === 'narrative') return passage;
-    if (task !== 'post') return '{"notes":[]}';
+    if (task === 'post') return emptyPost;
+    if (task !== 'situation-marker') return '{"notes":[]}';
     sent = messages;
     return JSON.stringify({ reply: '', sceneCuts: [{ ref: 'p3', title: 'The archive' }, { ref: 'p2', title: 'The cabin' }] });
-  });
+  }, false, true);
   try {
     await session.appendPassage(previous);
     if (constrained) {
@@ -2617,25 +2631,21 @@ test.each([false, true])('Post admits both full-field cuts with constrained Back
     const data = JSON.parse(sent![1].content);
     expect(data.scenePositions).toMatchObject([{ ref: 'p1', field: 'prose', right: expect.stringContaining(opening) },
       { ref: 'p2', field: 'prose', right: expect.stringContaining('In her cabin') }, { ref: 'p3', field: 'prose', right: later }]);
-    await vi.waitFor(() => expect(session.busy('post')).toBe(false), { timeout: 4000 });
-    const trace = session.diagnostics.list().find(record => record.task === 'post')!;
-    expect(trace.outcome).toBe('admitted');
-    expect(trace.scenes).toMatchObject([{ stage: 'post', outcome: 'detected', candidates: 3, sent: 3, committed: 2 }]);
-    const diagnostic = (trace.request as { messages: [{ content: string }, { content: typeof data }] }).messages;
-    expect(diagnostic[1].content.scenePositions).toEqual(data.scenePositions);
-    expect(diagnostic[1].content.sceneWindow).toEqual(data.sceneWindow);
-    expect(trace.estimatedInput).toBe(requestTokens(JSON.stringify(wire(session.snapshot.globals.settings.model, 'post', sent!))));
-    if (constrained) {
-      expect(data.background.coverage.complete).toBe(false);
-      expect(trace.omitted).toContain('scene window beyond the request budget');
-      expect(data).not.toHaveProperty('sceneWindow');
-      expect(sent![0].content).not.toContain('sceneWindow repeats');
-    } else {
-      expect(data.sceneWindow).toEqual({ previousEnding: previous.trimEnd().slice(-550), currentOpening: passage.slice(0, 650) });
-      expect(data.sceneWindow.currentOpening).not.toContain(later);
-    }
+    await vi.waitFor(() => expect(session.busy('situation-marker')).toBe(false), { timeout: 4000 });
+    const trace = session.diagnostics.list().find(record => record.task === 'situation-marker')!;
+    expect(trace.outcome).toBe('pending review');
+    expect(trace.scenes).toMatchObject([{ stage: 'marker', outcome: 'pending', candidates: 3, sent: 3, committed: 0, provisional: 2 }]);
+    expect(trace.request).toEqual({ max_tokens: 1024, stream: false });
+    expect(trace.estimatedInput).toBe(requestTokens(JSON.stringify(wire(session.snapshot.globals.settings.model, 'situation-marker', sent!))));
+    expect(data).toMatchObject({ previousEnding: previous.trimEnd(), currentPassage: passage });
+    expect(data).not.toHaveProperty('background');
     expect(passage.indexOf(later)).toBeGreaterThan(650);
-    expect(calls).toEqual(['narrative', 'post']);
+    await vi.waitFor(() => expect(calls.toSorted()).toEqual(['narrative', 'post', 'situation-marker']));
+    const { source: retained, derived } = session.snapshot;
+    const [group] = pendingSceneGroups(retained!, derived);
+    expect(group.cuts).toEqual([]);
+    expect(resolveScenes(retained!, derived).ranges).toHaveLength(1);
+    expect(await session.reviewSceneGroup(group, sceneReviewBasis(retained!, derived, group), group.proposals!)).toBeUndefined();
     const source = await repo.source(scope);
     const [, turn] = source.turns;
     const saved = resolveScenes(source, session.snapshot.derived);
@@ -2649,18 +2659,19 @@ test.each([false, true])('Post admits both full-field cuts with constrained Back
   } finally { await session.lock(); local.db.close(); }
 });
 
-test.each(['removed', 'replaced'])('a held Post cut cannot publish after the assessed turn is %s', async change => {
+test.each(['removed', 'replaced'])('a held marker cut cannot publish after the assessed turn is %s', async change => {
   const held: { finish?: (response: string) => void } = {};
   let returned = false;
   const previous = 'The hearing ended without a verdict.';
   const passage = 'She took the night ferry alone.';
   const { session, local, repo, scope } = await story(async ({ task, messages }) => {
-    if (task !== 'post') return task === 'narrative' ? passage : '{"notes":[]}';
-    expect(JSON.parse(messages[1].content).sceneWindow).toEqual({ previousEnding: previous, currentOpening: passage });
+    if (task === 'post') return emptyPost;
+    if (task !== 'situation-marker') return task === 'narrative' ? passage : '{"notes":[]}';
+    expect(JSON.parse(messages[1].content)).toMatchObject({ previousEnding: previous, currentPassage: passage });
     const response = await new Promise<string>(resolve => { held.finish = resolve; });
     returned = true;
     return response;
-  });
+  }, false, true);
   const stale = JSON.stringify({ reply: 'Let the silence linger.', importance: 'critical', sceneCuts: [{ ref: 'p1', title: 'Night crossing' }] });
   try {
     await session.appendPassage(previous);
@@ -2671,7 +2682,7 @@ test.each(['removed', 'replaced'])('a held Post cut cannot publish after the ass
     else await session.editTurn(obsolete.version, '', 'She stayed in the hearing room.');
     held.finish!(stale);
     await vi.waitFor(() => expect(returned).toBe(true));
-    expect(session.diagnostics.list().find(trace => trace.task === 'post')?.outcome).toBe('cancelled or superseded');
+    expect(session.diagnostics.list().find(trace => trace.task === 'situation-marker')?.outcome).toBe('cancelled or superseded');
     const source = await repo.source(scope);
     expect(resolveScenes(source, session.snapshot.derived).ranges).toHaveLength(1);
     expect(source.writing).toEqual([]);
@@ -2680,7 +2691,7 @@ test.each(['removed', 'replaced'])('a held Post cut cannot publish after the ass
   } finally { held.finish?.(stale); await session.lock(); local.db.close(); }
 });
 
-test('split Memory keeps segment references local, preserves a later cut, and respects a concurrent manual decision', async () => {
+test.each(['manual precedence', 'review group'])('split Memory keeps exact positions across segments (%s)', async scenario => {
   const calls: Record<string, any>[] = [];
   const problems: unknown[] = [];
   let unlockResponse!: () => void;
@@ -2700,7 +2711,8 @@ test('split Memory keeps segment references local, preserves a later cut, and re
       expect(check.segmentId).toBe(part.segmentId);
       expect(check.positions.every((position: { field: string }) => position.field === 'prose')).toBe(true);
       if (part.part === 0) return JSON.stringify({ notes: [{ text: 'The signal was quiet.' }],
-        sceneAssessments: [{ segmentId: check.segmentId, sceneCuts: [] }] });
+        sceneAssessments: [{ segmentId: check.segmentId, sceneCuts: scenario === 'review group'
+          ? [{ ref: check.positions[0].ref, title: 'The signal desk' }] : [] }] });
       await held;
       const candidate = check.positions.find((item: { right: string }) => item.right.startsWith('🧭'));
       expect(part.prose.indexOf('🧭')).toBe(candidate.at);
@@ -2722,12 +2734,24 @@ test('split Memory keeps segment references local, preserves a later cut, and re
     expect(session.snapshot.derived.sceneObservations?.[0].assessment).toBe('omitted');
     // Save a manual boundary in a different part while the second segment is in flight.
     const earlier = long.indexOf('A lantern');
-    expect(await session.saveScene({ field: 'prose', turnId: changing.id, version: changing.version, at: earlier }, 'The lantern')).toBe(true);
+    if (scenario === 'manual precedence') {
+      expect(await session.saveScene({ field: 'prose', turnId: changing.id, version: changing.version, at: earlier }, 'The lantern')).toBe(true);
+    } else {
+      expect(session.snapshot.derived.sceneObservations?.[0].proposals).toHaveLength(1);
+      expect(resolveScenes(session.snapshot.source!, session.snapshot.derived).ranges).toHaveLength(1);
+    }
     unlockResponse();
-    await vi.waitFor(() => expect(session.snapshot.derived.sceneObservations?.[0].assessment).toBe('closed'), { timeout: 4500 });
+    await vi.waitFor(() => expect(session.snapshot.derived.sceneObservations?.[0].assessment).toBe(scenario === 'review group' ? 'pending' : 'closed'), { timeout: 4500 });
     expect(problems).toEqual([]);
     const source = session.snapshot.source!;
     const scenes = resolveScenes(source, session.snapshot.derived);
+    if (scenario === 'review group') {
+      expect(scenes.ranges).toHaveLength(1);
+      const [group] = pendingSceneGroups(source, session.snapshot.derived);
+      expect(group.proposals?.map(cut => cut.position.at)).toEqual([0, long.indexOf('🧭')]);
+      expect(group.proposals?.every(cut => cut.late?.version === protectedTurn.version)).toBe(true);
+      return;
+    }
     expect(scenes.ranges.slice(1).map(range => [range.title, range.position.at])).toEqual([
       ['The lantern', earlier], ['The observatory', long.indexOf('🧭')],
     ]);
@@ -2781,3 +2805,283 @@ test('an author mark made in the checked region wins while ordinary Memory still
     expect(session.diagnostics.list().find(trace => trace.task === 'memory')?.scenes).toMatchObject([{ committed: 0, skip: 'author decision' }]);
   } finally { resume(); await session.lock(); local.db.close(); }
 }, 12_000);
+
+test.each(['marker first', 'Post first', 'failed Post', 'failed marker', 'truncated marker', 'malformed marker'] as const)(
+  'Situation marker and Post have independent lifecycles (%s)', async order => {
+    const gate = new Map<Task, { resolve: (text: string) => void; reject: (error: Error) => void }>();
+    const calls: Task[] = [];
+    let retry = false;
+    const { session, local, repo, scope } = await story(async ({ task, messages, onUsage }) => {
+      calls.push(task);
+      if (task === 'narrative') return 'The ferry was halfway across the bay. Ada put down her badge.';
+      if (task === 'memory') return '{"notes":[]}';
+      if (task === 'post' && retry) return emptyPost;
+      if (task === 'situation-marker') {
+        expect(JSON.parse(messages[1].content).previousEnding).toBe('The gallery stood as the hearing ended.');
+        onUsage?.({ input: 150, output: 20, costUsd: 0.001 });
+      }
+      return new Promise((resolve, reject) => gate.set(task, { resolve, reject }));
+    }, false, true);
+    try {
+      await session.appendPassage('The gallery stood as the hearing ended.');
+      await session.sendNarrative();
+      const turn = session.snapshot.source!.turns.at(-1)!;
+      await vi.waitFor(() => expect(gate.size).toBe(2));
+      expect((await repo.source(scope)).turns.at(-1)).toEqual(turn);
+      const marker = gate.get('situation-marker')!;
+      const post = gate.get('post')!;
+      const result = '{"sceneCuts":[{"ref":"p1","title":"The crossing","previousTitle":"The hearing"}]}';
+      if (order === 'Post first' || order.endsWith('marker')) {
+        post.resolve(emptyPost);
+        await vi.waitFor(() => expect(session.postStatus(turn)).toBe('admitted'));
+        expect(session.snapshot.derived.sceneObservations).toBeUndefined();
+        if (order === 'failed marker') marker.reject(new Error('Synthetic transport failure'));
+        else if (order === 'truncated marker') marker.reject(new (await import('../src/provider')).IncompleteStructuredResponse());
+        else marker.resolve(order === 'malformed marker' ? '{"sceneCuts":[' : result);
+      } else {
+        marker.resolve(result);
+        await vi.waitFor(() => expect(session.snapshot.derived.sceneObservations?.[0]?.assessment).toBe('detected'), { timeout: 3500 });
+        expect(session.postStatus(turn)).toBe('unknown');
+        if (order === 'failed Post') post.reject(new Error('Synthetic Post failure'));
+        else post.resolve('{"reply":"Keep the badge in view.","importance":"critical","sceneCuts":[{"ref":"p2"}]}');
+      }
+      await vi.waitFor(() => expect(session.busy('situation-marker') || session.busy('post')).toBe(false), { timeout: 4500 });
+      const failedMarker = order.endsWith('marker');
+      const observation = session.snapshot.derived.sceneObservations![0];
+      expect(observation.assessment).toBe(order === 'malformed marker' ? 'invalid' : failedMarker ? 'failed' : 'detected');
+      expect(observation.cuts).toHaveLength(failedMarker ? 0 : 1);
+      if (order === 'failed Post') {
+        expect(session.postStatus(turn)).toBe('failed');
+        retry = true;
+        session.retryPost(turn);
+        await vi.waitFor(() => expect(session.postStatus(turn)).toBe('admitted'), { timeout: 3500 });
+      } else if (order === 'marker first') {
+        expect(session.snapshot.source!.writing.at(-1)?.text).toBe('Keep the badge in view.');
+      }
+      await session.flush();
+      const traces = session.diagnostics.list().filter(trace => trace.chain === turn.operation);
+      expect(new Set(traces.map(trace => trace.id)).size).toBe(traces.length);
+      expect(session.diagnostics.usage()['situation-marker']).toMatchObject({ attempts: 1, usd: { sum: 0.001 } });
+      expect(calls.filter(task => task === 'situation-marker')).toHaveLength(1);
+      expect(calls.filter(task => task === 'post')).toHaveLength(order === 'failed Post' ? 2 : 1);
+      await session.open(session.snapshot.globals.entries.find(entry => entry.id === scope));
+      expect(session.postStatus(turn)).toBe('admitted');
+      expect(calls.filter(task => task === 'situation-marker')).toHaveLength(1);
+    } finally {
+      for (const item of gate.values()) item.resolve(emptyPost);
+      await session.lock();
+      local.db.close();
+    }
+  });
+
+test('two retained marker calls resolve in reverse order and only affect subsequent Narrative captures', async () => {
+  const passages = ['The cab took Ada over the bridge.', 'At sunrise Ada took the witness stand.', 'She pressed a hand flat against the rail.'];
+  const marker = new Map<string, (value: string) => void>();
+  const packets: Record<string, unknown>[] = [];
+  const { session, local } = await story(async ({ task, messages }) => {
+    if (task === 'post') return emptyPost;
+    const packet = JSON.parse(messages[1].content);
+    if (task === 'situation-marker' && passages.slice(0, 2).includes(packet.currentPassage)) {
+      return new Promise(resolve => marker.set(packet.currentPassage, resolve));
+    }
+    if (task === 'situation-marker') return '{"sceneCuts":[]}';
+    packets.push(packet);
+    return passages[packets.length - 1];
+  }, false, true);
+  try {
+    await session.appendPassage('The last photograph was taken.');
+    await session.sendNarrative();
+    await session.sendNarrative();
+    await vi.waitFor(() => expect(marker.size).toBe(2));
+    marker.get(passages[1])!('{"sceneCuts":[{"ref":"p1","title":"The hearing"}]}');
+    await vi.waitFor(() => expect(session.snapshot.derived.sceneObservations?.length).toBe(1), { timeout: 3500 });
+    marker.get(passages[0])!('{"sceneCuts":[{"ref":"p1","title":"The cab"}]}');
+    await vi.waitFor(() => expect(session.snapshot.derived.sceneObservations?.length).toBe(2), { timeout: 3500 });
+    const { source, derived } = session.snapshot;
+    expect(resolveScenes(source!, derived).ranges.slice(1).map(range => [range.title, Boolean(range.late)])).toEqual([
+      ['The cab', true], ['The hearing', false],
+    ]);
+    expect(JSON.stringify(packets[1])).not.toContain('\"The cab\"');
+    expect(derived.postReceipts).toContainEqual({ version: source!.turns[2].version, predecessor: source!.turns[1].version });
+  } finally {
+    marker.forEach(resolve => resolve('{"sceneCuts":[]}'));
+    await session.lock();
+    local.db.close();
+  }
+});
+
+test('a group stays provisional when its source save fails, keeps source decisions through transfer, and supports guarded Undo', async () => {
+  const passage = 'At the stairs, Ada smiled for the last camera.\n\nAlone in the cab, she folded the speech into quarters.\n\nThe driver took the bridge.';
+  const { session, local, repo, scope } = await story(async ({ task, messages }) => {
+    if (task === 'narrative') return passage;
+    if (task === 'situation-marker') {
+      const refs = JSON.parse(messages[1].content).scenePositions;
+      const starts = ['At the stairs', 'Alone in the cab', 'The driver'];
+      return JSON.stringify({ sceneCuts: starts.map((start, index) => ({
+        ref: refs.find((ref: { right: string }) => ref.right.startsWith(start)).ref,
+        title: ['The stairs', 'The private ride', 'The bridge'][index],
+        ...(index === 1 && { previousTitle: 'The stairs' }),
+      })) });
+    }
+    return emptyPost;
+  }, false, true);
+  try {
+    await session.appendPassage('The guests wanted one more photograph.');
+    await session.sendNarrative();
+    await vi.waitFor(() => expect(pendingSceneGroups(session.snapshot.source!, session.snapshot.derived)).toHaveLength(1), { timeout: 3500 });
+    const { source, derived } = session.snapshot;
+    const [group] = pendingSceneGroups(source!, derived);
+    const basis = sceneReviewBasis(source!, derived, group);
+    const choice = { ...group.proposals![1], title: 'Ride over the bridge' };
+    const copy = copyPortableStory({ source: source!, derived });
+    expect(pendingSceneGroups({ ...copy, id: 'pending-copy' }, copy.derived!)[0].proposals?.map(item => item.position.at))
+      .toEqual(group.proposals?.map(item => item.position.at));
+    const update = repo.update.bind(repo);
+    const storage = vi.spyOn(repo, 'update').mockImplementationOnce((...args) =>
+      args[0] === sourceKey(scope) ? Promise.reject(new Error('Synthetic save failure')) : update(...args));
+    expect(await session.reviewSceneGroup(group, basis, [choice])).toBe('Couldn’t save these changes. Try again.');
+    storage.mockRestore();
+    expect(pendingSceneGroups(session.snapshot.source!, session.snapshot.derived)).toEqual([group]);
+    expect(resolveScenes(session.snapshot.source!, session.snapshot.derived).ranges).toHaveLength(1);
+    expect(await session.reviewSceneGroup(group, basis, [choice])).toBeUndefined();
+    const decided = session.snapshot.source!;
+    expect(decided.sceneMarks?.filter(mark => mark.removed)).toHaveLength(2);
+    const view = resolveScenes(decided, derived);
+    expect(view.ranges[0].baseTitle).not.toBe('The stairs');
+    expect(view.current?.baseTitle).toBe(choice.title);
+    expect(view.ranges.flatMap(range => range.spans).filter(span => span.position.version === group.version).map(span => span.text).join(''))
+      .toBe(passage);
+    const [restored] = await decodeTransfer(new Blob([encodeTransfer({ source: decided, derived })]));
+    expect(pendingSceneGroups({ ...restored, id: 'decided-copy' }, restored.derived!)).toHaveLength(0);
+    expect(await session.undoScene()).toBe(true);
+    expect(pendingSceneGroups(session.snapshot.source!, derived)).toEqual([group]);
+    const handPlaced = group.proposals![0].position;
+    expect(await session.saveScene(handPlaced, 'Manual stairs')).toBe(true);
+    expect(await session.reviewSceneGroup(group, basis, [choice])).toBe('This passage changed. Reopen the suggestions to review them.');
+    const refreshed = sceneReviewBasis(session.snapshot.source!, derived, group);
+    expect(await session.reviewSceneGroup(group, refreshed, [])).toBeUndefined();
+    expect(resolveScenes(session.snapshot.source!, derived).current?.title).toBe('Manual stairs');
+    expect(session.canUndoSceneGroup(group.id)).toBe(true);
+    await session.appendPassage('Ada drew a breath.');
+    expect(await session.undoScene()).toBe(false);
+    expect(pendingSceneGroups(session.snapshot.source!, derived)).toHaveLength(0);
+  } finally {
+    await session.lock();
+    local.db.close();
+  }
+});
+
+test.each(['provider switch', 'source navigation', 'lock', 'stop marker', 'predecessor edit'] as const)(
+  'a retained marker cannot publish after %s', async action => {
+    let settle!: (value: string) => void;
+    let signal: AbortSignal | undefined;
+    const { session, local, repo, scope } = await story(async options => {
+      if (options.task === 'narrative') return 'At dawn Ada unlocked the archives.';
+      if (options.task !== 'situation-marker') return emptyPost;
+      signal = options.signal;
+      return new Promise(resolve => { settle = resolve; });
+    }, false, true);
+    try {
+      await session.appendPassage('Ada signed the log and went home.');
+      const old = session.snapshot.source!.turns[0];
+      await session.sendNarrative();
+      await vi.waitFor(() => expect(signal).toBeDefined());
+      if (action === 'provider switch') {
+        const settings = session.snapshot.globals.settings;
+        await session.settings({ ...settings, model: { provider: 'openrouter', id: 'new-fixture' } });
+      } else if (action === 'source navigation') await session.open();
+      else if (action === 'lock') await session.lock();
+      else if (action === 'stop marker') session.cancel('situation-marker');
+      else await session.editTurn(old.version, '', 'Ada never signed the log.');
+      expect(signal!.aborted).toBe(true);
+      settle('{"sceneCuts":[{"ref":"p1","title":"Obsolete archives"}]}');
+      await vi.waitFor(() => expect(session.busy('situation-marker')).toBe(false));
+      if (action !== 'lock') expect((await repo.derived(scope)).value.sceneObservations ?? []).toEqual([]);
+    } finally {
+      settle?.('{"sceneCuts":[]}');
+      await session.lock();
+      local.db.close();
+    }
+  });
+
+test('a marker save failure leaves Narrative and visible Post intact and reports no committed cut', async () => {
+  let release!: (value: string) => void;
+  const { session, local, repo, scope } = await story(async ({ task }) => {
+    if (task === 'narrative') return 'The ferry was halfway across.';
+    if (task === 'situation-marker') return new Promise(resolve => { release = resolve; });
+    return '{"reply":"I would keep the crossing quiet.","importance":"critical"}';
+  }, false, true);
+  try {
+    await session.appendPassage('The hearing ended.');
+    await session.sendNarrative();
+    await vi.waitFor(() => expect(session.snapshot.source?.writing.at(-1)?.text).toBe('I would keep the crossing quiet.'));
+    const update = repo.update.bind(repo);
+    const failed = vi.spyOn(repo, 'update').mockImplementation((...args) => args[0] === derivedKey(scope)
+      ? Promise.reject(new Error('Synthetic derived save failure')) : update(...args));
+    release('{"sceneCuts":[{"ref":"p1","title":"The crossing"}]}');
+    await vi.waitFor(() => expect(session.busy('situation-marker')).toBe(false), { timeout: 3500 });
+    failed.mockRestore();
+    expect(session.snapshot.error).toBe('');
+    expect(session.snapshot.source?.turns.at(-1)?.prose).toBe('The ferry was halfway across.');
+    expect(session.postStatus(session.snapshot.source!.turns.at(-1)!)).toBe('admitted');
+    expect(resolveScenes(session.snapshot.source!, session.snapshot.derived).ranges).toHaveLength(1);
+    expect(session.diagnostics.list().find(trace => trace.task === 'situation-marker')).toMatchObject({
+      outcome: 'local save failed', scenes: [{ sent: 1, committed: 0, skip: 'save failed' }],
+    });
+  } finally {
+    release?.('{"sceneCuts":[]}');
+    await session.lock();
+    local.db.close();
+  }
+});
+
+test('the retained marker uses the authorized Custom wire settings and revocation cancels its response', async () => {
+  const storage = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
+  });
+  const local = await LocalDatabase.open(id());
+  const repo = await Repository.create(local, 'synthetic custom marker');
+  const endpoint = 'https://marker-test.invalid/story/chat/completions';
+  const requests: { url: string; init?: RequestInit; body: ReturnType<typeof wire> }[] = [];
+  let resume!: () => void;
+  const held = new Promise<void>(resolve => { resume = resolve; });
+  const complete = createCompletion(async (participating, init) => {
+    const body = JSON.parse(String(init?.body)) as ReturnType<typeof wire>;
+    requests.push({ url: String(participating), init, body });
+    if (body.max_tokens === 1024) await held;
+    const content = body.stream ? 'At dawn Ada opened the archive.' : body.max_tokens === 1024 ? '{"sceneCuts":[{"ref":"p1"}]}' : emptyPost;
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
+  });
+  const session = new Session(repo, await repo.globals(), await repo.read<Activity>(activityKey), complete);
+  try {
+    await session.create('The archive', 'story');
+    await session.appendPassage('Ada closed the ledger and went home.');
+    const settings = session.snapshot.globals.settings;
+    await session.settings({ ...settings, model: { provider: 'custom', id: 'chosen-marker-model',
+      parameters: { temperature: 0.4, reasoning: { enabled: false } } },
+      custom: { baseUrl: 'https://marker-test.invalid/story', key: 'fixture-custom-marker-key', binding: id() } });
+    await session.sendNarrative();
+    expect(requests).toHaveLength(0);
+    expect(session.authorizeSavedCustom(endpoint)).toBe('');
+    await session.sendNarrative();
+    await vi.waitFor(() => expect(requests).toHaveLength(3));
+    const marker = requests.find(request => request.body.max_tokens === 1024)!;
+    expect(marker.url).toBe(endpoint);
+    expect(marker.body).toMatchObject({ model: 'chosen-marker-model', stream: false, temperature: 0.4, reasoning: { enabled: false } });
+    expect(new Headers(marker.init?.headers).get('authorization')).toBe('Bearer fixture-custom-marker-key');
+    session.revokeCustom(endpoint);
+    expect(marker.init?.signal?.aborted).toBe(true);
+    resume();
+    await vi.waitFor(() => expect(session.busy('situation-marker')).toBe(false));
+    expect(session.snapshot.derived.sceneObservations).toBeUndefined();
+    expect(requests).toHaveLength(3);
+  } finally {
+    resume();
+    await session.lock();
+    local.db.close();
+    vi.unstubAllGlobals();
+  }
+});

@@ -1,4 +1,4 @@
-import { remapSceneObservation, remapSceneSummary, resolveScenes, sceneBasis } from './scenes';
+import { remapSceneObservation, remapSceneSummary, resolveScenes, retainedSceneObservation, sceneBasis } from './scenes';
 import { resolveBackgroundReference } from './background';
 import { makeVault, unlockVault, VaultCipher } from './crypto';
 import { decodeHeader, decodeRecord, encodeHeader, encodeRecord, type WireEnvelope, type WireHeader } from './recordWire';
@@ -66,9 +66,13 @@ const message = z.object({ id: tag, kind: z.enum(['author', 'partner', 'epoch', 
 const sceneCut = z.object({ id: tag, position: scenePosition, title: z.string().max(100).optional(), previousTitle: z.string().max(100).optional(),
   late: z.object({ version: tag, turnId: tag, message: tag.optional() }).optional(),
   planMatch: z.object({ id: tag, revision: tag }).optional() });
-const sceneMark = sceneCut.extend({ revision: tag, removed: z.literal(true).optional(), suppresses: z.array(scenePosition).optional(), preview: z.string().max(95).optional() });
+const sceneMark = sceneCut.extend({ group: tag.optional(), previousStart: scenePosition.optional(), revision: tag, removed: z.literal(true).optional(), suppresses: z.array(scenePosition).optional(), preview: z.string().max(95).optional() });
 const sceneObservation = z.object({ id: tag, version: tag, predecessor: tag.optional(),
-  assessment: z.enum(['budget', 'omitted', 'invalid', 'continues', 'detected', 'partial', 'closed']).optional(), cuts: z.array(sceneCut).max(14) });
+  assessment: z.enum(['budget', 'omitted', 'invalid', 'continues', 'detected', 'partial', 'failed', 'pending', 'closed']).optional(), cuts: z.array(sceneCut).max(14),
+  proposals: z.array(sceneCut).max(14).optional(), overflow: z.literal(true).optional(),
+}).refine(item => (!item.proposals || new Set(item.proposals.map(cut => cut.id)).size === item.proposals.length &&
+  item.proposals.every(cut => cut.position.version === item.version)) &&
+  (item.assessment !== 'pending' || !item.cuts.length && (item.proposals?.length ?? 0) >= 2));
 const sceneSummary = z.object({ id: tag, basis: z.object({ start: scenePosition, end: scenePosition, versions: z.array(tag) }), text: z.string().max(1200), title: z.string().max(100).optional() });
 const transferSchema = z.object({
   sceneSummaryEdits: z.array(sceneSummary).optional(),
@@ -100,6 +104,7 @@ const transferSchema = z.object({
 });
 const memorySchema = z.object({
   sceneObservations: z.array(sceneObservation).optional(),
+  postReceipts: z.array(z.object({ version: tag, predecessor: tag.optional() })).optional(),
   sceneSummaries: z.array(sceneSummary).optional(),
   batches: z.array(z.object({
     sources: z.array(tag), operation: tag.optional(), notes: z.array(text), dependencies: z.array(tag).optional(),
@@ -127,12 +132,13 @@ function snapshotStory({ source, derived }: PortableStory, strict = false): z.in
       return range && JSON.stringify(sceneBasis(range)) === JSON.stringify(summary.basis);
     }),
     sceneObservations: derived.sceneObservations?.filter(item => source.turns.some((turn, index) => turn.version === item.version && item.predecessor === source.turns[index - 1]?.version)),
+    postReceipts: derived.postReceipts?.filter(item => retainedSceneObservation(source, item)),
     batches: compatibleBatches(source, derived), fields: foundationFields(source, derived),
     summary: derived.summary && { ...derived.summary, current: derived.summary.revision === currentSummaryRevision(source, derived) },
   } };
   const result = backupStorySchema.parse(raw);
   if (strict) {
-    if (derived && Object.keys(derived).some(key => !['batches', 'rebuilding', 'rebuildId', 'fields', 'summary', 'sceneObservations', 'sceneSummaries', 'timingMatches'].includes(key))) {
+    if (derived && Object.keys(derived).some(key => !['batches', 'rebuilding', 'rebuildId', 'fields', 'summary', 'sceneObservations', 'sceneSummaries', 'timingMatches', 'postReceipts'].includes(key))) {
       throw new Error('Saved Memory contains fields outside the portable contract.');
     }
     const { id: _id, ...savedSource } = raw.source;
@@ -166,7 +172,14 @@ function restoreStory({ source, memory }: z.infer<typeof backupStorySchema>): Tr
   if (!memory) return story;
   const derived: Derived = {
     sceneSummaries: memory.sceneSummaries?.map(summary => remapSceneSummary(summary, assign)),
-    sceneObservations: memory.sceneObservations?.map(item => remapSceneObservation(item, assign)),
+    sceneObservations: memory.sceneObservations?.map(item => remapSceneObservation(item, assign)).filter(item => {
+      if (!retainedSceneObservation(withId, item)) return false;
+      const scenes = resolveScenes(withId, { batches: [] });
+      return !item.proposals || item.proposals.every(cut => scenes.valid(cut.position)) &&
+        item.proposals.every((cut, index, list) => !index || scenes.compare(list[index - 1].position, cut.position) < 0);
+    }),
+    postReceipts: memory.postReceipts?.map(item => ({ version: assign(item.version), predecessor: item.predecessor && assign(item.predecessor) }))
+      .filter(item => retainedSceneObservation(withId, item)),
     fields: memory.fields && { ...memory.fields, background: memory.fields.background && {
       parts: memory.fields.background.parts.map(({ id, revision }) => ({ id: assign(id), revision: assign(revision) })),
       brief: memory.fields.background.brief && assign(memory.fields.background.brief),
@@ -194,7 +207,7 @@ function encode(value: unknown, secrets: (string | undefined)[]) {
 }
 
 function expandedStory({ source, derived }: PortableStory) {
-  return usesSceneAuthority(source) || derived?.sceneObservations !== undefined || derived?.sceneSummaries !== undefined;
+  return usesSceneAuthority(source) || derived?.sceneObservations !== undefined || derived?.sceneSummaries !== undefined || derived?.postReceipts !== undefined;
 }
 
 function jsonStory(story: PortableStory) {

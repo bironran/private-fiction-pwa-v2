@@ -104,6 +104,7 @@ test.each(scenarios)('$task with $length context admits an intercepted response 
   const followUpResponse = JSON.stringify({ reply: '', ideas: scenario.followUp?.ideas.map(text => ({ text, type: 'plot' })) });
   const complete = createCompletion(async (_url, init) => {
     const body = JSON.parse(String(init?.body)) as ReturnType<typeof wire>;
+    if (body.max_tokens === 1024) return Response.json({ choices: [{ finish_reason: 'stop', message: { content: '{"sceneCuts":[]}' } }] });
     requests.push(body);
     const content = body.stream ? 'Iona wound the loose rope around her wrist and waited.'
       : responseDelivered ? followUpResponse : response;
@@ -136,7 +137,7 @@ test.each(scenarios)('$task with $length context admits an intercepted response 
     expect(request).toMatchObject({ model: 'google-gemma-4-31b-it', reasoning: { enabled: false }, stream: false, max_tokens: 8192 });
     const [system, user] = request.messages.map(message => message.content);
     const data = JSON.parse(user);
-    const ending = scenario.task === 'post' ? [discussion, 'currentAuthor', 'sceneWindow'] : [discussion, 'currentAuthor'];
+    const ending = [discussion, 'currentAuthor'];
     expect(Object.keys(data).slice(-ending.length)).toEqual(ending);
     expect(data[discussion].filter((item: { speaker: string }) => item.speaker !== 'epoch').at(-1)).toMatchObject({ speaker: 'partner', text: scenario.prior ?? futureReferent });
     expect(data.currentAuthor).toBe(scenario.author);
@@ -261,6 +262,7 @@ describe.each(['Discuss', 'combined submission'] as const)('%s idea commands', s
     if (scenario.otherProposal) response.changes = [{ kind: 'next', text: 'Linger on the bridge for one more beat.' }];
     const requests: { task: Task; data: Record<string, unknown>; savedIdeas: number; receipts: number }[] = [];
     const complete: Completion = async ({ task, messages }) => {
+      if (task === 'situation-marker') return '{"sceneCuts":[]}';
       const { ideas, receipts } = await repo.source(scope);
       const data = JSON.parse(messages[1].content);
       requests.push({ task, data, savedIdeas: ideas.length, receipts: receipts.length });

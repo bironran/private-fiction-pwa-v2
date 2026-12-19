@@ -1,3 +1,4 @@
+import { situationMarkerPacket } from './situationMarker';
 import type { ClosingEvidence, SceneCheck } from './scenes';
 import { activeIdeas as selectedActiveIdeas, directorSample } from './ideaTiming';
 import { creativeBackground, historicalBackgroundGuide, type BackgroundCoverage } from './backgroundPrompts';
@@ -244,25 +245,11 @@ function participationInstructions(gate: PostGate) {
   return `${conversation} For a nonempty reply provide a top-level importance field. Rate the reply's value to the author as none (nothing useful), trivial (filler), worthwhile (a small meaningful reaction), interesting (a distinctive contribution), important (particularly valuable now), or critical (needs immediate attention). Leave reply empty when conversation would add nothing. You can still offer an idea. ${ideas}`;
 }
 
-const sceneCriteria = ' When scenePositions are supplied, always include sceneCuts, even with no reply or ideas. Compare the end of the preceding passage with the opening, then look inside the new passage. Think like a fiction editor. Start a scene at the earliest supplied position establishing a substantially different setting after a jump, a meaningful time skip, a shift from public performance to private interaction, or a new activity after an encounter ends. Silent travel can itself begin a scene. Neither a new encounter nor dialogue is required. The same viewpoint and tension can continue across a break. Keep an uninterrupted exchange together through doorways, pauses and speaker changes. Do not split one continuous journey into stages without a new dramatic situation. Ignore predictions, plans and recalled events. If evidence is weak, return []. Use listed refs once each. Name the new scene only if clear. For an unnamed preceding scene give a short concrete previousTitle grounded in past prose. Do not announce the break in your reply.';
-const sceneExamples = ' New encounter example: {"sceneCuts":[{"ref":"p1","previousTitle":"The hearing","title":"The night ferry"}],"importance":"worthwhile","reply":"The silence gives her room to think.","ideas":[]}. Continuation example: {"sceneCuts":[],"importance":"none","reply":"","ideas":[]}.';
-const windowGuidance = ' sceneWindow repeats the adjacent retained passages for the initial comparison. Compare previousEnding with currentOpening, then inspect the full current passage for any internal start. Use only refs in scenePositions for cuts. The window carries prose evidence only.';
-
-function adjacentSceneWindow(source: Source) {
-  const previous = source.turns.at(-2);
-  const current = source.turns.at(-1);
-  if (!previous || !current) return;
-  const retained = (turn: Source['turns'][number]) =>
-    turn.mode === 'write' && turn.input ? [turn.input, turn.prose].filter(Boolean).join('\n\n') : turn.prose;
-  const previousEnding = retained(previous).slice(-550).replace(/^[\uDC00-\uDFFF]/u, '');
-  const currentOpening = retained(current).slice(0, 650).replace(/[\uD800-\uDBFF]$/u, '');
-  if (previousEnding.trim() && currentOpening.trim()) return { previousEnding, currentOpening };
-}
-
 export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Source, derived: Derived, input?: Drafts['retry'], current?: Message, extra?: unknown,
   context?: { post?: PostGate; observation?: string; revision?: EditorialRequest; revisionTurn?: string; currentViewpoint?: string; briefCandidate?: BriefCandidate;
     adaptationDiscussion?: { coverage: string; sections: { title: string; text: string }[] }; backgroundBudget?: number; characterBackground?: boolean;
     systemPromptVersion?: SystemPromptVersion }): Packet {
+  if (task === 'situation-marker') return situationMarkerPacket(source, derived, source.turns.at(-1), context?.backgroundBudget).packet;
   const version = context?.systemPromptVersion ?? resolveSystemPromptVersion(undefined);
   const instructions = task === 'narrative' && source.kind === 'story' ? savedWritingInstructions(source.writingInstructions) : undefined;
   const omitted: string[] = [];
@@ -409,7 +396,7 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
       provenance, proposalEnvelope, setup ? '' : ideaProposals, changeProposals, generator ? openingProposal : nextProposal, opportunity,
       task === 'post' && current ? 'When a linked retention request needs clarification, set importance to "critical" so the author sees the question.' : '',
       setup ? '' : ideaClassification,
-      setup ? '' : 'Discuss future scenes naturally. Exploring “what if” can stay in conversation. When the writer asks to remember something for the next scene, propose an ordinary idea with start "next-scene". A future plan is a possibility until supported by retained prose. A Director instruction temporarily guides how to tell the passage. Only one can be active. A new instruction replaces it entirely. Include any old wording the author wants to keep in the proposed replacement and explain the change. Use role "director" and duration "few-turns" by default. Suggest Foundation for lasting guidance and the next action for a single reply. For a successor use replace with the exact activeDirector ID. For a wording edit use target. Proposals require review. Never claim an activation or save without an app receipt.',
+      setup ? '' : 'Discuss future scenes naturally. Exploring “what if” can stay in conversation. When the writer asks to remember something for the next scene or when the situation changes, propose an ordinary idea with start "next-scene". A future plan is a possibility until supported by retained prose. A Director instruction temporarily guides how to tell the passage. Only one can be active. A new instruction replaces it entirely. Include any old wording the author wants to keep in the proposed replacement and explain the change. Use role "director" and duration "few-turns" by default. Suggest Foundation for lasting guidance and the next action for a single reply. For a successor use replace with the exact activeDirector ID. For a wording edit use target. Proposals require review. Never claim an activation or save without an app receipt.',
     ].filter(Boolean).join(' ');
     const linked = source.ideas.find(idea => idea.id === current?.idea);
     const ideaData = (idea: Idea) => savedIdea(idea, active, bounded('part of saved idea', idea.text, 2000));
@@ -448,30 +435,9 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
   }
   if (task === 'narrative' || task === 'post' || task === 'discuss' || task === 'brainstorm') {
     const budget = context?.backgroundBudget ?? fallbackBackgroundInputBudget;
-    let windowOffset: number | undefined;
-    const postExtras = task === 'post' ? extra as { scenePositions?: unknown[]; waiting?: unknown[]; plans?: unknown[]; sceneNamed?: boolean } | undefined : undefined;
-    if (postExtras?.scenePositions?.length) {
-      const instruction = sceneCriteria + sceneExamples;
-      const preceding = source.turns.at(-2);
-      const precedingSceneProse = preceding && (accumulated ? !accumulated.recent.some(row => row.version === preceding.version && row.prose.trim()) : !recent.at(-2)?.prose.trim())
-        ? (preceding.prose || (preceding.mode === 'write' ? preceding.input : '')).slice(-1500) : undefined;
-      const packet = { ...(data as Record<string, unknown>), scenePositions: postExtras.scenePositions, precedingSceneProse, precedingSceneNamed: postExtras.sceneNamed };
-      if (requestTokens(JSON.stringify(prepared(system + instruction, packet).messages)) + 768 <= budget) {
-        windowOffset = system.length + sceneCriteria.length;
-        system += instruction;
-        data = packet;
-      } else omitted.push('scene detection positions beyond the request budget');
-    }
-    if (postExtras?.plans?.length && (data as Record<string, unknown>).scenePositions) {
-      const guidance = ' Only while detecting an actual break, compare its new retained events with plannedScenes. Include planMatch {id, quote, reason} inside the cut only for one specific match. Quote exact words from the right of its supplied scenePosition. A future promise, casual mention, or title equality alone is insufficient. Plans never guide prose or the visible reply.';
-      const candidate = { ...(data as Record<string, unknown>), plannedScenes: postExtras.plans };
-      if (requestTokens(JSON.stringify(prepared(system + guidance, candidate).messages)) + 768 <= budget) {
-        system += guidance;
-        data = candidate;
-      } else omitted.push('planned scenes beyond the detection budget');
-    }
+    const postExtras = task === 'post' ? extra as { waiting?: unknown[] } | undefined : undefined;
     if (postExtras?.waiting?.length) {
-      const instruction = ' waitingIdeas are dormant possibilities supplied only to detect a timing opportunity. Never use them as active direction or quote them in your reply. A theory, hope or planned journey does not establish a change. Return optional timingMatches with an exact idea from waitingIdeas, evidence "newestExchange" for the last retained entry in recent or an exact scenePositions reference, and a short reason grounded in the retained passage. Omit uncertain matches.';
+      const instruction = ' waitingIdeas are dormant possibilities supplied only to detect a timing opportunity. Never use them as active direction or quote them in your reply. A theory, hope or planned journey does not establish a change. Return optional timingMatches with an exact idea from waitingIdeas, evidence "newestExchange" for the last retained entry in recent, and a short reason grounded in the retained passage. Omit uncertain matches.';
       const packet = { ...(data as Record<string, unknown>), waitingIdeas: postExtras.waiting };
       if (requestTokens(JSON.stringify(prepared(system + instruction, packet).messages)) + 768 <= budget) {
         system += instruction;
@@ -499,18 +465,6 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
       const { writingDiscussion, workingDiscussion, currentAuthor, ...reference } = material.data;
       data = { ...reference, writingDiscussion, workingDiscussion, currentAuthor };
     } else data = material.data;
-    // Duplicate evidence only after the normal selection of background, plans and timing data.
-    if (windowOffset !== undefined && material.system.startsWith(system)) {
-      const sceneWindow = adjacentSceneWindow(source);
-      if (sceneWindow) {
-        const instructions = material.system.slice(0, windowOffset) + windowGuidance + material.system.slice(windowOffset);
-        const candidate = prepared(instructions, { ...(data as Record<string, unknown>), sceneWindow }, accumulated?.context);
-        if (requestTokens(JSON.stringify(candidate.messages)) + 768 <= budget) {
-          return { ...candidate, background: material.background };
-        }
-        omitted.push('scene window beyond the request budget');
-      }
-    }
     return { ...prepared(material.system, data, accumulated?.context), background: material.background };
   }
   return prepared(system, data, accumulated?.context);

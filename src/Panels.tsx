@@ -369,7 +369,7 @@ function PartnershipPanel({ session, close, source }: Props & { source: Source }
 }
 
 const traceNames: Record<Trace['task'], string> = {
-  narrative: 'Write', post: 'Coauthor reaction', discuss: 'Discuss', brainstorm: 'Brainstorm',
+  narrative: 'Write', post: 'Coauthor reaction', 'situation-marker': 'Situation marker', discuss: 'Discuss', brainstorm: 'Brainstorm',
   summary: 'Brainstorm summary', memory: 'Automatic memory', foundation: 'Foundation extraction', 'background-analysis': 'Background analysis',
   'instruction-analysis': 'Analyze instructions', 'connection-test': 'Connection test',
 };
@@ -430,6 +430,7 @@ function DiagnosticsPanel({ panel, session, close, previewWorkspace }: Props & {
       {estimate ? <>
         <p><strong>{traceNames[estimate.task]}</strong> · about {estimate.estimatedTokens.toLocaleString()} input tokens</p>
         <dl>{estimate.rows.map(row => <div key={row.label}><dt>{row.label}</dt><dd>{row.tokens ? `Included · about ${row.tokens.toLocaleString()} tokens` : 'Not included'}</dd></div>)}</dl>
+        {estimate.task === 'narrative' && <p>After an eligible reply is saved, the Situation marker uses a separate request with adjacent retained prose.</p>}
         {estimate.omitted.length > 0 && <p>Omitted context · {estimate.omitted.join(', ')}</p>}
       </> : <p>Preview unavailable.</p>}
     </section> : <div className="diagnostic-layout">
@@ -486,12 +487,12 @@ function DiagnosticsPanel({ panel, session, close, previewWorkspace }: Props & {
             {record.post.ideas?.length ? <p>Idea types · {record.post.ideas.map(idea => idea.type ? `${idea.type} → ${idea.scope}` : `unclassified (${idea.provenance} type)`).join(', ')}</p> : null}
           </details>}
           {record.scenes?.map((assessment, index) => <p key={index}>
-            {assessment.stage === 'post' ? 'Post' : 'Memory'} · {assessment.committed
-              ? `${assessment.committed} ${assessment.stage === 'memory' ? 'late ' : ''}scene ${assessment.committed === 1 ? 'change' : 'changes'} saved`
-              : assessment.skip || assessment.outcome === 'budget' ? `Assessment skipped · ${assessment.skip ?? 'budget'}`
-                : assessment.outcome === 'continues' ? 'Scene continues' : `Scene assessment ${assessment.outcome.replaceAll('-', ' ')}`}
-            {assessment.turn && ` · Turn ${assessment.turn}`} · {assessment.sent}/{assessment.candidates} positions sent · {assessment.invalid} invalid
-            {assessment.committed > 0 && ` · Parsed ${assessment.outcome}`}
+            {assessment.stage === 'review' ? 'Author review' : assessment.stage === 'marker' ? 'Situation marker' : 'Memory'} · {assessment.disposition ??
+              (assessment.provisional ? `${assessment.provisional} awaiting review` : assessment.committed
+                ? `${assessment.committed} situation ${assessment.committed === 1 ? 'change' : 'changes'} saved`
+                : assessment.outcome === 'continues' ? 'Situation continues' : assessment.outcome.replaceAll('-', ' '))}
+            {assessment.skip && ` · ${assessment.skip}`}{assessment.turn && ` · Turn ${assessment.turn}`}
+            {' '}{assessment.sent}/{assessment.candidates} positions sent · {assessment.invalid} invalid
           </p>)}
           {record.timingNormalization?.map(item => <p key={item.index}>Idea {item.index + 1} · Timing {item.code}</p>)}
           {record.detail && <p className="warning">{record.detail}</p>}

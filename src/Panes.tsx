@@ -1,6 +1,7 @@
+import { SituationReview } from './SituationReview';
 import { ideaTimingStatus, projectActivations, proposalPresentation, resolveSceneLink, timingOptions } from './ideaTiming';
 import { SceneMemory } from './SceneMemory';
-import { resolveScenes, sceneElementId, type PlannedScene, type SceneMark, type ScenePosition, type SceneRange, type SceneReference } from './scenes';
+import { pendingSceneGroups, retainedSceneObservation, resolveScenes, sceneElementId, type PlannedScene, type SceneMark, type ScenePosition, type SceneRange, type SceneReference } from './scenes';
 import { backgroundProposalCurrent, resolveBackgroundReference } from './background';
 import { BackgroundReference, backgroundStatus, type BackgroundPanel, type FoundationView } from './BackgroundPane';
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
@@ -165,9 +166,9 @@ export function StoryPane({ session, source, active, open, sceneBack, sceneBackL
     return <>{cuts.map(cut => {
       const preceding = text.slice(offset, cut.position.at);
       offset = cut.position.at;
-      return <Fragment key={cut.id}>{preceding}<span className={`scene-divider${/\n\s*$/u.test(preceding) ? ' paragraph' : ''}`} aria-label={cut.title || 'Scene boundary'}
+      return <Fragment key={cut.id}>{preceding}<span className={`scene-divider${(!preceding.trim() || /\n\s*$/u.test(preceding)) ? ' paragraph' : ''}`} aria-label={cut.baseTitle || 'Situation change'}
         role="separator" id={sceneElementId(cut.position)}><button type="button" className="scene-edit-target"
-          aria-label={`Edit scene · ${cut.title}`} data-title={cut.title}
+          aria-label={`Edit situation · ${cut.title}`} data-title={cut.baseTitle}
           onClick={() => open({ kind: 'scene', mark: markForScene(source, cut) })} /></span></Fragment>;
     })}{text.slice(offset)}</>;
   }
@@ -192,7 +193,7 @@ export function StoryPane({ session, source, active, open, sceneBack, sceneBackL
     </details>;
   }
   return <section className={`pane story ${active ? 'mobile-active' : ''}`} aria-label="Story" data-testid="story-pane">
-    <header className="pane-heading"><h2 className="eyebrow">Story</h2>{sceneBack && <button type="button" onClick={sceneBack}>{sceneBackLabel ?? 'Back to scenes'}</button>}<button type="button" onClick={() => open({ kind: 'passage' })}>Add passage</button></header>
+    <header className="pane-heading"><h2 className="eyebrow">Story</h2>{sceneBack && <button type="button" onClick={sceneBack}>{sceneBackLabel ?? 'Back to situations'}</button>}<button type="button" onClick={() => open({ kind: 'passage' })}>Add passage</button></header>
     <Reading session={session} pane="story" active={active} className="story-reading"
       transcript={{ entry: stream?.id ?? latestTurn?.version, streamText: stream?.text, endOnNewEntry: !generated }}>
       {!source.turns.length && !stream && <div className="empty-reading"><h2>The first page</h2><p>Write a passage, give Coauthor an instruction, or add your own prose.</p></div>}
@@ -277,9 +278,9 @@ function ProposalCard({ proposal, source, session, open, old }: { proposal: Prop
   if (receipt?.selection === 'rejected') return <div className="compact-card">Proposal dismissed</div>;
   if (receipt && idea?.state === 'later' && idea.timing) {
     const timing = idea.timing;
-    const label = timing.kind === 'next-scene' ? timing.automatic ? 'Scheduled for next scene' : 'Saved for next scene' : timing.kind === 'this-scene' ? 'Saved for this scene' :
+    const label = timing.kind === 'next-scene' ? timing.automatic ? 'Scheduled for the next change' : 'Ask me when the situation changes' : timing.kind === 'this-scene' ? 'Saved for this situation' :
       timing.kind === 'maybe' ? 'Saved for someday' : timing.kind === 'later-story' ? 'Saved for later' :
-        `${timing.automatic ? 'Scheduled in' : 'Saved for'} ${source.plannedScenes?.find(plan => plan.id === timing.planId)?.title ?? timing.description ?? 'an upcoming scene'}`;
+        `${timing.automatic ? 'Scheduled in' : 'Saved for'} ${source.plannedScenes?.find(plan => plan.id === timing.planId)?.title ?? timing.description ?? 'an upcoming situation'}`;
     return <article className="compact-card scheduled-receipt">
       <strong>{label} · {ideaDurations[idea.duration ?? 'permanent']}</strong><p>{idea.text}</p>
       <div className="actions"><button type="button" onClick={() => open({ kind: 'idea', idea })}>Edit</button>
@@ -349,13 +350,14 @@ export function ConversationPane({ session, source, active, open, workspace, jum
   const brainstorm = workspace === 'brainstorm';
   const sceneView = resolveScenes(source, derived);
   const late = brainstorm ? '' : sceneView.ranges.filter(scene => scene.automatic && scene.late).map(scene => scene.id).join(' ');
+  const groups = brainstorm ? [] : pendingSceneGroups(source, derived);
   const discovery = session.latestLateSceneDiscovery;
   const lastAnnouncement = useRef(discovery);
   const [announcement, announce] = useState('');
   useEffect(() => {
     if (brainstorm || !discovery || discovery === lastAnnouncement.current) return;
     lastAnnouncement.current = discovery;
-    announce(discovery.count === 1 ? 'Scene change detected late.' : `${discovery.count} scene changes detected late.`);
+    announce(discovery.count === 1 ? 'Earlier situation change detected.' : 'Earlier situation changes available.');
     const clear = setTimeout(() => announce(''), 2200);
     return () => { clearTimeout(clear); announce(''); };
   }, [brainstorm, discovery]);
@@ -401,6 +403,17 @@ export function ConversationPane({ session, source, active, open, workspace, jum
   }
   if (!brainstorm) {
     const turnOrder = new Map(source.turns.map((turn, index) => [turn.version, index]));
+    for (const group of derived.sceneObservations ?? []) {
+      if (group.assessment !== 'pending' || !group.proposals?.length || !retainedSceneObservation(source, group) || !sceneJump) continue;
+      const turn = source.turns.find(item => item.version === group.version)!;
+      const late = group.proposals[0].late;
+      const place = messages.find(message => message.id === (late?.message ?? turn.discussion)) ??
+        messages.findLast(message => (turnOrder.get(message.post ?? message.anchor?.version ?? '') ?? -1) <
+          (turnOrder.get(late?.version ?? group.version) ?? turnOrder.get(group.version)!));
+      const key = place?.id ?? '';
+      reactions.set(key, [...reactions.get(key) ?? [], <SituationReview key={group.id} group={group}
+        source={source} session={session} pending={groups.includes(group)} jump={sceneJump} />]);
+    }
     for (const [index, scene] of sceneView.ranges.entries()) {
       if (!scene.automatic || index === 0) continue;
       const turn = source.turns.find(turn => turn.version === scene.position.version);
@@ -422,33 +435,22 @@ export function ConversationPane({ session, source, active, open, workspace, jum
         const origin = resolveSceneLink(sceneView, idea.timing?.origin);
         return origin && sceneView.ranges[sceneView.ranges.indexOf(origin) + 1]?.id === scene.id;
       });
-      const viewScene = (event: React.MouseEvent<HTMLButtonElement>) => {
-        const menu = event.currentTarget.closest('details');
-        if (menu) menu.open = false;
-        sceneJump?.(scene.position, event.currentTarget);
-      };
-      reactions.set(key, [...(reactions.get(key) ?? []), <aside className="card scene-change-card" key={scene.id}>
-        <strong>{discovery ? 'Scene change detected late' : 'Scene change detected'}</strong>
-        {discovery ? <>
-          <p>{scene.title} began at Turn {turnOrder.get(turn.version)! + 1}, after {previous.title}.</p>
-          <p className="muted">Memory found this break while reviewing an earlier passage. Your writing hasn’t changed.</p>
-        </> : <p>Previous scene · {previous.title}<br />{scene === sceneView.current ? 'Now' : 'New scene'} · {scene.title}</p>}
+      reactions.set(key, [...(reactions.get(key) ?? []), <aside className="card scene-change-card" key={scene.id} aria-label={discovery ? 'Earlier situation change detected' : 'Situation changed'}>
+        <strong>{discovery ? 'Earlier situation change detected' : 'Situation changed'}</strong>
+        <p>{discovery && `Turn ${turnOrder.get(turn.version)! + 1} · `}{scene.title}
+          {scene.previousTitle && <><br />Previous · {previous.title}</>}</p>
         {scene.suggestedPlan && <p>Possible match · {scene.suggestedPlan.title}</p>}
         <div className="actions">
-          {discovery && <button className="outline" type="button" data-scene-jump={scene.id} onClick={viewScene}>View in story</button>}
-          <button type="button" disabled={session.readOnly} onClick={() => open({ kind: 'scene', mark })}>Edit scene</button>
+          <button className="outline" type="button" data-scene-jump={scene.id} onClick={event => sceneJump?.(scene.position, event.currentTarget)}>View in story</button>
+          <button type="button" disabled={session.readOnly} onClick={() => open({ kind: 'scene', mark })}>Adjust</button>
+          <button type="button" disabled={session.readOnly} onClick={() => void session.saveScene(undefined, '', mark)}>Undo</button>
           {timingReview && <button type="button" onClick={() => reviewTiming?.(timingReview.id)}>Review timing</button>}
-          <details className="turn-menu"><summary aria-label={`Actions for scene ${scene.title}`} data-scene-jump={discovery ? undefined : scene.id}>···</summary>
+          <details className="turn-menu"><summary aria-label={`Actions for situation ${scene.title}`}>···</summary>
             <div className="turn-actions">
-              <button type="button" disabled={session.readOnly} onClick={() => open({ kind: 'scene', mark: markForScene(source, previous), rename: true })}>Rename previous scene</button>
-              {!discovery && <button type="button" onClick={event => {
-                const menu = event.currentTarget.closest('details')!;
-                menu.open = false;
-                sceneJump?.(scene.position, menu.querySelector('summary')!);
-              }}>View in story</button>}
+              <button type="button" disabled={session.readOnly} onClick={() => open({ kind: 'scene', mark: markForScene(source, previous), rename: true })}>Rename previous situation</button>
               {(scene.plan || sceneView.plans.length > 0) && <button type="button" disabled={session.readOnly}
-                onClick={() => open({ kind: 'scene-link', reference: scene })}>{scene.plan ? 'Unlink planned scene…' : 'Link planned scene…'}</button>}
-              <button type="button" disabled={session.readOnly} onClick={() => open({ kind: 'scene', mark, remove: true })}>Remove scene break</button>
+                onClick={() => open({ kind: 'scene-link', reference: scene })}>{scene.plan ? 'Unlink planned situation…' : 'Link to planned situation…'}</button>}
+              <button type="button" disabled={session.readOnly} onClick={() => open({ kind: 'scene', mark, remove: true })}>Remove change</button>
             </div>
           </details>
         </div>
@@ -495,7 +497,7 @@ export function ConversationPane({ session, source, active, open, workspace, jum
         <summary aria-label="Coauthor actions">···</summary>
         <div className="turn-actions">
           <button type="button" onClick={() => open({ kind: 'personality' })}>Personality</button>
-          <button type="button" disabled={session.readOnly || !source.turns.length} onClick={() => open({ kind: 'scene' })}>Mark scene</button>
+          <button type="button" disabled={session.readOnly || !source.turns.length} onClick={() => open({ kind: 'scene' })}>Mark a change here</button>
         </div>
       </details>}</header>
     <Reading session={session} pane={workspace} active={active} className="chat-reading"
@@ -551,10 +553,11 @@ export function MaterialEditor({ session, field, extracted, saved }: {
   </form>;
 }
 
-export function DevelopmentPane({ session, source, active, open, view, choose, foundationView, selectFoundation, sceneJump }: PaneProps & {
+export function DevelopmentPane({ session, source, active, open, view, choose, foundationView, selectFoundation, sceneJump, openSituationReview }: PaneProps & {
   view: 'ideas' | 'memory'; choose: (view: 'ideas' | 'memory') => void; foundationView: FoundationView;
   selectFoundation: (view: FoundationView) => void;
   sceneJump: (position: ScenePosition, trigger: HTMLElement) => void;
+  openSituationReview: (group: string) => void;
 }) {
   const { derived, damaged } = session.snapshot;
   const ideaScenes = resolveScenes(source, derived);
@@ -595,7 +598,7 @@ export function DevelopmentPane({ session, source, active, open, view, choose, f
                 {idea.timing.kind === 'maybe' ? ' · Manual only' : idea.timing.automatic ? ' · Start automatically' : ' · Ask me first'}</small>}
               {timing.state === 'eligible' && <small>{nextIdeas.has(idea.id) ? 'Starts with the next reply' : 'Eligible · outside the next request'}</small>}
               {timing.state === 'suggest' && <small>Timing suggestion · {timing.reason}</small>}
-              {timing.state === 'review' && <small>{timing.reason}</small>}
+              {(timing.state === 'review' || timing.state === 'wait') && timing.reason && <small>{timing.reason}</small>}
               <small>{ideaDurations[idea.duration ?? 'permanent']}{state === 'now' && !ideaInScope(idea, source, derived) ? ' · Ended' : ''}</small>
               {state === 'now' && !idea.role && fulfilled.get(idea.id) === idea.text && <small>May be fulfilled in the story</small>}
               {idea.source && !source.turns.some(turn => turn.version === idea.source) && <small>Linked to an earlier version</small>}
@@ -635,7 +638,7 @@ export function DevelopmentPane({ session, source, active, open, view, choose, f
         <details className="memory-group memory-disclosure">
         <summary><strong>Remembered details</strong><small>{source.facts.length} saved by you</small></summary>
         <p className="background-intro">Facts and changes established in this story.</p>
-        <SceneMemory source={source} session={session} open={open} jump={sceneJump} />
+        <SceneMemory source={source} session={session} open={open} jump={sceneJump} review={openSituationReview} />
         {(damaged || limitedContinuity(source, derived)) && <p>Automatic memory has incomplete coverage. Writing can use the foundation and recent passages.</p>}
         <button type="button" className="outline" disabled={session.readOnly || (session.rebuilding && !session.rebuildCanResume)}
           onClick={() => session.rebuildCanResume ? session.resumeRebuild() : open({ kind: 'rebuild-memory' })}>

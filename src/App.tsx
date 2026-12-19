@@ -138,11 +138,20 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
       if (node) {
         const range = document.createRange();
         range.setStart(node, remaining);
-        range.setEnd(node, remaining + 1);
+        range.setEnd(node, Math.min(remaining + 45, node.textContent?.length ?? 0));
         story.scrollTop += range.getBoundingClientRect().top - story.getBoundingClientRect().top - 18;
+        story.focus({ preventScroll: true });
+        if (typeof Highlight === 'function' && CSS.highlights) {
+          const highlight = new Highlight(range);
+          CSS.highlights.set('situation-preview', highlight);
+          setTimeout(() => {
+            if (CSS.highlights.get('situation-preview') === highlight) CSS.highlights.delete('situation-preview');
+          }, 3000);
+        } else {
+          target.classList.add('scene-jump-highlight');
+          setTimeout(() => target.classList.remove('scene-jump-highlight'), 3000);
+        }
       }
-      target.classList.add('scene-jump-highlight');
-      target.addEventListener('animationend', () => target.classList.remove('scene-jump-highlight'), { once: true });
     });
   }
 
@@ -150,6 +159,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
     if (!sceneReturn || sceneReturn.scope !== source?.id) return;
     const { trigger, top, pane } = sceneReturn;
     setSceneReturn(undefined);
+    CSS.highlights?.delete('situation-preview');
     if (pane === 'memory') {
       switchWorkspace('brainstorm');
       choose('memory');
@@ -166,6 +176,16 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
         button.focus({ preventScroll: true });
       } else reading?.focus({ preventScroll: true });
       if (reading) reading.scrollTop = top;
+    });
+  }
+
+  function openSituationReview(group: string) {
+    switchWorkspace('writing');
+    setMobile('coauthor');
+    requestAnimationFrame(() => {
+      const card = document.getElementById(`situation-review-${group}`);
+      card?.scrollIntoView({ block: 'nearest' });
+      card?.focus({ preventScroll: true });
     });
   }
 
@@ -435,7 +455,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
           }} />
         {work === 'writing' ? <ConversationPane key="writing" session={session} source={source} active={pane === 'coauthor'} open={openPanel} workspace="writing" jump={jump} sceneJump={jumpScene} reviewTiming={reviewSceneTiming} /> :
           <DevelopmentPane key={view} session={session} source={source} active={pane === 'ideas' || pane === 'memory'} open={openPanel} view={view} choose={choose}
-            foundationView={foundationView} selectFoundation={selectFoundation} sceneJump={jumpScene} />}
+            foundationView={foundationView} selectFoundation={selectFoundation} sceneJump={jumpScene} openSituationReview={openSituationReview} />}
       </div>
     </>}
     {source && state.driveConflicts[`2.1/${source.id}`] && !state.error && !state.syncNotice && !session.draftSaveFailed && !session.editSaveFailed && <div className="error-toast" role="status">

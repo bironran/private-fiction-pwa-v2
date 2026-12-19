@@ -995,6 +995,7 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
 .scene-divider.paragraph { display: inline-block; width: 100%; text-align: center; }
 .scene-divider.paragraph::before { inset: 50% 0 auto; width: auto; }
 .scene-edit-target { position: relative; z-index: 1; min-width: 44px; min-height: 26px; margin-inline: 3px; border: 0; padding: 0 8px; color: var(--muted); font-size: .78rem; background: var(--surface); }
+.scene-divider.paragraph .scene-edit-target:not([data-title]) { background: transparent; }
 .scene-edit-target::after { content: attr(data-title); }
 @media (max-width: 760px) { .scene-edit-target { min-height: 44px; } }
 .scene-change-card { padding: 10px 12px; margin-block: 10px; border-inline-start: 2px solid var(--accent); overflow-anchor: none; }
@@ -1022,6 +1023,14 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
 }
 .coauthor-menu .turn-actions { flex-wrap: nowrap; }
 .coauthor-menu .turn-actions button { white-space: nowrap; font-size: .84rem; padding-inline: 4px; }
+@media (max-width: 420px) {
+  .coauthor-menu .turn-actions {
+    position: absolute; z-index: 3; inset-block-start: calc(50% + 22px); inset-inline-end: 0;
+    display: grid; width: max-content; max-width: 85vw; padding: 6px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+  }
+  .coauthor-menu .turn-actions button { min-height: 44px; padding-inline: 12px; text-align: start; }
+}
 .scene-row { margin: 8px 0; }
 .scene-row summary { overflow-wrap: anywhere; }
 .scene-jump-highlight { animation: scene-jump 1.2s ease-out; }
@@ -1029,3 +1038,15 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
 .diagnostic-preview dl > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--border); }
 .diagnostic-preview dd { margin: 0; }
 .observed-usage { margin-top: 12px; }
+
+::highlight(situation-preview) { background-color: var(--accent); color: var(--surface); }
+.situation-review { overflow-wrap: anywhere; min-width: 0; }
+.situation-review-heading { position: sticky; top: 0; z-index: 2; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; background: var(--surface); padding-block: 4px; }
+.situation-review :is(button, input, summary) { scroll-margin-top: 52px; }
+.situation-choice { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 8px; align-items: start; padding-block: 10px; border-top: 1px solid var(--border); }
+.situation-choice > input { inline-size: 20px; block-size: 20px; margin: 10px 0 0; accent-color: var(--accent); }
+.situation-choice-copy { min-width: 0; }
+.situation-choice-copy > label { display: block; cursor: pointer; min-height: 44px; }
+.situation-choice small { display: block; }
+.situation-choice textarea, .situation-choice select, .situation-choice input { max-width: 100%; }
+.situation-review .actions button, .scene-edit-target { max-width: 100%; overflow-wrap: anywhere; white-space: normal; }

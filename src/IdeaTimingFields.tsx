@@ -23,7 +23,7 @@ export function IdeaTimingFields({ value, change, plans, retainedPlan, hasOrigin
         .map(([kind, label]) => <option key={kind} value={kind}>{label}{kind === 'upcoming' ? '…' : ''}</option>)}
     </select></label>}
     {!done && value.kind === 'upcoming' && <>
-      <label>Upcoming scene <select aria-label="Upcoming scene" name="idea-scene" value={value.selection === 'plan' ? 'plan:' + value.planId : value.selection} onChange={event => {
+      <label>Upcoming situation <select aria-label="Upcoming situation" name="idea-scene" value={value.selection === 'plan' ? 'plan:' + value.planId : value.selection} onChange={event => {
         const selected = event.target.value;
         const base = { kind: 'upcoming' as const, duration: value.duration };
         change(selected === 'new' ? { ...base, selection: 'new', title: '', description: '', automatic: false } :
@@ -35,12 +35,12 @@ export function IdeaTimingFields({ value, change, plans, retainedPlan, hasOrigin
         {value.selection === 'plan' && !plans.some(plan => plan.id === value.planId) && <option value={'plan:' + value.planId} disabled>
           {retainedPlan?.title ?? 'Unavailable plan'}
         </option>}
-        <option value="new">New planned scene…</option>
+        <option value="new">New planned situation…</option>
       </select></label>
       {value.selection === 'occasion' && <label>Occasion <input required name="idea-occasion" maxLength={300} value={value.description}
         onChange={event => change({ ...value, description: event.target.value })} /></label>}
       {value.selection === 'new' && <>
-        <label>Planned scene name <input required name="plan-name" maxLength={100} value={value.title}
+        <label>Planned situation name <input required name="plan-name" maxLength={100} value={value.title}
           onChange={event => change({ ...value, title: event.target.value })} /></label>
         <label>Plan description (optional) <input name="plan-description" maxLength={500} value={value.description}
           onChange={event => change({ ...value, description: event.target.value })} /></label>
@@ -52,9 +52,9 @@ export function IdeaTimingFields({ value, change, plans, retainedPlan, hasOrigin
     </select></label>
     {!done && value.kind !== 'now' && <>
       {automatic && 'automatic' in value && <label className="check"><input type="checkbox" name="idea-automatic" checked={value.automatic}
-        onChange={event => change({ ...value, automatic: event.target.checked })} /> Activate automatically when the scene begins</label>}
+        onChange={event => change({ ...value, automatic: event.target.checked })} /> Activate automatically when the situation begins</label>}
       {value.kind === 'maybe' || value.kind === 'unscheduled' ? <p className="muted">Only you can activate this {noun}.</p> :
-        !(automatic && 'automatic' in value && value.automatic) && <p className="muted">Coauthor will ask before activating this {noun}.</p>}
+        !(automatic && 'automatic' in value && value.automatic) && <p className="muted">{value.kind === 'next-scene' ? 'Ask me when the situation changes' : `Coauthor will ask before activating this ${noun}.`}</p>}
     </>}
   </>;
 }

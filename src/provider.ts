@@ -9,6 +9,7 @@ export function resolveModel(settings: Settings, task: Task, internal: Partial<R
 }
 
 export function completionAllowance(task: Task) {
+  if (task === 'situation-marker') return 1024;
   return task === 'summary' || task === 'memory' || task === 'foundation' ? 3072 : 8192;
 }
 

@@ -81,7 +81,7 @@ export function IdeaEditor({ session, source, idea, proposal, role, reactivate, 
           'These instructions will replace the current Director instructions when activated.'}</p>
         {excerpts.map((text, index) => <blockquote key={index}>{text}</blockquote>)}
       </>}
-      {requireChoice && <p className="muted">The scene or plan changed. Choose the start again.</p>}
+      {requireChoice && <p className="muted">The situation or plan changed. Choose the start again.</p>}
       {presentation?.explanation && <p className="muted">{presentation.explanation}</p>}
       <IdeaTimingFields value={schedule} change={change} chooseStart={chooseStart || requireChoice} choose={() => {
         if (chooseStart || requireChoice) {

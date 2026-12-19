@@ -21,6 +21,9 @@ async function fakeProvider(page: Page, brainstormReply = 'We could give the bra
       return route.fulfill({ json: { choices: [{ message: { content: '{"status":"ok"}' }, finish_reason: 'stop' }] } });
     }
     const system = messages[0].content;
+    if (system.startsWith('You are the scene editor.')) {
+      return route.fulfill({ json: { choices: [{ message: { content: '{"sceneCuts":[]}' }, finish_reason: 'stop' }] } });
+    }
     const user = JSON.parse(messages[1].content);
     const task = stream ? 'narrative' : system.startsWith('Interpret the supplied') ? 'memory' : system.startsWith('Extract only') ? 'foundation' :
       system.startsWith('Summarize this') ? 'summary' : system.includes('After writing') ? 'post' : system.includes('Develop the story together') ? 'brainstorm' : 'discuss';
@@ -1372,7 +1375,7 @@ test('The brass ticket crosses library, revisions, scenes, scheduling and Diagno
     if (!route.request().url().startsWith('https://api.venice.ai/')) return route.abort();
     const { messages, stream } = route.request().postDataJSON();
     const data = JSON.parse(messages[1].content);
-    const task = stream ? 'narrative' : messages[0].content.startsWith('Interpret the supplied') ? 'memory' : 'post';
+    const task = stream ? 'narrative' : messages[0].content.startsWith('You are the scene editor.') ? 'marker' : messages[0].content.startsWith('Interpret the supplied') ? 'memory' : 'post';
     calls.push({ task, data });
     let content: string;
     if (task === 'narrative') {
@@ -1381,9 +1384,10 @@ test('The brass ticket crosses library, revisions, scenes, scheduling and Diagno
       if (pending) await pending;
       content = data.revision?.instructions === 'Keep the two alone.' ? 'They embraced and made peace.'
         : data.revision ? transition : ++forward === 1 ? 'A detective walked into the kitchen.' : 'Jo turned the brass ticket over in his hand.';
-    } else if (task === 'post') {
+    } else if (task === 'post') content = '{"reply":""}';
+    else if (task === 'marker') {
       const candidate = data.scenePositions?.find((item: { right: string }) => item.right.startsWith('At dawn'));
-      content = JSON.stringify({ reply: '', ideas: [], ...(candidate && { sceneCuts: [{ ref: candidate.ref, title: 'The morning ferry' }] }) });
+      content = JSON.stringify({ sceneCuts: candidate ? [{ ref: candidate.ref, title: 'The morning ferry' }] : [] });
     } else {
       content = JSON.stringify({ notes: [{ text: 'Jo privately heard a rumor about Tomas.' }],
         ...(data.closingTargets && { sceneSummaries: [{ ref: 'c1', text: 'The kitchen conversation went quiet.' }] }) });
@@ -1421,7 +1425,7 @@ test('The brass ticket crosses library, revisions, scenes, scheduling and Diagno
     await editor.locator('textarea[name="idea"]').fill(text);
     if (options.timing) {
       await editor.getByLabel('Activate', { exact: true }).selectOption(options.timing);
-      if (options.automatic) await editor.getByLabel('Activate automatically when the scene begins').check();
+      if (options.automatic) await editor.getByLabel('Activate automatically when the situation begins').check();
       await editor.getByLabel('Active for').selectOption('few-turns');
     }
     await editor.getByRole('button', { name: options.director ? 'Save Director instructions' : 'Save idea', exact: true }).click();
@@ -1459,8 +1463,8 @@ test('The brass ticket crosses library, revisions, scenes, scheduling and Diagno
   await expect(divider).toBeAttached();
   const card = coauthor.locator('.scene-change-card');
   await expect(card).toHaveCount(1);
-  await expect(card).toContainText('Scene change detected');
-  await expect(card).toContainText('Now · The morning ferry');
+  await expect(card).toContainText('Situation changed');
+  await expect(card).toContainText('The morning ferry');
   expect(await geometry()).toEqual(beforeCut);
   await page.screenshot({ path: testInfo.outputPath('brass-ticket-scene-1440.png') });
   const copied = await divider.evaluate(element => {
@@ -1474,9 +1478,9 @@ test('The brass ticket crosses library, revisions, scenes, scheduling and Diagno
     return value;
   });
   expect(copied).toBe(transition);
-  expect(calls.filter(call => call.task === 'post').at(-1)!.data.sceneWindow).toEqual({
+  expect(calls.filter(call => call.task === 'marker').at(-1)!.data).toMatchObject({
     previousEnding: 'Mira’s wrist was splinted. Jo alone heard a rumor about Tomas.',
-    currentOpening: 'A quiet kitchen.\n\n' + transition,
+    currentPassage: 'A quiet kitchen.\n\n' + transition,
   });
   const edit = calls.filter(call => call.task === 'narrative').at(-1)!.data;
   expect(edit.revision).toMatchObject({ earlierAttempts: [{ reply: 'A detective walked into the kitchen.', feedback: 'Keep the two alone.' }],
@@ -1486,10 +1490,10 @@ test('The brass ticket crosses library, revisions, scenes, scheduling and Diagno
   await writing.getByRole('button', { name: 'Brainstorm', exact: true }).click();
   await button('Memory').click();
   await page.getByText('Remembered details', { exact: true }).click();
-  await page.getByText('Scenes', { exact: true }).click();
-  await page.locator('.scene-row > summary').first().click();
+  await page.getByText('Situations', { exact: true }).click();
+  await page.locator('.scene-row > summary').filter({ hasText: 'Completed' }).first().click();
   await button('End').click();
-  await button('Back to scenes').click();
+  await button('Back to situations').click();
   await expect(button('End')).toBeFocused();
   await button('Discuss with Coauthor').click();
   const sceneDiscussion = page.getByRole('dialog', { name: 'Discuss with Coauthor' });
@@ -1552,16 +1556,23 @@ test('The brass ticket crosses library, revisions, scenes, scheduling and Diagno
       text.selectNodeContents(node);
       return text.getBoundingClientRect().width <= node.getBoundingClientRect().width;
     })).toBe(true);
-    for (const action of ['Personality', 'Mark scene']) {
+    for (const action of ['Personality', 'Mark a change here']) {
       const bounds = (await coauthor.getByRole('button', { name: action, exact: true }).boundingBox())!;
-      expect(bounds.x + bounds.width).toBeLessThanOrEqual(trigger.x);
-      expect(bounds.y + bounds.height / 2).toBeCloseTo(trigger.y + trigger.height / 2, 0);
+      if (width <= 420) {
+        expect(bounds.x).toBeGreaterThanOrEqual(0);
+        expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
+        expect(bounds.y).toBeGreaterThanOrEqual(trigger.y + trigger.height);
+        expect(bounds.height).toBeGreaterThanOrEqual(44);
+      } else {
+        expect(bounds.x + bounds.width).toBeLessThanOrEqual(trigger.x);
+        expect(bounds.y + bounds.height / 2).toBeCloseTo(trigger.y + trigger.height / 2, 0);
+      }
     }
     await page.screenshot({ path: testInfo.outputPath(`coauthor-actions-${width}-${colorScheme}.png`) });
     if (width >= 760) await coauthorActions.click();
   }
-  await button('Mark scene').click();
-  const editor = page.getByRole('dialog', { name: 'Mark scene' });
+  await button('Mark a change here').click();
+  const editor = page.getByRole('dialog', { name: 'Mark a change here' });
   await expect(editor).toBeVisible();
   expect(await editor.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
   await page.screenshot({ path: testInfo.outputPath('brass-ticket-mark-scene-dark.png') });
@@ -1581,12 +1592,12 @@ test('a timely opening cut marks the silent crossing and supplies the next eligi
     const { messages, stream } = route.request().postDataJSON();
     const system = messages[0].content as string;
     const data = JSON.parse(messages[1].content);
-    const task = stream ? 'narrative' : system.startsWith('Interpret the supplied') ? 'memory' : system.includes('After writing') ? 'post' : 'discuss';
+    const task = stream ? 'narrative' : system.startsWith('You are the scene editor.') ? 'marker' : system.startsWith('Interpret the supplied') ? 'memory' : system.includes('After writing') ? 'post' : 'discuss';
     calls.push({ task, data });
     const result = task === 'narrative' ? (++forward === 1 ? crossing : continuation)
       : JSON.stringify(task === 'discuss' ? { reply: '', ideas: [{ text: `next-scene: ${idea}` }] }
         : task === 'memory' ? { notes: [] }
-          : { reply: '', sceneCuts: forward === 1 ? [{ ref: 'p1', previousTitle: 'The hearing', title: 'The night ferry' }] : [] });
+          : task === 'post' ? { reply: '' } : { sceneCuts: forward === 1 ? [{ ref: 'p1', previousTitle: 'The hearing', title: 'The night ferry' }] : [] });
     await route.fulfill({ json: { choices: [{ message: { content: result }, finish_reason: 'stop' }] } });
   });
   await setup(page, 'The night ferry');
@@ -1595,21 +1606,21 @@ test('a timely opening cut marks the silent crossing and supplies the next eligi
   const coauthor = page.getByTestId('coauthor-pane');
   await coauthor.getByLabel('Writing Coauthor draft').fill('What can she do in the next scene?');
   await coauthor.getByRole('button', { name: 'Discuss', exact: true }).click();
-  await coauthor.getByRole('button', { name: 'Activate next scene' }).click();
-  await expect(coauthor.getByText('Scheduled for next scene · 3 turns')).toBeAttached();
+  await coauthor.getByRole('button', { name: 'Schedule for the next change' }).click();
+  await expect(coauthor.getByText('Scheduled for the next change · 3 turns')).toBeAttached();
 
   await story.locator('.submit').click();
   const card = coauthor.locator('.scene-change-card');
   await expect(card).toHaveCount(1);
-  await expect(card.getByText('Scene change detected', { exact: true })).toBeAttached();
+  await expect(card.getByText('Situation changed', { exact: true })).toBeAttached();
   await expect(card).toContainText('The hearing');
   await expect(card).toContainText('The night ferry');
   const divider = story.getByRole('separator', { name: 'The night ferry' });
   await expect(divider).toBeAttached();
   expect(await divider.evaluate(element => [element.previousSibling?.textContent, element.nextSibling?.textContent]))
     .toEqual([undefined, crossing]);
-  expect(calls.find(call => call.task === 'post')?.data).toMatchObject({
-    sceneWindow: { previousEnding: hearing, currentOpening: crossing },
+  expect(calls.find(call => call.task === 'marker')?.data).toMatchObject({
+    previousEnding: hearing, currentPassage: crossing,
     scenePositions: [{ ref: 'p1', field: 'prose', left: '', right: crossing }],
   });
 
@@ -1636,11 +1647,12 @@ test('late scene discovery keeps the proposal, story divider and current reading
     const { messages, stream } = route.request().postDataJSON();
     const data = JSON.parse(messages[1].content);
     const system = messages[0].content as string;
-    const task = stream ? 'narrative' : system.startsWith('Interpret the supplied') ? 'memory' : system.includes('After writing') ? 'post' : 'discuss';
+    const task = stream ? 'narrative' : system.startsWith('You are the scene editor.') ? 'marker' : system.startsWith('Interpret the supplied') ? 'memory' : system.includes('After writing') ? 'post' : 'discuss';
     calls.push({ task, data });
     let content: string;
     if (task === 'narrative') content = ++forward === 1 ? first : forward === 2 ? second : 'Mina opened the register.';
-    else if (task === 'post') content = JSON.stringify(forward === 1 ? { reply: '', importance: 'none' } : { reply: '', importance: 'none', sceneCuts: [] });
+    else if (task === 'post') content = '{"reply":"","importance":"none"}';
+    else if (task === 'marker') content = JSON.stringify(forward === 1 ? {} : { sceneCuts: [] });
     else if (task === 'discuss') content = JSON.stringify({
       reply: 'The clerk can notice it without saying anything.\n\n'.repeat(25),
       ideas: [{ text: 'next-scene: Let the clerk find the thumbprint.' }, { text: 'next-scene: Leave a loose page on the desk.' }],
@@ -1667,11 +1679,11 @@ test('late scene discovery keeps the proposal, story divider and current reading
     await coauthor.getByRole('button', { name: 'Discuss', exact: true }).click();
     const proposals = coauthor.locator('.proposal');
     await expect(proposals).toHaveCount(2);
-    await expect(proposals.nth(0)).toContainText('Next scene · Active for 3 turns');
+    await expect(proposals.nth(0)).toContainText('When the situation changes · Active for 3 turns');
     await expect(proposals.nth(1)).toContainText('Leave a loose page on the desk.');
     await expect(proposals.nth(1)).not.toContainText('next-scene:');
-    await proposals.nth(0).getByRole('button', { name: 'Activate next scene' }).click();
-    await expect(coauthor.getByText('Scheduled for next scene · 3 turns')).toBeAttached();
+    await proposals.nth(0).getByRole('button', { name: 'Schedule for the next change' }).click();
+    await expect(coauthor.getByText('Scheduled for the next change · 3 turns')).toBeAttached();
     await story.locator('.submit').click();
     await expect(story.getByText(first)).toBeVisible();
     await expect.poll(() => calls.filter(call => call.task === 'memory').length).toBe(1);
@@ -1679,9 +1691,10 @@ test('late scene discovery keeps the proposal, story divider and current reading
     await expect(story.getByText(second)).toBeVisible();
     await expect.poll(() => calls.some(call => call.task === 'memory' && call.data.sceneChecks)).toBe(true);
     expect(calls.filter(call => call.task === 'narrative').map(call => call.data.activeIdeas)).toEqual([[], []]);
-    expect(calls.filter(call => call.task === 'post').map(call => call.data.sceneWindow)).toEqual([
-      { previousEnding: 'The keeper closed the signal room for the night.', currentOpening: first },
-      { previousEnding: first, currentOpening: second },
+    expect(calls.filter(call => call.task === 'marker').map(({ data: { previousEnding, currentPassage } }) =>
+      ({ previousEnding, currentPassage }))).toEqual([
+      { previousEnding: 'The keeper closed the signal room for the night.', currentPassage: first },
+      { previousEnding: first, currentPassage: second },
     ]);
     await draft.fill('Hold this unsent discussion.');
     await draft.evaluate((element: HTMLTextAreaElement) => element.setSelectionRange(5, 10));
@@ -1690,8 +1703,8 @@ test('late scene discovery keeps the proposal, story divider and current reading
     finishMemory();
     const card = coauthor.locator('.scene-change-card');
     await expect(card).toHaveCount(1);
-    await expect(card).toContainText('Scene change detected late');
-    await expect(card).toContainText('The rooftop inspection began at Turn 2, after The signal room.');
+    await expect(card).toContainText('Earlier situation change detected');
+    await expect(card).toContainText('Turn 2 · The rooftop inspection');
     await expect(story.getByRole('separator', { name: 'The rooftop inspection' })).toHaveCount(1);
     expect(await geometry(page)).toEqual(before);
     expect(await reading.evaluate(element => element.scrollTop)).toBe(0);
@@ -1720,19 +1733,19 @@ test('late scene discovery keeps the proposal, story divider and current reading
     expect(calls.filter(call => call.task === 'narrative').at(-1)?.data.activeIdeas).toEqual(['Let the clerk find the thumbprint.']);
 
     const named = 'The rooftop inspection after the hearing on the missing signal log';
-    await card.getByRole('button', { name: 'Edit scene', exact: true }).click();
-    const editor = page.getByRole('dialog', { name: 'Edit scene' });
+    await card.getByRole('button', { name: 'Adjust', exact: true }).click();
+    const editor = page.getByRole('dialog', { name: 'Edit situation' });
     await editor.getByLabel('Name', { exact: true }).fill(named);
     await editor.getByRole('button', { name: 'Save changes' }).click();
     await expect(card).toContainText(named);
     await page.setViewportSize({ width: 320, height: 860 });
     await page.getByRole('navigation', { name: 'Panes' }).getByRole('button', { name: 'Coauthor' }).click();
     await page.addStyleTag({ content: '.scene-change-card { font-size: 130%; }' });
-    await card.getByLabel(`Actions for scene ${named}`).click();
+    await card.getByLabel(`Actions for situation ${named}`).click();
     expect(await card.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
-    await card.getByRole('button', { name: 'Remove scene break' }).scrollIntoViewIfNeeded();
+    await card.getByRole('button', { name: 'Remove change' }).scrollIntoViewIfNeeded();
     await page.screenshot({ path: testInfo.outputPath('late-scene-large-title-menu.png') });
-    await card.getByRole('button', { name: 'Remove scene break' }).click();
+    await card.getByRole('button', { name: 'Remove change' }).click();
     const dialog = page.getByRole('dialog');
     await dialog.getByRole('button', { name: /merge|remove/i }).last().click();
     await expect(card).toHaveCount(0);
@@ -1741,7 +1754,7 @@ test('late scene discovery keeps the proposal, story divider and current reading
   } finally { finishMemory(); }
 });
 
-test('silent Writing shows two late findings in narrative order after reopen', async ({ page }) => {
+test('late Situation review survives encrypted reopen and saves or undoes one batch', async ({ page }) => {
   let forward = 0;
   await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/, async route => {
     if (!route.request().url().startsWith('https://api.venice.ai/')) return route.abort();
@@ -1759,7 +1772,8 @@ test('silent Writing shows two late findings in narrative order after reopen', a
           { ref: check.positions[0].ref, title: 'The auction' },
         ],
       }] : undefined });
-    } else content = JSON.stringify(forward === 1 ? { reply: '', importance: 'none' } : { reply: '', importance: 'none', sceneCuts: [] });
+    } else if (messages[0].content.startsWith('You are the scene editor.')) content = JSON.stringify(forward === 1 ? {} : { sceneCuts: [] });
+    else content = '{"reply":"","importance":"none"}';
     await route.fulfill({ json: { choices: [{ message: { content }, finish_reason: 'stop' }] } });
   });
   await setup(page, 'The sealed orders');
@@ -1770,17 +1784,110 @@ test('silent Writing shows two late findings in narrative order after reopen', a
   await story.locator('.submit').click();
   await expect(story.getByText(/Six months later the lawyer/)).toBeVisible();
   await story.locator('.submit').click();
-  await expect(cards).toHaveCount(2);
-  await expect(cards.nth(0)).toContainText('The auction began at Turn 2');
-  await expect(cards.nth(1)).toContainText('The sealed orders began at Turn 2');
+  await expect(cards).toHaveCount(1);
+  await expect(cards).toContainText('Review earlier situation changes');
+  await expect(cards).toContainText('Turn 2');
+  await expect(cards.getByRole('checkbox').nth(0)).toHaveAccessibleName(/The auction/);
+  await expect(cards.getByRole('checkbox').nth(1)).toHaveAccessibleName(/The sealed orders/);
   await expect(coauthor.locator('.message')).toHaveCount(0);
-  await expect(coauthor.locator('.scene-announcement')).toHaveText('2 scene changes detected late.');
+  await expect(story.getByRole('separator')).toHaveCount(0);
   await page.getByLabel('App menu').click();
   await page.getByRole('button', { name: 'Lock vault', exact: true }).click();
   await page.getByLabel('Vault passphrase').fill(passphrase);
   await page.getByRole('button', { name: 'Unlock', exact: true }).click();
-  await expect(cards).toHaveCount(2);
+  await expect(cards).toHaveCount(1);
   await expect(coauthor.locator('.scene-announcement')).toHaveText('');
+  await expect(cards.getByRole('button', { name: 'Confirm 2 changes' })).toBeEnabled();
+  await cards.getByRole('button', { name: 'Confirm 2 changes' }).click();
+  await expect(cards).toContainText('Changes confirmed');
   await expect(story.getByRole('separator', { name: 'The auction', exact: true })).toHaveCount(1);
   await expect(story.getByRole('separator', { name: 'The sealed orders', exact: true })).toHaveCount(1);
+  await cards.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(cards).toContainText('Review earlier situation changes');
+  await expect(story.getByRole('separator')).toHaveCount(0);
+  await cards.getByRole('button', { name: 'Dismiss all' }).click();
+  await expect(cards).toContainText('Changes dismissed');
+  await cards.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(cards.getByRole('button', { name: 'Confirm 2 changes' })).toBeEnabled();
+});
+
+test('Situation review keeps the mobile draft and exact row when previewing, adjusting and confirming', async ({ page }, testInfo) => {
+  const before = 'The doorman waved to the last of the guests.';
+  const passage = 'At the stairs, Ada smiled for the camera.\n\nAlone in the cab with her mother, she folded the speech. The driver took the bridge.\n\nSix years later, Ada found the photograph.\n\nThe next morning she mailed it.';
+  const title = 'The private ride with her mother and the address they had promised to keep off the envelope';
+  await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/, async route => {
+    if (!route.request().url().startsWith('https://api.venice.ai/')) return route.abort();
+    const { messages, stream, max_tokens } = route.request().postDataJSON();
+    const data = JSON.parse(messages[1].content);
+    const response = stream ? passage : max_tokens === 1024 ? JSON.stringify({
+      sceneCuts: [
+        ['At the stairs', 'The stairs'], ['Alone in the cab', title], ['Six years later', 'The photograph'], ['The next morning', 'The letter'],
+      ].map(([start, title]) => ({ ref: data.scenePositions.find((position: { right: string }) => position.right.startsWith(start)).ref, title })),
+    }) : messages[0].content.startsWith('Interpret the supplied') ? '{"notes":[]}' : '{"reply":""}';
+    await route.fulfill({ json: { choices: [{ message: { content: response }, finish_reason: 'stop' }] } });
+  });
+  await page.setViewportSize({ width: 390, height: 900 });
+  await setup(page, 'The last photograph');
+  await addPassage(page, before);
+  const story = page.getByTestId('story-pane');
+  const coauthor = page.getByTestId('coauthor-pane');
+  const panes = page.getByRole('navigation', { name: 'Panes' });
+  await story.locator('.submit').click();
+  await expect(story.getByText(passage)).toBeVisible();
+  await panes.getByRole('button', { name: 'Coauthor' }).click();
+  const draft = coauthor.getByLabel('Writing Coauthor draft');
+  await draft.fill('Keep this draft for later.');
+  const card = coauthor.getByRole('complementary', { name: 'Review situation changes' });
+  await expect(card).toBeVisible();
+  await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm' }).click();
+  await page.getByRole('button', { name: 'Memory', exact: true }).filter({ visible: true }).click();
+  await page.getByText('Remembered details', { exact: true }).click();
+  await page.getByText('Situations', { exact: true }).click();
+  await page.getByRole('button', { name: 'Review situation changes · Turn 2' }).click();
+  await expect(card).toBeFocused();
+  await expect(draft).toHaveValue('Keep this draft for later.');
+
+  await expect(card.getByRole('checkbox')).toHaveCount(3);
+  await expect(card.getByRole('status')).toHaveText('4 of 4 selected');
+  await card.getByRole('button', { name: 'Show all 4' }).click();
+  const view = card.getByRole('button', { name: 'View', exact: true }).nth(1);
+  await view.focus();
+  await view.press('Enter');
+  await expect(story.getByRole('separator')).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => CSS.highlights?.has('situation-preview'))).toBe(true);
+  await story.getByRole('button', { name: 'Back to Coauthor' }).click();
+  await expect(view).toBeFocused();
+  await expect(draft).toHaveValue('Keep this draft for later.');
+  const fixed = await geometry(page);
+  for (const checkbox of await card.getByRole('checkbox').all()) await checkbox.uncheck();
+  await expect(card.getByRole('button', { name: 'Confirm 0 changes' })).toBeDisabled();
+  await expect(card.getByRole('button', { name: 'Dismiss all' })).toBeEnabled();
+  await card.getByRole('checkbox').nth(1).check();
+  await card.getByRole('button', { name: 'Adjust' }).click();
+  const row = card.locator('.situation-choice').nth(1);
+  await row.getByRole('textbox', { name: 'Title', exact: true }).fill('Over the bridge');
+  await row.getByText('Start partway through a turn').click();
+  await row.getByLabel('Start at').selectOption(String(passage.indexOf('The driver')));
+  await card.getByRole('button', { name: 'Done editing' }).click();
+  expect(await geometry(page)).toEqual(fixed);
+  for (const [width, colorScheme] of [[390, 'light'], [320, 'dark']] as const) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.emulateMedia({ colorScheme });
+    await card.scrollIntoViewIfNeeded();
+    expect(await card.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+    await page.screenshot({ path: testInfo.outputPath(`situation-review-${width}.png`) });
+  }
+  await card.getByRole('button', { name: 'Confirm 1 change' }).click();
+  const result = coauthor.getByRole('complementary', { name: 'Changes confirmed' });
+  await expect(result.getByRole('button', { name: 'Undo' })).toBeFocused();
+  await expect(result).toContainText('Over the bridge');
+  await panes.getByRole('button', { name: 'Story', exact: true }).click();
+  const divider = story.getByRole('separator', { name: 'Over the bridge' });
+  await expect(divider).toBeVisible();
+  expect(await divider.evaluate(node => node.nextSibling?.textContent?.startsWith('The driver'))).toBe(true);
+  await panes.getByRole('button', { name: 'Coauthor' }).click();
+  await result.getByRole('button', { name: 'Undo' }).click();
+  await expect(card.getByRole('button', { name: 'Confirm 1 change' })).toBeEnabled();
+  await expect(story.getByRole('separator')).toHaveCount(0);
+  await expect(draft).toHaveValue('Keep this draft for later.');
 });

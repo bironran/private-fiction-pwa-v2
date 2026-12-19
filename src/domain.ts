@@ -8,7 +8,7 @@ import type { SystemPromptVersion } from './writingPrompts';
 
 export type { Provider } from './providerConfig';
 export type Model = { provider: Provider; id: string; parameters?: GenerationParameters; parallelAnalysis?: number };
-export type Task = 'narrative' | 'post' | 'discuss' | 'brainstorm' | 'summary' | 'memory' | 'foundation' | 'background-analysis' | 'instruction-analysis';
+export type Task = 'narrative' | 'post' | 'situation-marker' | 'discuss' | 'brainstorm' | 'summary' | 'memory' | 'foundation' | 'background-analysis' | 'instruction-analysis';
 export type Workspace = 'writing' | 'brainstorm';
 export type Theme = 'system' | 'light' | 'dark';
 export type Mode = 'write' | 'instruct';
@@ -27,7 +27,7 @@ export const storyAgencies = { minimal: 'Minimal · you write meaningful choices
   broad: 'Broad · substantial co-writing' } as const;
 export type Tense = 'text' | 'past' | 'present';
 export type IdeaState = 'now' | 'later' | 'done';
-export const ideaDurations = { 'few-turns': '3 turns', scene: 'Until the scene ends', permanent: 'Until I deactivate it' } as const;
+export const ideaDurations = { 'few-turns': '3 turns', scene: 'Until the situation changes', permanent: 'Until I deactivate it' } as const;
 export type IdeaDuration = keyof typeof ideaDurations;
 export const conversationModes = ['quiet', 'natural', 'chatty'] as const;
 export const ideaModes = ['selective', 'natural', 'inventive'] as const;
@@ -210,6 +210,7 @@ export interface Batch {
 export type MemoryNote = { id: string; text: string; event: string; sources: string[]; lasting?: boolean };
 export interface Derived {
   timingMatches?: TimingMatch[];
+  postReceipts?: { version: string; predecessor?: string }[];
   sceneObservations?: SceneObservation[];
   sceneSummaries?: SceneSummary[];
   batches: Batch[];

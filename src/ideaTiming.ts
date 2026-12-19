@@ -1,10 +1,10 @@
 import { id, ideaDurations, ideaInScope, latest, proposalIdeaDuration, same, type Derived, type Idea, type IdeaDuration, type Source } from './domain';
-import { cleanSceneTitle, remapPosition, remapSceneId, resolveScenes, type PlannedScene, type ResolvedScenes, type ScenePosition, type SceneRange } from './scenes';
+import { availableSceneCuts, cleanSceneTitle, pendingSceneGroups, remapPosition, remapSceneId, resolveScenes, type PlannedScene, type ResolvedScenes, type ScenePosition, type SceneRange } from './scenes';
 
 export const timingOptions = {
-  'this-scene': 'Later this scene',
-  'next-scene': 'Next scene',
-  'upcoming': 'Upcoming scene',
+  'this-scene': 'Later in this situation',
+  'next-scene': 'When the situation changes',
+  'upcoming': 'Upcoming situation',
   'later-story': 'Later in the story',
   maybe: 'Someday / Maybe',
 } as const;
@@ -78,19 +78,19 @@ export function proposalPresentation(proposal: IdeaProposal, source: Source, der
   if (proposal.role) label = 'Review Director instructions';
   if (proposal.timingReview) explanation = 'Choose the start for this proposal.';
   else if (stale || target?.timing || target?.state === 'now') explanation = 'Review the saved idea and its timing before applying this change.';
-  else if (sceneUnavailable) explanation = 'Scene scheduling is available in a story.';
+  else if (sceneUnavailable) explanation = 'Situation scheduling is available in a story.';
   else if (relative && (!origin || origin !== witness || origin !== scenes.current)) {
     explanation = timing.kind === 'next-scene' && successor && successor === scenes.current
-      ? 'The intended scene has started. Review to use this idea now.'
-      : 'The original scene is unavailable or has changed. Choose a start.';
-  } else if (timing?.planId && !plan) explanation = 'The planned scene changed or is no longer available.';
+      ? 'The intended situation has started. Review to use this idea now.'
+      : 'The original situation is unavailable or has changed. Choose a start.';
+  } else if (timing?.planId && !plan) explanation = 'The planned situation changed or is no longer available.';
   else if (!proposal.role) {
     if (!timing) {
       label = 'Use now';
       command = { action: 'save', state: 'now' };
     } else {
-      const labels = { 'this-scene': 'Save for this scene', 'next-scene': 'Activate next scene',
-        upcoming: plan ? `Activate in “${plan.title}”` : 'Save for this occasion',
+      const labels = { 'this-scene': 'Save for this situation', 'next-scene': 'Schedule for the next change',
+        upcoming: plan ? `Schedule for “${plan.title}”` : 'Save for this occasion',
         'later-story': 'Save for later', maybe: 'Save for someday' };
       label = labels[timing.kind];
       command = { action: 'save', state: 'later', timing: { ...timing, automatic: timing.kind === 'next-scene' || Boolean(plan) } };
@@ -114,9 +114,9 @@ export function authorTiming(source: Source, derived: Derived, choice: TimingCho
     const description = choice.description?.trim();
     if (choice.planId) {
       if (source.kind !== 'story' || !source.plannedScenes?.some(plan => plan.id === choice.planId)) {
-        throw new Error('This planned scene is no longer available.');
+        throw new Error('This planned situation is no longer available.');
       }
-      return { kind: 'upcoming', planId: choice.planId, automatic: choice.automatic === true };
+      return { kind: 'upcoming', planId: choice.planId, automatic: choice.automatic === true, scheduledAt: retainedEnd(scenes) };
     }
     if (!description || description.length > 300) throw new Error('Describe the occasion in 300 characters or fewer.');
     return { kind: 'upcoming', description };
@@ -135,27 +135,37 @@ export function ideaTimingStatus(idea: Idea, source: Source, derived: Derived, s
   const witnessed = rule.scheduledAt && sceneAt(scenes, rule.scheduledAt);
   // A late split may refine the scene containing the actual scheduling point.
   // Require the original binding to survive, including through a manual rename.
-  const origin = bound && (rule.scheduledAt && !witnessed ? undefined : witnessed?.late ? witnessed : bound);
+  const origin = bound && (rule.scheduledAt && !witnessed ? undefined : witnessed ?? bound);
   const current = scenes.current;
+  const pendingBefore = (successor: SceneRange) => {
+    const witness = rule.scheduledAt ?? origin?.position;
+    return witness && scenes.locate(witness) !== undefined && pendingSceneGroups(source, derived).some(group =>
+      availableSceneCuts(source, derived, group.proposals ?? []).some(cut =>
+        scenes.compare(witness, cut.position) < 0 && scenes.compare(cut.position, successor.position) < 0));
+  };
+  const pending = { state: 'wait', reason: 'Review the earlier changes to see when this idea starts.' } as const;
   if (idea.role === 'director' && !validReplacement(idea, source, derived)) {
     return { state: 'review', reason: 'The earlier Director instruction changed or ended.' } as const;
   }
-  const review = { state: 'review', reason: 'The scheduled scene changed. Review the start.' } as const;
+  const review = { state: 'review', reason: 'The scheduled situation changed. Review the start.' } as const;
   if (rule.kind === 'next-scene' || rule.kind === 'this-scene') {
     if (!origin || !current) return review;
     if (rule.kind === 'this-scene' && origin.id !== current.id) return review;
     if (rule.kind === 'next-scene') {
       const successor = scenes.ranges[scenes.ranges.indexOf(origin) + 1];
       if (!successor) return { state: 'wait' } as const;
+      if (pendingBefore(successor)) return pending;
       if (successor.id !== current.id) return review;
-      return { state: rule.automatic ? 'eligible' : 'suggest', scene: current, reason: 'The next scene has started.' } as const;
+      return { state: rule.automatic ? 'eligible' : 'suggest', scene: current, reason: 'The next situation has started.' } as const;
     }
   }
   if (rule.kind === 'upcoming' && rule.planId) {
     if (!source.plannedScenes?.some(plan => plan.id === rule.planId)) return review;
     const target = scenes.ranges.find(range => range.plan?.id === rule.planId);
+    if (target && rule.scheduledAt && scenes.locate(rule.scheduledAt) !== undefined && scenes.compare(target.position, rule.scheduledAt) <= 0) return review;
+    if (target && pendingBefore(target)) return pending;
     if (target && target !== current) return review;
-    if (target) return { state: rule.automatic ? 'eligible' : 'suggest', scene: current, reason: 'The planned scene has started.' } as const;
+    if (target) return { state: rule.automatic ? 'eligible' : 'suggest', scene: current, reason: 'The planned situation has started.' } as const;
     return { state: 'wait' } as const;
   }
   const match = idea.revision && derived.timingMatches?.find(match => match.id === idea.id && match.revision === idea.revision &&
@@ -238,7 +248,7 @@ export function manualIdea(source: Source, derived: Derived, idea: Idea, previou
     const scenes = resolveScenes(source, derived);
     if ((choice.kind === 'this-scene' || choice.kind === 'next-scene') && !same(choice.reviewed.scene, sceneLink(scenes.current)) ||
         choice.planId && !scenes.plans.some(plan => plan.id === choice!.planId && plan.revision === choice!.reviewed?.planRevision)) {
-      throw new DOMException('The scene or plan changed. Choose the start again.', 'InvalidStateError');
+      throw new DOMException('The situation or plan changed. Choose the start again.', 'InvalidStateError');
     }
   }
   if (previous?.role !== idea.role && previous) throw new Error('The idea’s role cannot change.');
@@ -247,7 +257,7 @@ export function manualIdea(source: Source, derived: Derived, idea: Idea, previou
   }
   if (choice?.newPlan) {
     const title = cleanSceneTitle(choice.newPlan.title);
-    if (!title || source.kind !== 'story' || choice.kind !== 'upcoming') throw new Error('Enter a valid planned scene name.');
+    if (!title || source.kind !== 'story' || choice.kind !== 'upcoming') throw new Error('Enter a valid planned situation name.');
     const plan = { id: id(), revision: id(), title, description: choice.newPlan.description?.trim().slice(0, 500) || undefined };
     source = { ...source, plannedScenes: [...source.plannedScenes ?? [], plan] };
     choice = { kind: 'upcoming', planId: plan.id, automatic: choice.automatic };
@@ -328,7 +338,7 @@ export function readSchedule(value: ScheduleForm, hasOrigin: boolean): TimingCho
   if (value.selection === 'plan') return { kind: 'upcoming', planId: value.planId, automatic: value.automatic };
   if (value.selection === 'new') {
     const title = cleanSceneTitle(value.title);
-    if (!title) throw new Error('Enter a planned scene name.');
+    if (!title) throw new Error('Enter a planned situation name.');
     return { kind: 'upcoming', newPlan: { title, description: value.description }, automatic: value.automatic };
   }
   const description = value.description.trim();

@@ -1,7 +1,8 @@
+import { situationMarkerPacket } from './situationMarker';
 import { previewRequest } from './requestPreview';
 import { mergeUsage } from './usageSummary';
 import { activeIdeas, commitActivations, directorConsent, directorSample, ideaTimingStatus, manualIdea, projectActivations, normalizeProposalTiming, proposalBasis, proposalPresentation, remapIdeaTiming, retainedEnd, validDirectorDuration, type DirectorConsent, type ProposalCommand, type TimingNormalization, type TimingChoice, type TimingMatch } from './ideaTiming';
-import { cleanSceneTitle, closingScene, postSceneReferences, assessSceneCuts, resolveScenes, scenePositionAvailable, unresolvedSceneAssessment, memorySceneCheck, segmentSceneMarks, scenePositionLimit, remapPlannedScene, remapPlannedSceneLink, remapSceneMark, remapSceneObservation, remapSceneSummary, sceneBasis, sceneExcerpt, sceneRoot, type PlannedScene, type SceneReference, type SceneMark, type SceneObservation, type ScenePosition, type SceneSummary, type SceneAssessment, type SceneCheck } from './scenes';
+import { cleanSceneTitle, closingScene, assessSceneCuts, admitSceneCuts, availableSceneCuts, retainedSceneObservation, pendingSceneGroups, precedingSceneNamed, sceneReviewBasis, sceneReviewProblem, type SceneSelection, resolveScenes, scenePositionAvailable, unresolvedSceneAssessment, memorySceneCheck, segmentSceneMarks, scenePositionLimit, remapPlannedScene, remapPlannedSceneLink, remapSceneMark, remapSceneObservation, remapSceneSummary, sceneBasis, sceneExcerpt, sceneRoot, type PlannedScene, type SceneReference, type SceneMark, type SceneObservation, type ScenePosition, type SceneSummary, type SceneAssessment, type SceneCheck } from './scenes';
 import { Continuity, continuityKey } from './continuity';
 import { fileLibrary, wordCount, type Filing } from './library';
 import { backgroundBasis, backgroundPassages, backgroundProposalCurrent, newBackgroundPart, readingMaterial, readReferences, remapBackground, requestTokens,
@@ -192,6 +193,7 @@ export class Session {
   private readonly listeners = new Set<() => void>();
   private readonly queue: SaveQueue<Mutation>;
   private readonly calls = new Map<Task, Call>();
+  private readonly markers = new Map<string, Call>();
   private sourcePreparation?: { controller: AbortController; current: () => boolean };
   private changingCollection = false;
   private pendingAdaptationPlan?: AdaptationPlan;
@@ -335,6 +337,7 @@ export class Session {
     this.customActivity.abort();
     this.customActivity = new AbortController();
     for (const [task, call] of this.calls) if (call.custom) this.cancel(task);
+    for (const call of this.markers.values()) if (call.custom) call.controller.abort();
   }
 
   async testConnection(model: Model, key: string, signal: AbortSignal, endpoint?: string, draftApproval?: { endpoint: string; signal: AbortSignal }) {
@@ -405,7 +408,7 @@ export class Session {
   get systemPromptVersion() { return resolveSystemPromptVersion(this.state.globals.settings.systemPromptVersion); }
   getSnapshot = () => this.state;
   subscribe = (listen: () => void) => { this.listeners.add(listen); return () => this.listeners.delete(listen); };
-  busy(task: Task) { return this.calls.has(task); }
+  busy(task: Task) { return task === 'situation-marker' ? this.markers.size > 0 : this.calls.has(task); }
   get rebuilding() {
     const scope = this.state.source?.id;
     return Boolean(scope && (this.startingRebuild === scope || this.state.activity.memoryRebuilds?.[scope] || this.state.derived.rebuilding));
@@ -459,6 +462,9 @@ export class Session {
       }
     }
     const current = this.state.source;
+    if (patch.source || patch.globals || patch.driveConflicts) {
+      for (const call of this.markers.values()) if (!call.valid()) call.controller.abort();
+    }
     if (this.sourcePreparation && this.busy('background-analysis') && !this.sourcePreparation.current()) this.pauseAdaptation();
     if (this.busy('background-analysis') && !this.sourcePreparation && current && (
       (patch.source && previous && (!same(backgroundBasis(current), backgroundBasis(previous)) ||
@@ -1322,14 +1328,17 @@ export class Session {
       const index = oldVersions.findIndex(turn => turn.version === item.version);
       return index >= 0 && item.predecessor === oldVersions[index - 1]?.version;
     }).map(observation => remapSceneObservation(unresolvedSceneAssessment(observation)
-      ? { ...observation, assessment: 'closed' } : observation, assign));
+      ? { ...observation, assessment: 'closed', proposals: undefined, overflow: undefined } : observation, assign));
     const retainedScenes = resolveScenes(original, derived);
     const summaries = derived.sceneSummaries?.filter(item => {
       const range = retainedScenes.find(item.id);
       return range && same(sceneBasis(range), item.basis) && versions.has(item.basis.end.version) &&
         item.basis.versions.every(version => versions.has(version));
     }).map(summary => remapSceneSummary(summary, assign));
-    const annotations = observations?.length || summaries?.length ? { batches: [], sceneObservations: observations, sceneSummaries: summaries } : undefined;
+    const postReceipts = derived.postReceipts?.filter(item => retainedSceneObservation({ ...original, turns: oldVersions }, item))
+      .map(item => ({ version: assign(item.version), predecessor: item.predecessor && assign(item.predecessor) }));
+    const annotations = observations?.length || summaries?.length || postReceipts?.length ?
+      { batches: [], sceneObservations: observations, sceneSummaries: summaries, postReceipts } : undefined;
     return this.create(title, kind, fresh => {
       const discussionTurns = new Map(original.turns.flatMap(turn => turn.discussion ? [[turn.discussion, turn.id] as const] : []));
       const messageIds = new Map(messages.map(message => [message.id, assign(message.id)]));
@@ -1606,33 +1615,107 @@ export class Session {
     }
   }
 
-  private sceneUndo?: { scope: string; before?: SceneMark[]; after: SceneMark[]; turns: string[] };
+  private sceneUndo?: { scope: string; before?: SceneMark[]; after: SceneMark[]; turns: string[]; group?: SceneObservation;
+    links?: Source['plannedSceneLinks']; rootTitle?: string };
 
   get canUndoScene() {
     const source = this.state.source, undo = this.sceneUndo;
     return Boolean(undo && source?.id === undo.scope && same(source?.sceneMarks, undo.after) &&
-      same(source?.turns.map(turn => turn.version), undo.turns));
+      !this.state.driveConflicts[sourceKey(undo.scope)] && same(source?.turns.map(turn => turn.version), undo.turns) && (!undo.group ||
+        same(source?.plannedSceneLinks, undo.links) && source?.rootSceneTitle === undo.rootTitle &&
+        same(this.state.derived.sceneObservations?.find(item => item.id === undo.group?.id), undo.group)));
   }
+
+  canUndoSceneGroup(group: string) { return this.canUndoScene && this.sceneUndo?.group?.id === group; }
 
   async undoScene() {
     const undo = this.sceneUndo;
     if (!undo || !this.canUndoScene) return false;
-    return this.changeSource(source => {
-      if (!this.canUndoScene || !same(source.sceneMarks, undo.after)) throw new DOMException('Scene edits changed. Open Scenes to review.', 'InvalidStateError');
-      // An empty collection also records removal of the last manual mark in a delta pack.
+    const saved = await this.changeSource(source => {
+      if (this.sceneUndo !== undo || !this.canUndoScene || !same(source.sceneMarks, undo.after) ||
+          !same(source.turns.map(turn => turn.version), undo.turns) ||
+          (undo.group && (!same(source.plannedSceneLinks, undo.links) || source.rootSceneTitle !== undo.rootTitle))) {
+        throw new DOMException('Situation edits changed. Open Situations to review.', 'InvalidStateError');
+      }
       return { ...source, sceneMarks: undo.before ?? [] };
     });
+    if (saved && undo.group && this.state.source) this.traceSceneReview(this.state.source, undo.group, 'undone', 0);
+    return saved;
+  }
+
+  private traceSceneReview(source: Source, group: SceneObservation, disposition: NonNullable<SceneTrace['disposition']>, count: number) {
+    const index = source.turns.findIndex(turn => turn.version === group.version);
+    this.diagnostics.start({ id: id(), chain: source.turns[index]?.operation ?? group.version, task: 'situation-marker',
+      started: performance.now(), outcome: disposition, request: {}, response: '', omitted: [],
+      scenes: [{ stage: 'review', turn: index + 1, candidates: group.proposals?.length ?? 0, sent: 0, invalid: 0,
+        committed: count, outcome: disposition === 'undone' ? 'pending' : 'closed', disposition }] }, []);
+    this.emit();
+  }
+
+  async reviewSceneGroup(group: SceneObservation, basis: ReturnType<typeof sceneReviewBasis>, selected: SceneSelection[]) {
+    const scope = this.state.source?.id;
+    const stale = 'This passage changed. Reopen the suggestions to review them.';
+    const failure = 'Couldn’t save these changes. Try again.';
+    const guard = () => !!scope && !this.readOnly && !this.navigating && !this.closing && this.state.source?.id === scope &&
+      !this.state.driveConflicts[sourceKey(scope)];
+    if (!guard() || this.unsavedEdit) return failure;
+    let undo: typeof this.sceneUndo;
+    try {
+      await this.saveSource(source => {
+        const derived = this.state.derived;
+        const current = pendingSceneGroups(source, derived).find(item => item.id === group.id);
+        if (!current || !same(current, group) || !same(basis, sceneReviewBasis(source, derived, current))) {
+          throw new DOMException(stale, 'InvalidStateError');
+        }
+        const problem = sceneReviewProblem(source, derived, group, selected);
+        if (problem) throw new DOMException(problem, 'InvalidStateError');
+        const scenes = resolveScenes(source, derived);
+        const choices = new Map(selected.map(choice => [choice.id, choice]));
+        const late = this.sceneDiscovery(source, group.version);
+        const marks = group.proposals!.map((cut, index): SceneMark => {
+          const choice = choices.get(cut.id);
+          const revision = id();
+          if (!choice) return { id: cut.id, position: cut.position, group: group.id, revision, removed: true };
+          const moved = !same(choice.position, cut.position);
+          const following = group.proposals![index + 1];
+          const preceding = group.proposals![index - 1];
+          const prior = scenes.ranges.findLast(range => scenes.compare(range.position, choice.position) < 0);
+          const previousTitle = !index && !moved && !precedingSceneNamed(source, scenes, choice.position) ? cut.previousTitle : undefined;
+          const pairedTitle = preceding && choices.get(preceding.id) && same(choices.get(preceding.id)?.position, preceding.position)
+            && !moved && !scenes.ranges.some(range => scenes.compare(preceding.position, range.position) < 0 &&
+              scenes.compare(range.position, choice.position) < 0) ? cut.previousTitle : undefined;
+          const title = choice.title === cut.title && following && !same(choices.get(following.id)?.position, following.position)
+            ? undefined : cleanSceneTitle(choice.title);
+          const planMatch = !moved && scenes.plans.some(plan => plan.id === cut.planMatch?.id && plan.revision === cut.planMatch.revision)
+            ? cut.planMatch : undefined;
+          return { id: cut.id, position: choice.position, title, previousTitle: pairedTitle ?? previousTitle,
+            previousStart: pairedTitle ? preceding?.position : previousTitle ? prior?.position : undefined, planMatch,
+            late: cut.late ?? late, group: group.id, revision, ...(moved && { suppresses: [cut.position] }) };
+        });
+        const after = [...(source.sceneMarks ?? []).filter(mark => !marks.some(next => next.id === mark.id)), ...marks];
+        undo = { scope: source.id, before: source.sceneMarks, after, turns: source.turns.map(turn => turn.version),
+          group, links: source.plannedSceneLinks, rootTitle: source.rootSceneTitle };
+        return { ...source, sceneMarks: after };
+      }, { scope, guard });
+    } catch (error) {
+      return error instanceof DOMException && error.name === 'InvalidStateError' ? error.message :
+        !guard() || error instanceof DOMException && error.name === 'AbortError' ? stale : failure;
+    }
+    if (!undo || !guard()) return stale;
+    this.sceneUndo = undo;
+    this.traceSceneReview(this.state.source!, group, selected.length ? 'confirmed' : 'dismissed', selected.length);
+    this.schedule();
   }
 
   async savePlannedScene(title: string, description: string, previous?: PlannedScene) {
     return this.changeSource(source => {
-      if (source.kind !== 'story') throw new Error('Open a story to plan retained scenes.');
+      if (source.kind !== 'story') throw new Error('Open a story to plan retained situations.');
       const plans = source.plannedScenes ?? [];
       if (previous && !same(plans.find(item => item.id === previous.id), previous)) {
         throw new DOMException('The plan changed. Open it again to review.', 'InvalidStateError');
       }
       const name = cleanSceneTitle(title);
-      if (!name) throw new DOMException('Enter a single-line scene name of up to 100 characters.', 'InvalidStateError');
+      if (!name) throw new DOMException('Enter a single-line situation name of up to 100 characters.', 'InvalidStateError');
       const plan = { id: previous?.id ?? id(), revision: id(), title: name, description: description.trim().slice(0, 500) || undefined };
       return { ...source, plannedScenes: previous ? plans.map(item => item.id === previous.id ? plan : item) : [...plans, plan] };
     });
@@ -1654,7 +1737,7 @@ export class Session {
       const scene = scenes.find(reference.id);
       if (!scene || !same(scene.position, reference.position) || scene.id === sceneRoot ||
         (plan && !same(scenes.plans.find(item => item.id === plan.id), plan))) {
-        throw new DOMException('The scene or plan changed. Open it again to review.', 'InvalidStateError');
+        throw new DOMException('The situation or plan changed. Open it again to review.', 'InvalidStateError');
       }
       const links = (source.plannedSceneLinks ?? []).filter(link => link.scene !== scene.id && !scene.aliases.includes(link.scene) && link.plan !== plan?.id);
       return { ...source, plannedSceneLinks: plan ? [...links, { plan: plan.id, scene: scene.id, position: scene.position }] : links };
@@ -1669,7 +1752,7 @@ export class Session {
       const basis = range && sceneBasis(range);
       const current = source.sceneSummaryEdits?.find(item => item.id === scene);
       if (source.id !== scope || (text !== undefined && (!basis || !same(basis, expected))) || (text === undefined && !current)) {
-        throw new Error('The scene changed. Open its summary again.');
+        throw new Error('The situation changed. Open its summary again.');
       }
       const edits = (source.sceneSummaryEdits ?? []).filter(item => item.id !== scene);
       return { ...source, sceneSummaryEdits: text !== undefined && basis ? [...edits, { id: scene, basis, text: text.trim().slice(0, 1200) }] : edits };
@@ -1684,10 +1767,10 @@ export class Session {
       if (source.id !== scope) throw new Error('The story changed.');
       const scenes = resolveScenes(source, this.state.derived);
       const name = cleanSceneTitle(title);
-      if (title.trim() && !name) throw new DOMException('Enter a single-line scene name of up to 100 characters.', 'InvalidStateError');
+      if (title.trim() && !name) throw new DOMException('Enter a single-line situation name of up to 100 characters.', 'InvalidStateError');
       if (prior?.id === sceneRoot) {
         if (!same(scenes.ranges[0]?.position, prior.position) || source.rootSceneTitle !== expectedRootTitle) {
-          throw new DOMException('The first scene changed. Open it again to review.', 'InvalidStateError');
+          throw new DOMException('The first situation changed. Open it again to review.', 'InvalidStateError');
         }
         return { ...source, rootSceneTitle: name ?? '' };
       }
@@ -1700,17 +1783,21 @@ export class Session {
       const before = boundaryIndex > 0 ? scenes.ranges[boundaryIndex - 1] : undefined;
       const after = boundaryIndex >= 0 ? scenes.ranges[boundaryIndex + 1] : undefined;
       if (position && ((before && scenes.compare(before.position, position) >= 0) || (after && scenes.compare(position, after.position) >= 0))) {
-        throw new DOMException('Choose a start between the surrounding scene breaks.', 'InvalidStateError');
+        throw new DOMException('Choose a start between the surrounding situation changes.', 'InvalidStateError');
       }
       if (position && !scenes.valid(position)) throw new DOMException('The passage changed. Choose a new start.', 'InvalidStateError');
       if (!position && !prior) return source;
       const duplicate = position && scenes.ranges.find(range => same(range.position, position));
       if (duplicate && prior && duplicate.id !== prior.id && !duplicate.aliases.includes(prior.id)) {
-        throw new DOMException('A scene already starts there.', 'InvalidStateError');
+        throw new DOMException('A situation already starts there.', 'InvalidStateError');
       }
       const evidence = (position ?? prior!.position);
       const entry: SceneMark = {
         id: prior?.id ?? duplicate?.id ?? id(), revision: id(), position: evidence, title: name,
+        group: existing?.group, late: existing?.late,
+        ...(existing && same(position, existing.position) && {
+          planMatch: existing.planMatch, previousTitle: existing.previousTitle, previousStart: existing.previousStart,
+        }),
         ...(!position && { removed: true as const }),
         preview: scenes.surfaces.find(surface => surface.position.version === evidence.version && surface.position.field === evidence.field)?.text.slice(evidence.at, evidence.at + 95) ?? prior?.preview,
         suppresses: prior && (!position || !same(position, prior.position)) ? [...prior.suppresses ?? [], prior.position] : prior?.suppresses,
@@ -2561,6 +2648,12 @@ export class Session {
   }
 
   cancel(name: Task = 'narrative') {
+    if (name === 'situation-marker') {
+      for (const call of this.markers.values()) call.controller.abort();
+      this.markers.clear();
+      this.emit();
+      return;
+    }
     const call = this.calls.get(name);
     if (!call) return;
     call.controller.abort();
@@ -2586,6 +2679,7 @@ export class Session {
     clearTimeout(this.timer);
     this.clearObservation('expired');
     for (const task of this.calls.keys()) this.cancel(task);
+    if (this.markers.size) this.cancel('situation-marker');
   }
 
   requestEstimate(workspace?: Workspace) {
@@ -2630,6 +2724,7 @@ export class Session {
         before, stage: preparation?.stage, background: attempt === 'format repair' ? undefined : prepared.background,
 
         post: participation?.post && { gate: participation.post, exchanges: attempt === 'format repair' || !('postContext' in prepared) ? undefined : prepared.postContext } };
+      if (task === 'situation-marker') trace.request = { max_tokens: trace.allowance, stream: false };
       call.traces.push(trace);
       const observation = this.diagnostics.attempt(call.scope, trace, keys, call.controller.signal);
       if (task !== 'background-analysis' && prepared.background && (!prepared.background.complete || prepared.background.omittedBriefSections)) {
@@ -2648,7 +2743,7 @@ export class Session {
               model, task, key, custom, messages, signal: call.controller.signal, onDispatch: observation.begin,
               onUsage: observation.usage,
               onErrorText: text => {
-                if (!call.valid() || !text) return;
+                if (!call.valid() || !text || task === 'situation-marker') return;
                 const visible = redact(text);
                 trace.response = (trace.response ? `${trace.response}\n\n${visible}` : visible).slice(0, 65_536);
               },
@@ -2658,7 +2753,7 @@ export class Session {
                   trace.first = Math.round(performance.now() - trace.providerStarted);
                 }
                 const visible = redact(text);
-                trace.response = visible.slice(0, 65_536);
+                if (task !== 'situation-marker') trace.response = visible.slice(0, 65_536);
                 onText?.(visible);
               },
             });
@@ -2673,14 +2768,14 @@ export class Session {
         const response = await complete();
         if (!call.valid()) throw new Error('Operation superseded');
         const visible = redact(response);
-        trace.response = visible.slice(0, 65_536);
+        if (task !== 'situation-marker') trace.response = visible.slice(0, 65_536);
         trace.outcome = 'received';
         return { response: visible, trace, incomplete: false };
       } catch (error) {
         const valid = call.valid();
         const incomplete = valid && error instanceof IncompleteStructuredResponse;
         trace.outcome = !valid ? 'cancelled or superseded' : incomplete ? 'reply rejected' : 'transport failure';
-        if (valid && error instanceof Error) trace.detail = this.diagnostics.clean(error.message, [...this.providerSecrets, key]);
+        if (valid && error instanceof Error && task !== 'situation-marker') trace.detail = this.diagnostics.clean(error.message, [...this.providerSecrets, key]);
         if (incomplete) return { response: trace.response, trace, incomplete: true };
         throw error;
       } finally {
@@ -2889,6 +2984,7 @@ export class Session {
       if (revision) {
         this.clearObservation('expired');
         this.cancel('post');
+        this.markers.get(retained!.version)?.controller.abort();
       }
       const related = revision && turnDiscussion(current, retained!);
       const promptSource = { ...current, writingInstructions: source.writingInstructions,
@@ -2904,6 +3000,7 @@ export class Session {
       let usedIdeas: Idea[] = [];
       let usedAt: ScenePosition | undefined;
       let activationDerived = this.state.derived;
+      let activationSource = current;
       let directorBasis: { id: string; revision?: string }[] = [];
       const result = await this.queue.duringStream(call.controller.signal, async () => {
         await this.optimizing?.catch(() => {});
@@ -2913,8 +3010,9 @@ export class Session {
           observation = this.observation;
         }
         activationDerived = this.state.derived;
-        usedAt = retainedEnd(resolveScenes(this.state.source!, activationDerived));
-        const projection = revision ? undefined : projectActivations(this.state.source!, activationDerived);
+        activationSource = this.state.source!;
+        usedAt = retainedEnd(resolveScenes(activationSource, activationDerived));
+        const projection = revision ? undefined : projectActivations(activationSource, activationDerived);
         const preparedSource = projection ? { ...promptSource, ideas: projection.ideas } : promptSource;
         const active = activeIdeas(preparedSource, this.state.derived, revision?.turnId);
         const directors = directorSample(active);
@@ -2957,7 +3055,9 @@ export class Session {
           : previous ? [...new Set([...value.released, ...value.turns.map(turn => turn.version)])] : value.released;
         const captured = new Set(current.directions.filter(direction => !direction.consumed || direction.consumed === writtenInput.replace).map(direction => direction.id));
         if (selected.length) {
-          const current = projectActivations(value, activationDerived).selected;
+          // Guidance uses the timeline captured for this request. Live idea
+          // revisions and replacement consent still have to match at retention.
+          const current = projectActivations({ ...activationSource, turns: value.turns, ideas: value.ideas }, activationDerived).selected;
           if (selected.some(item => !current.some(candidate => same(item, candidate)))) {
             throw new Error('Scheduled guidance changed while this passage was being written. Review it before retrying.');
           }
@@ -2992,7 +3092,10 @@ export class Session {
         { retry: undefined, partial: '', ...this.retireDraft(writtenInput.mode, 'draftStamp' in writtenInput ? writtenInput.draftStamp : undefined),
           ...(clearStory ? { [slot]: '' } : {}) }).catch(error => this.error(error));
       if (!this.navigating && !this.closing && this.state.source?.id === scope && latest(this.state.source.turns)?.version === version) {
-        void this.post(turn, false, call.systemPromptVersion);
+        const retainedSource = this.state.source;
+        const retainedDerived = this.state.derived;
+        void this.post(turn, false, call.systemPromptVersion, proposalBasis(retainedSource, retainedDerived));
+        void this.markSituation(retainedSource, retainedDerived, turn, call.systemPromptVersion);
         this.schedule();
       }
     } catch (error) {
@@ -3009,7 +3112,127 @@ export class Session {
     }
   }
 
-  private async post(turn: Turn, explicit = false, version = this.systemPromptVersion) {
+  private sceneDiscovery(source: Source, version: string) {
+    const newest = latest(source.turns);
+    const captured = this.lastNarrativeRequest;
+    if (newest && (newest.version !== version || captured?.scope === source.id && captured.version === version)) {
+      return { version: newest.version, turnId: newest.id, message: latest(source.writing)?.id };
+    }
+  }
+
+  private async markSituation(source: Source, derived: Derived, turn: Turn, systemPromptVersion: SystemPromptVersion) {
+    const name = 'situation-marker';
+    const index = source.turns.findIndex(item => item.version === turn.version);
+    const previous = source.turns[index - 1];
+    const predecessor = previous?.version;
+    const chain = turn.operation ?? turn.version;
+    const observation: SceneObservation = { id: turn.version, version: turn.version, predecessor, cuts: [] };
+    if (index < 0 || this.markers.has(turn.version) || derived.sceneObservations?.some(item =>
+      item.version === turn.version && item.predecessor === predecessor)) return;
+    const info: SceneTrace = { stage: 'marker', candidates: 0, sent: 0, invalid: 0, committed: 0,
+      outcome: 'not-applicable', turn: index + 1 };
+    const started = performance.now();
+    const localTrace = (outcome: string) => {
+      const trace: Trace = { id: id(), chain, task: name, started, outcome, omitted: [], request: {}, response: '', scenes: [info] };
+      this.diagnostics.start(trace, []);
+      return trace;
+    };
+    const controller = new AbortController();
+    let connection: CapturedConnection;
+    try { connection = this.captureConnection(name); }
+    catch {
+      info.skip = 'authority unavailable';
+      localTrace('skipped');
+      return;
+    }
+    const settings = this.state.globals.settings;
+    const valid = () => {
+      const current = this.state.source;
+      if (!current || source.id !== current.id || this.navigating || this.closing || this.closed || this.readOnly ||
+          this.state.driveConflicts[sourceKey(source.id)] || controller.signal.aborted || this.markers.get(turn.version)?.controller !== controller) return false;
+      const currentSettings = this.state.globals.settings;
+      if (!same(settings.model, currentSettings.model) || providerKey(currentSettings, connection.model.provider) !== connection.key) return false;
+      const at = current.turns.findIndex(item => item.version === turn.version);
+      return at >= 0 && same(current.turns[at], turn) && same(current.turns[at - 1], previous);
+    };
+    const call: Call = { started, traces: [], controller, name, scope: source.id, anchor: turn.version,
+      custom: Boolean(connection.custom), valid, systemPromptVersion };
+    this.markers.set(turn.version, call);
+    let trace: Trace | undefined;
+    try {
+      const built = situationMarkerPacket(source, derived, turn, backgroundInputBudget(connection.model, name));
+      info.candidates = built.references.length;
+      if (!info.candidates) {
+        info.skip = 'insufficient evidence';
+        localTrace('skipped');
+        return;
+      }
+      let assessment: SceneAssessment = { outcome: 'budget', cuts: [], invalid: 0 };
+      if (built.shouldSend) {
+        try {
+          const { dispatch } = this.prepareRequest(call, chain, source, undefined, undefined, undefined, undefined, built.packet, connection);
+          const result = await dispatch();
+          trace = result.trace;
+          if (trace.providerStarted !== undefined) info.sent = built.references.length;
+          assessment = result.incomplete ? { outcome: 'failed', cuts: [], invalid: 0 } :
+            assessSceneCuts(decodeObject(result.response).sceneCuts, built.references, undefined, built.plans);
+          if (result.incomplete) trace.outcome = 'incomplete reply';
+        } catch (error) {
+          trace = call.traces.at(-1);
+          if (trace?.providerStarted !== undefined) info.sent = built.references.length;
+          if (!valid() || trace?.providerStarted === undefined) {
+            info.skip = valid() ? 'authority unavailable' : 'stale';
+            (trace ?? localTrace('skipped')).scenes = [info];
+            return;
+          }
+          assessment = { outcome: error instanceof ResponseValidationError ? 'invalid' : 'failed', cuts: [], invalid: 0 };
+          if (error instanceof ResponseValidationError) trace.outcome = 'parse failure';
+        }
+      } else {
+        info.skip = 'budget';
+        trace = localTrace('skipped');
+      }
+      trace!.scenes = [info];
+      info.outcome = assessment.outcome;
+      info.invalid = assessment.invalid;
+      if (!valid()) { info.skip = 'stale'; trace!.outcome = 'cancelled or superseded'; return; }
+      let saved: SceneObservation | undefined;
+      await this.saveDerived(source.id, value => {
+        const retained = this.state.source!;
+        const observations = (value.sceneObservations ?? []).filter(item => retainedSceneObservation(retained, item));
+        if (observations.some(item => item.version === turn.version && item.predecessor === predecessor)) return value;
+        const late = this.sceneDiscovery(retained, turn.version);
+        saved = admitSceneCuts(retained, value, { ...observation, assessment: assessment.outcome === 'not-applicable' ? undefined : assessment.outcome },
+          assessment.cuts, late);
+        if (!saved.cuts.length && !saved.proposals?.length && assessment.cuts.length) {
+          info.skip = 'author decision';
+          saved.assessment = 'closed';
+        }
+        return { ...value, sceneObservations: [...observations, saved] };
+      }, valid);
+      if (saved && valid()) {
+        info.committed = saved.cuts.length;
+        info.provisional = saved.proposals?.length;
+        info.outcome = saved.assessment ?? info.outcome;
+        if (trace!.outcome === 'received') trace!.outcome = info.provisional ? 'pending review' :
+          unresolvedSceneAssessment(saved) ? 'unresolved' : 'admitted';
+        trace!.after = unresolvedSceneAssessment(saved) ? 'assessment saved for delayed Memory if eligible' : 'assessment saved';
+        if (saved.cuts[0]?.late || saved.proposals?.[0]?.late) {
+          this.lateSceneDiscovery = { scope: source.id, count: info.committed + (info.provisional ?? 0) };
+        }
+      } else info.skip = 'stale';
+    } catch {
+      info.skip = valid() ? 'save failed' : 'stale';
+      if (trace) trace.outcome = valid() ? 'local save failed' : 'cancelled or superseded';
+    } finally {
+      if (this.markers.get(turn.version) === call) this.markers.delete(turn.version);
+      info.skip ??= controller.signal.aborted ? 'stale' : undefined;
+      if (trace) trace.actionMs = Math.round(performance.now() - started);
+      if (!this.closing && !this.closed) { this.emit(); this.schedule(); }
+    }
+  }
+
+  private async post(turn: Turn, explicit = false, version = this.systemPromptVersion, capturedBasis?: ReturnType<typeof proposalBasis>) {
     const source = this.state.source;
     if (!source || this.navigating || this.closing) return;
     try { await this.settled(); } catch (error) { this.error(error, turn.operation ?? turn.version); return; }
@@ -3027,46 +3250,29 @@ export class Session {
     const gate = postGate(current, Date.now(), author);
     let trace: Trace | undefined;
     let validated = false;
-    const references = postSceneReferences(current, this.state.derived, turn);
-    const scenes = resolveScenes(current, this.state.derived);
-    const plans = scenes.plans.slice().sort((a, b) => Number(current.ideas.some(idea => idea.timing?.planId === b.id)) -
-      Number(current.ideas.some(idea => idea.timing?.planId === a.id)) || a.id.localeCompare(b.id)).slice(0, 6);
+    const basis = capturedBasis ?? proposalBasis(current, this.state.derived);
     const waiting = current.ideas.filter(idea => idea.state === 'later' && idea.revision && !idea.pendingReview && idea.timing &&
       ['this-scene', 'upcoming', 'later-story'].includes(idea.timing.kind) && !idea.timing.planId &&
       ideaTimingStatus(idea, current, this.state.derived).state === 'wait').slice(-3);
-    const previousObservation = this.state.derived.sceneObservations?.find(item => item.version === turn.version);
     try {
       const { value: result, trace: accepted } = await this.invokeStructured(call, key, current,
         (response, key, prompt) => {
           const packet = JSON.parse(prompt[1].content);
-          const sent = packet.scenePositions as { ref: string }[] | undefined;
           const timing: TimingMatch[] = [];
           if (packet.waitingIdeas && Array.isArray(response.timingMatches) && response.timingMatches.length <= 3) {
             for (const item of response.timingMatches) {
               const idea = waiting.find(idea => idea.id === item?.idea);
               const reason = plain(item?.reason, 300);
-              if (idea?.revision && reason && (item.evidence === 'newestExchange' || sent?.some(ref => ref.ref === item.evidence)) &&
+              if (idea?.revision && reason && item.evidence === 'newestExchange' &&
                   response.timingMatches.filter(other => other?.idea === idea.id).length === 1) {
                 timing.push({ id: idea.id, revision: idea.revision, version: turn.version, reason });
               }
             }
           }
-          const supplied = references.filter(item => sent?.some(ref => ref.ref === item.ref));
-          const assessment: SceneAssessment = supplied.length
-            ? assessSceneCuts(response.sceneCuts, supplied, previousObservation, packet.plannedScenes ? plans : [])
-            : { outcome: references.length ? 'budget' : 'not-applicable', cuts: [], invalid: 0 };
-          return { decoded: replyFor(response, key, 'post', current, author, prompt), timing, usedWaiting: Boolean(packet.waitingIdeas),
-            assessment, supplied: supplied.length };
-        }, author, { sceneNamed: Boolean(scenes.current?.plan || scenes.current?.automatic && scenes.current?.baseTitle ||
-          (scenes.current?.id === sceneRoot ? current.rootSceneTitle : current.sceneMarks?.find(mark => mark.id === scenes.current?.id)?.title)),
-          plans: plans.map(({ id, title, description }) => ({ id, title, description })),
-          scenePositions: references.map(({ ref, position, left, right }) => ({ ref, field: position.field, left, right })),
-          waiting: waiting.map(idea => ({ idea: idea.id, text: idea.text.slice(0, 1000), occasion: idea.timing?.description, start: idea.timing?.kind })) }, gate);
-      const { decoded, assessment, supplied, timing, usedWaiting } = result;
+          return { decoded: replyFor(response, key, 'post', current, author, prompt), timing, usedWaiting: Boolean(packet.waitingIdeas) };
+        }, author, { waiting: waiting.map(idea => ({ idea: idea.id, text: idea.text.slice(0, 1000), occasion: idea.timing?.description, start: idea.timing?.kind })) }, gate);
+      const { decoded, timing, usedWaiting } = result;
       trace = accepted;
-      const sceneTrace: SceneTrace = { stage: 'post' as const, candidates: references.length, sent: supplied, outcome: assessment.outcome,
-        invalid: assessment.invalid, committed: 0, turn: current.turns.length };
-      trace.scenes = [sceneTrace];
       if (!call.valid()) throw new DOMException('Operation superseded', 'AbortError');
       validated = true;
       trace.timingNormalization = decoded.timingNormalization;
@@ -3075,12 +3281,6 @@ export class Session {
       const text = decision.route === 'visible' ? decoded.text : '';
       if (decoded.importance !== undefined) trace.returnedImportance = this.diagnostics.clean(JSON.stringify(decoded.importance), this.providerSecrets);
       const predecessor = current.turns.at(-2)?.version;
-      const observation: SceneObservation | undefined = assessment.outcome === 'not-applicable' ? undefined :
-        { id: turn.version, version: turn.version, predecessor, assessment: assessment.outcome, cuts: assessment.cuts };
-      const derived = this.state.derived;
-      const proposalScenes = observation && !unresolvedSceneAssessment(observation)
-        ? { ...derived, sceneObservations: [...(derived.sceneObservations ?? []).filter(item => item.version !== turn.version), observation] } : derived;
-      const basis = proposalBasis(current, proposalScenes);
       const proposals = decoded.proposals.map(proposal => proposal.kind === 'idea' && relativeTiming(proposal.timing) ? { ...proposal, basis } : proposal);
       if (text || proposals.length) await this.saveSource(value => {
         if (!samePostAuthority(current, value) || latest(value.turns)?.version !== turn.version) throw new DOMException('Operation superseded', 'AbortError');
@@ -3102,31 +3302,18 @@ export class Session {
       this.terminalPost = turn.version;
       trace.outcome = 'admitted';
       trace.after = text || decoded.proposals.length ? 'post saved' : 'no source save';
-      if (observation || timing.length) {
-        let committed = 0;
+      if ((!text && !proposals.length) || timing.length) {
         await this.saveDerived(current.id, value => {
           const retained = this.state.source!;
-          const index = retained.turns.findIndex(item => item.version === turn.version);
-          if (index < 0 || retained.turns[index - 1]?.version !== predecessor) return value;
-          const observations = (value.sceneObservations ?? []).filter(item => {
-            const i = retained.turns.findIndex(turn => turn.version === item.version);
-            return i >= 0 && item.predecessor === retained.turns[i - 1]?.version;
-          });
-          const existing = observations.find(item => item.version === turn.version);
-          // A later omitted response cannot overwrite an earlier decision.
-          const keep = existing && unresolvedSceneAssessment(observation ?? existing);
-          const fresh = observation && !keep && { ...observation, cuts: observation.cuts.filter(cut =>
-            scenePositionAvailable(retained, resolveScenes(retained, value), cut.position)) };
-          committed = fresh ? fresh.cuts.length : 0;
-          return { ...value, ...(fresh && { sceneObservations: replaceItem(observations, fresh) }),
-            ...(timing.length && { timingMatches: timing.filter(match => retained.ideas.some(idea => idea.id === match.id && idea.revision === match.revision)) }) };
-        }, call.valid).then(() => {
-          sceneTrace.committed = committed;
-          if (!committed && assessment.cuts.length) sceneTrace.skip = 'author decision';
-        }, () => {
-          trace!.after += '; optional scene observation unavailable';
-          sceneTrace.skip = call.valid() ? 'save failed' : 'stale';
-        });
+          const receipt = { version: turn.version, predecessor };
+          if (!retainedSceneObservation(retained, receipt)) return value;
+          return { ...value,
+            ...(!text && !proposals.length && { postReceipts: [
+              ...(value.postReceipts ?? []).filter(item => item.version !== turn.version && retainedSceneObservation(retained, item)), receipt,
+            ] }),
+            ...(timing.length && { timingMatches: timing.filter(match => retained.ideas.some(idea => idea.id === match.id && idea.revision === match.revision)) }),
+          };
+        }, call.valid).catch(() => { trace!.after += '; optional Post receipt or timing unavailable'; });
       }
     } catch (error) {
       const current = call.valid() && !(error instanceof DOMException && error.name === 'AbortError');
@@ -3139,7 +3326,7 @@ export class Session {
     if (this.terminalPost === turn.version || this.state.source?.writing.some(message => message.post === turn.version)) return 'admitted';
     const source = this.state.source;
     const index = source?.turns.findIndex(item => item.version === turn.version) ?? -1;
-    if (index >= 0 && this.state.derived.sceneObservations?.some(item => item.assessment &&
+    if (index >= 0 && this.state.derived.postReceipts?.some(item =>
       item.version === turn.version && item.predecessor === source?.turns[index - 1]?.version)) return 'admitted';
     const outcome = this.diagnostics.list().find(trace => trace.task === 'post' && trace.chain === (turn.operation ?? turn.version))?.outcome;
     if (outcome === 'admitted') return 'admitted';
@@ -3387,7 +3574,7 @@ export class Session {
         // The intent is durable first. A reopen can finish this reset, or use
         // existing coverage if this rebuild already initialized it.
         await this.saveDerived(source.id, value => value.rebuilding ? { ...value, rebuilding: undefined, rebuildId } :
-          { batches: [], summary: value.summary, sceneObservations: value.sceneObservations, sceneSummaries: value.sceneSummaries, rebuildId }, currentRebuild);
+          { batches: [], summary: value.summary, sceneObservations: value.sceneObservations, sceneSummaries: value.sceneSummaries, postReceipts: value.postReceipts, rebuildId }, currentRebuild);
         this.schedule();
       } catch (error) { if (currentRebuild()) this.pauseRebuild(source.id, error); }
       return;
@@ -3413,7 +3600,7 @@ export class Session {
     let characters = 0;
     const protectedTurn = protectedVersion(source, rebuilding);
     collect: for (const [index, turn] of source.turns.entries()) {
-      if (!eligible.has(turn.version)) continue;
+      if (!eligible.has(turn.version) || this.markers.has(turn.version)) continue;
       for (const part of memoryParts(turn)) {
         if (covered.has(part.key)) continue;
         const before = source.turns[index - 1];
@@ -3565,7 +3752,7 @@ export class Session {
         return { batch, summary, attempted, late };
       }, undefined, { exchanges: exchanges.map(({ version: _version, predecessor: _predecessor, ...exchange }) => exchange),
         closingTargets: closing ? [{ ref: 'c1', evidence: closing.evidence }] : undefined,
-        sceneChecks: assessments.filter(item => !item.marks.length && item.references.length).map(item => item.packet) }, undefined,
+        sceneChecks: assessments.filter(item => item.references.length).map(item => item.packet) }, undefined,
       name === 'foundation' && nameBackground ? packet('foundation', source, derived, undefined, undefined, undefined, { characterBackground: true }) : undefined);
       trace = accepted;
       trace.scenes = result.late?.map(item => item.info);
@@ -3584,41 +3771,43 @@ export class Session {
         const coverage = duplicate ? covered : coveredMemory(retained, next);
         const allowed = new Set(eligibleVersions(retained, rebuilding));
         const observations = value.sceneObservations?.slice() ?? [];
-        let changed = false;
+        const touched = new Map<string, SceneTrace>();
         const newest = latest(retained.turns);
         const anchor = newest && { version: newest.version, turnId: newest.id, message: latest(retained.writing)?.id };
         for (const item of result.late ?? []) {
           const { turn, exchange, observation, marks, info } = item;
-          info.committed = 0;
-          const index = retained.turns.findIndex(candidate => candidate.version === turn.version);
           const position = observations.findIndex(candidate => candidate.version === turn.version);
           const existing = observations[position];
-          if (!existing || !unresolvedSceneAssessment(existing) || existing.id !== observation.id ||
-              existing.assessment !== observation.assessment || existing.predecessor !== observation.predecessor ||
-              index < 0 || !same(retained.turns[index], turn) || retained.turns[index - 1]?.version !== observation.predecessor ||
+          if (duplicate || this.markers.has(turn.version) || !existing || !unresolvedSceneAssessment(existing) ||
+              existing.id !== observation.id || existing.assessment !== observation.assessment || existing.predecessor !== observation.predecessor ||
+              !retainedSceneObservation(retained, observation) ||
+              !same(retained.turns.find(item => item.version === turn.version), turn) ||
               !allowed.has(turn.version) || !coverage.has(`${turn.version}/${exchange.part}`)) {
             if (info.sent) info.skip = 'stale';
             continue;
           }
-          const scenes = resolveScenes(retained, value);
           const unchanged = same(marks, segmentSceneMarks(retained, turn, exchange));
           if (!unchanged && info.sent) info.skip = 'author decision';
-          const added = unchanged && anchor ? item.result.cuts.filter(cut => scenePositionAvailable(retained, scenes, cut.position) &&
-            !existing.cuts.some(other => same(other.position, cut.position))).slice(0, scenePositionLimit - existing.cuts.length).map(cut => ({ ...cut, late: anchor })) : [];
-          const closed = memoryParts(turn).every(part => coverage.has(part.key));
-          if (added.length || closed) {
-            observations[position] = { ...existing, cuts: [...existing.cuts, ...added] };
-            changed = true;
-          }
-          info.committed = added.length;
+          const union = availableSceneCuts(retained, value, [...existing.proposals ?? [], ...(unchanged ? item.result.cuts : [])]);
+          const overflow = existing.overflow || union.length > scenePositionLimit || undefined;
+          observations[position] = { ...existing, proposals: union.slice(0, scenePositionLimit), overflow };
+          touched.set(turn.version, info);
         }
-        if (changed || rebuilding && versions.some(version => observations.some(item => item.version === version && unresolvedSceneAssessment(item)))) {
-          // Close only after all entries in this batch have had a chance to merge.
+        if (touched.size || rebuilding && versions.some(version => observations.some(item => item.version === version && unresolvedSceneAssessment(item)))) {
           next = { ...next, sceneObservations: observations.map(item => {
-            const turn = rebuilding ? retained.turns.find(candidate => candidate.version === item.version) :
-              result.late?.find(candidate => candidate.turn.version === item.version)?.turn;
-            return turn && unresolvedSceneAssessment(item) && memoryParts(turn).every(part => coverage.has(part.key))
-              ? { ...item, assessment: 'closed' } : item;
+            const turn = retained.turns.find(candidate => candidate.version === item.version);
+            if (!turn || !retainedSceneObservation(retained, item) || !unresolvedSceneAssessment(item) ||
+                !(rebuilding || touched.has(item.version)) || !memoryParts(turn).every(part => coverage.has(part.key))) return item;
+            const saved = admitSceneCuts(retained, next, { ...item, assessment: 'closed' },
+              rebuilding || item.overflow ? [] : item.proposals ?? [], anchor);
+            const info = touched.get(item.version);
+            if (info) {
+              info.committed = saved.cuts.length;
+              info.provisional = saved.proposals?.length;
+              if (item.overflow) info.skip = 'overflow';
+              if (saved.assessment === 'pending') info.outcome = 'pending';
+            }
+            return saved;
           }) };
         }
         const summary = result.summary;
@@ -3627,7 +3816,7 @@ export class Session {
           !next.sceneSummaries?.some(item => item.id === summary.id && same(item.basis, summary.basis));
         return usable ? { ...next, sceneSummaries: [...(next.sceneSummaries ?? []).filter(item => item.id !== summary.id), summary] } : next;
       }, currentResult);
-      const lateCount = result.late?.reduce((count, item) => count + item.info.committed, 0) ?? 0;
+      const lateCount = result.late?.reduce((count, item) => count + item.info.committed + (item.info.provisional ?? 0), 0) ?? 0;
       if (lateCount && call.valid()) this.lateSceneDiscovery = { scope: source.id, count: lateCount };
       if (result.attempted) {
         this.attemptedClosures.add(result.attempted);
@@ -3641,6 +3830,7 @@ export class Session {
         trace.outcome = call.valid() ? 'derived result rejected or save failed' : 'superseded';
         for (const assessment of trace.scenes ?? []) {
           assessment.committed = 0;
+          assessment.provisional = 0;
           if (assessment.sent) assessment.skip = call.valid() ? 'save failed' : 'stale';
         }
       }

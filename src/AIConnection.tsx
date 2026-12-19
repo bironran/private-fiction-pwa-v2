@@ -337,7 +337,7 @@ export function AIConnection({ connection, disabled, showHelp = false, allowRemo
       <small className="muted">Sends one short nonstreaming request and checks the JSON reply. No story text is sent.</small>
       <div role="status" aria-label="AI connection test result">{result}</div>
     </div>
-    <small className="muted">Your API key is stored in your encrypted vault. When you use AI features, relevant story content is sent to your selected AI provider. AI usage may incur charges.</small>
+    <small className="muted">Your API key is stored in your encrypted vault. When you use AI features, relevant story content is sent to your selected AI provider. AI usage may incur charges. An eligible saved reply can send one additional Situation marker request containing adjacent retained prose.</small>
     {connection.consent && !disabled && <AuthorizeCustom consent={connection.consent} close={() => stopTest()} confirm={connection.confirmConsent} />}
   </fieldset>;
 }

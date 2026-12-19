@@ -93,11 +93,11 @@ test('proposal timing recovers a single exact tag without granting permission', 
   const derived = emptyDerived();
   const proposal = { id: 'p', kind: 'idea', text: 'Hide the chalk.', state: 'later',
     timing: { kind: 'next-scene' }, basis: proposalBasis(current, derived) } as const;
-  expect(proposalPresentation(proposal, current, derived)).toMatchObject({ label: 'Activate next scene', durationLabel: '3 turns',
+  expect(proposalPresentation(proposal, current, derived)).toMatchObject({ label: 'Schedule for the next change', durationLabel: '3 turns',
     command: { action: 'save', state: 'later', timing: { kind: 'next-scene', automatic: true } } });
   expect(proposalPresentation({ ...proposal, basis: undefined }, current, derived).command).toEqual({ action: 'review' });
   expect(proposalPresentation(proposal, { ...current, kind: 'project' }, derived).command).toEqual({ action: 'review' });
-  for (const [kind, label] of [['this-scene', 'Save for this scene'], ['upcoming', 'Save for this occasion'],
+  for (const [kind, label] of [['this-scene', 'Save for this situation'], ['upcoming', 'Save for this occasion'],
     ['later-story', 'Save for later'], ['maybe', 'Save for someday']] as const) {
     expect(proposalPresentation({ ...proposal, timing: { kind, description: 'When the clerk returns' } }, current, derived))
       .toMatchObject({ label, command: { action: 'save', state: 'later', timing: { automatic: false } } });
@@ -155,4 +155,40 @@ test('a retroactive boundary applies only to consent and scene duration witnesse
   expect(ideaTimingStatus({ ...waiting, timing: after }, later, both).state).toBe('eligible');
   const previous = { ...waiting, timing: before };
   expect(manualIdea(firstUse, derived, { ...previous, text: 'A clear thumbprint.' }, previous, false).ideas[0]?.timing).toEqual(before);
+});
+
+test('pending starts defer only the Director whose first successor is ambiguous', async () => {
+  const { authorTiming, ideaTimingStatus, projectActivations } = await import('../src/ideaTiming');
+  const { newSource, initialGlobals, emptyDerived } = await import('../src/domain');
+  const start = newSource('The waiting room', 'story', initialGlobals().settings);
+  const a = { id: 'a', version: 'av', input: '', mode: 'write' as const, pov: '', prose: 'The hearing ended.' };
+  const b = { ...a, id: 'b', version: 'bv', prose: 'The cab turned up the avenue.\n\nThe gate was already shut.' };
+  const c = { ...a, id: 'c', version: 'cv', prose: 'At sunrise Ada unlocked the office.' };
+  const position = (turn: typeof a, at: number) => ({ turnId: turn.id, version: turn.version, field: 'prose' as const, at });
+  const proposals = [{ id: 'cab', position: position(b, 0) }, { id: 'gate', position: position(b, b.prose.indexOf('The gate')) }];
+  const incumbent = { id: 'incumbent', text: 'Stay at a distance.', revision: 'first', role: 'director' as const,
+    duration: 'few-turns' as const, state: 'now' as const, updated: 1 };
+  const successor = { id: 'successor', text: 'Close the distance.', revision: 'second', role: 'director' as const,
+    state: 'later' as const, updated: 2, replaces: { id: incumbent.id, expectedRevision: incumbent.revision },
+    timing: authorTiming({ ...start, turns: [a] }, emptyDerived(), { kind: 'next-scene', automatic: true }) };
+  const unrelated = { id: 'later', text: 'Mention the filing cabinet.', state: 'later' as const, updated: 2,
+    timing: authorTiming({ ...start, turns: [a, b] }, emptyDerived(), { kind: 'next-scene', automatic: true }) };
+  const ask = { ...unrelated, id: 'ask', timing: { ...unrelated.timing, automatic: false } };
+  const source = { ...start, turns: [a, b, c], ideas: [incumbent, successor, unrelated, ask] };
+  const derived = { ...emptyDerived(), sceneObservations: [
+    { id: 'group', version: b.version, predecessor: a.version, assessment: 'pending' as const, cuts: [], proposals },
+    { id: 'later-confirmed', version: c.version, predecessor: b.version, assessment: 'detected' as const,
+      cuts: [{ id: 'office', position: position(c, 0) }] },
+  ] };
+  expect(resolveScenes(source, derived).ranges.map(range => range.id)).toEqual(['@root', 'office']);
+  expect(ideaTimingStatus(successor, source, derived)).toMatchObject({
+    state: 'wait', reason: 'Review the earlier changes to see when this idea starts.',
+  });
+  expect(projectActivations(source, derived).selected.map(item => item.waiting.id)).toEqual([unrelated.id]);
+  expect(ideaTimingStatus(ask, source, derived).state).toBe('suggest');
+  const retained = { ...source, sceneMarks: proposals.map(cut => ({ ...cut, group: 'group', revision: cut.id })) };
+  expect(ideaTimingStatus(successor, retained, derived).state).toBe('review');
+  expect(ideaTimingStatus(unrelated, retained, derived)).toMatchObject({ state: 'eligible', scene: { id: 'office' } });
+  const dismissed = { ...retained, sceneMarks: retained.sceneMarks.map(mark => ({ ...mark, removed: true as const })) };
+  expect(projectActivations(dismissed, derived).selected.map(item => item.waiting.id)).toEqual([successor.id, unrelated.id]);
 });

@@ -15,7 +15,7 @@ const empty = (): TaskUsage => ({
 
 const metrics = ['input', 'output', 'usd', 'elapsed'] as const;
 const counts = ['attempts', 'received', 'failed', 'cancelled'] as const;
-const tasks: DiagnosticTask[] = ['narrative', 'post', 'discuss', 'brainstorm', 'summary', 'memory', 'foundation', 'background-analysis', 'instruction-analysis', 'connection-test'];
+const tasks: DiagnosticTask[] = ['narrative', 'post', 'situation-marker', 'discuss', 'brainstorm', 'summary', 'memory', 'foundation', 'background-analysis', 'instruction-analysis', 'connection-test'];
 
 export function countedAttempt(task: DiagnosticTask, result: AttemptResult, usage: Usage | undefined, elapsed: number): UsageSummary {
   const row = empty();

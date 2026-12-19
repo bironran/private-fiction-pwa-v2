@@ -673,7 +673,7 @@ test('Sync diagnostics follows the actual receipt and leaves storage, Drive and 
     await route.fulfill(request.stream ? {
       contentType: 'text/event-stream',
       body: 'data: ' + JSON.stringify({ choices: [{ delta: { content }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n',
-    } : { json: { choices: [{ message: { content: '{"reply":"A quiet beat for the next passage."}' }, finish_reason: 'stop' }] } });
+    } : { json: { choices: [{ message: { content: request.max_tokens === 1024 ? '{"sceneCuts":[]}' : '{"reply":"A quiet beat for the next passage."}' }, finish_reason: 'stop' }] } });
   });
   await page.goto('/');
   await page.getByLabel('Vault passphrase').fill(password);
@@ -693,7 +693,7 @@ test('Sync diagnostics follows the actual receipt and leaves storage, Drive and 
   const copyOrdinary = async () => {
     await openPanel('Diagnostics');
     // A visible reaction can precede its optional derived save and final timing.
-    await expect(page.getByRole('dialog', { name: 'Diagnostics' }).getByText('Action to local outcome', { exact: true })).toHaveCount(2);
+    await expect(page.getByRole('dialog', { name: 'Diagnostics' }).getByText('Action to local outcome', { exact: true })).toHaveCount(3);
     await page.getByRole('button', { name: 'Copy redacted' }).click();
     await expect.poll(async () => (await inspected()).clipboard).toContain('narrative');
     const ordinary = (await inspected()).clipboard;
