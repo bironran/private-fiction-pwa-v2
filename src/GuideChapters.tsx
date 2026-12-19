@@ -23,13 +23,13 @@ export function GuideChapter({ chapter, existingMaterial }: { chapter: number; e
         <p><strong>Continue</strong> lets the AI continue the scene when you leave the input empty. Write and Instruction each keep their own draft.</p>
       </div>
       <h4>Set how you want the story to read</h4>
-      <p>Open <strong>Settings → Writing partnership → System prompt version</strong> from a story or the Library. The app defaults to v2.1. Try v2.2 (Beta) for more distinct character voices, motives and beliefs across stories and generators. Save your choice in Settings. You can select v2.1 again for future requests.</p>
+      <p>Open <strong>Settings → Writing partnership → System prompt version</strong> from a story or the Library. The app defaults to v2.1. Try v2.2 (Beta) to explore how a character’s motives and the person they’re talking to shape their voice. Save your choice in Settings. You can select v2.1 again for future requests.</p>
       <p>In a saved story, open <strong>Settings → This story’s partnership → Custom writing instructions</strong>. For example, “Keep the humor dry. Let people talk over each other when they’re nervous.” Use <strong>Foundation</strong> for story facts and lasting constraints, and <strong>POV &amp; agency</strong> for perspective, tense and who writes whom. A longer description you request for one turn takes precedence over a standing preference for brevity. The writing agreement and established story still apply.</p>
       <p><strong>Analyze instructions</strong> optionally sends the current draft, your saved writing agreement and Foundation when it fits to your selected AI. <strong>Use suggestion</strong> or <strong>Clear draft</strong> changes the editor and can be undone before saving. The review can make one extra request to repair malformed JSON. Session Diagnostics shows the requests and visible replies. Save to apply your instructions to future prose in this story. Clear the field and save to remove them. Saved instructions go to your provider for narrative requests and are included in encrypted story backups. Plain exports omit them.</p>
       <p>Use a story’s Library actions to move it into a folder, favorite it or archive it. In <strong>Settings → This device</strong>, draft recovery and resuming the last open item are on by default and can be switched off independently. Drafts are encrypted and stored only on this device.</p>
       <h4>Revise the last reply</h4>
       <p>Choose <strong>Revise</strong> next to Write and Instruction. You can leave the box empty or tell Coauthor what to change.</p>
-      <p><strong>Edit</strong> uses the existing reply as a starting point. While you keep editing the same reply, it can use your earlier corrections. For example, “Keep the conversation, but make her response more restrained.”</p>
+      <p><strong>Edit</strong> uses the existing reply as a starting point. You can ask it to keep part of the current reply exactly as written. For example, “Keep the first sentence exactly. Replace the explanation with one line of dialogue.” While you keep editing that reply, it can use earlier corrections. Your latest direction takes priority.</p>
       <p><strong>Retry</strong> writes a fresh alternative from the story up to that reply. Both keep your original contribution and viewpoint.</p>
       <p>Use <strong>direct edit</strong> to change the text yourself, or <strong>Remove</strong> to remove the latest turn and its related Coauthor discussion. Saved ideas and accepted Memory changes stay. To edit an earlier turn, open its ··· menu and choose <strong>Edit turn</strong>.</p>
     </>;
@@ -47,6 +47,7 @@ export function GuideChapter({ chapter, existingMaterial }: { chapter: number; e
     </>;
     case 2: return <>
       <p>Ideas are possibilities for your story. Add your own or let Coauthor suggest them.</p>
+      <p>If you say “Remember that one” after two suggestions, Coauthor may ask which you meant. Name the idea in your reply and check its card to see whether it needs review or has been saved.</p>
       <div className="card guide-example">
         <p>The second cup of coffee belongs to someone Mara thought had disappeared.</p>
         <p><small>3 turns · Use now / Save for later / Dismiss</small></p>

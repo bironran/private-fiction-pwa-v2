@@ -16,6 +16,7 @@ type RetentionCase = {
   proposal?: Pick<Proposal, 'kind' | 'text'>;
   alreadySaved?: boolean;
   checkNext?: boolean;
+  followUp?: { author: string; ideas: string[] };
 };
 
 const future: RetentionCase = {
@@ -35,6 +36,13 @@ const ambiguous: RetentionCase = {
   prior: 'Rell might resign, or Daro might refuse to sign the record. Either would close the hearing.',
   response: { reply: 'Do you mean Rell won’t resign, or Daro won’t sign?' },
 };
+const singularRequest: RetentionCase = {
+  name: 'singular request after two suggestions', task: 'brainstorm',
+  prior: 'Iona could lend her gloves, or Suri could replace a torn ticket.', author: 'Remember that one for later.',
+  response: { reply: 'Which one should I keep, the gloves or the ticket?', ideas: [], changes: [] },
+};
+const gloves = 'Iona could lend her gloves.';
+const ticket = 'Suri could replace a torn ticket.';
 const cases: RetentionCase[] = [
   future,
   { ...future, name: 'future consequence in Post', task: 'post', response: { ...future.response, importance: 'worthwhile' }, checkNext: false },
@@ -52,6 +60,8 @@ const cases: RetentionCase[] = [
     response: { reply: 'Iona can act on the suspicion while Suri is still in the dark.', changes: [{ kind: 'fact', text: knowledge }] },
     proposal: { kind: 'fact', text: knowledge } },
   ambiguous,
+  { ...singularRequest, name: 'a short choice after reopening', followUp: { author: 'The ticket.', ideas: [ticket] } },
+  { ...singularRequest, name: 'an explicit request for both after reopening', followUp: { author: 'Both, please.', ideas: [gloves, ticket] } },
   { ...ambiguous, name: 'clarification in Post', task: 'post', response: { ...ambiguous.response, importance: 'critical' } },
   { name: 'equivalent saved idea', task: 'discuss', author: 'Save the possibility of the apprentice using the wind bells to find her way.',
     prior: 'We could let the apprentice follow the bells if she can’t read the board.', alreadySaved: true,
@@ -88,11 +98,12 @@ test.each(scenarios)('$task with $length context admits an intercepted response 
   const requests: ReturnType<typeof wire>[] = [];
   let responseDelivered = false;
   const response = JSON.stringify(scenario.response);
+  const followUpResponse = JSON.stringify({ reply: '', ideas: scenario.followUp?.ideas.map(text => ({ text, type: 'plot' })) });
   const complete = createCompletion(async (_url, init) => {
     const body = JSON.parse(String(init?.body)) as ReturnType<typeof wire>;
     requests.push(body);
     const content = body.stream ? 'Iona wound the loose rope around her wrist and waited.'
-      : responseDelivered ? '{"reply":""}' : response;
+      : responseDelivered ? followUpResponse : response;
     if (!body.stream) responseDelivered = true;
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
   });
@@ -128,6 +139,10 @@ test.each(scenarios)('$task with $length context admits an intercepted response 
     expect(data.currentAuthor).toBe(scenario.author);
     expect(data.memory).toEqual(derived.batches[0].notes);
     expect(system).toContain('from the latest relevant exchange');
+    expect(system).toContain('name both in reply and ask which');
+    expect(system).toContain('Leave the unresolved choice out of ideas and changes');
+    expect(system).toContain('Let the app confirm new saves');
+    if (scenario.task === 'post') expect(system).toContain('set importance to "critical"');
     expect(system).toContain('regardless of novelty, who raised it or automatic idea opportunities');
     expect(system).toContain('including unsolicited contributions');
     const trace = session.diagnostics.list().find(item => item.task === scenario.task)!;
@@ -190,6 +205,28 @@ test.each(scenarios)('$task with $length context admits an intercepted response 
       expect(persisted.background).toEqual(accepted.background);
       expect(persisted.backgroundBrief).toEqual(accepted.backgroundBrief);
       expect(persisted.receipts).toEqual(accepted.receipts);
+
+      if (scenario.followUp) {
+        const next = new Session(reopened, await reopened.globals(), await reopened.read<Activity>(activityKey), complete);
+        try {
+          await next.open(next.snapshot.globals.entries.find(entry => entry.id === source.id));
+          await next.discuss('brainstorm', undefined, undefined, scenario.followUp.author);
+          expect(requests).toHaveLength(2);
+          const [rules, user] = requests[1].messages.map(message => message.content);
+          expect(rules).toContain('including a choice that answers your question');
+          const followUp = JSON.parse(user);
+          expect(followUp.currentAuthor).toBe(scenario.followUp.author);
+          const dialogue = followUp.workingDiscussion.filter((item: { speaker: string }) => item.speaker !== 'epoch');
+          expect(dialogue.slice(-3)).toMatchObject([
+            { speaker: 'partner', text: scenario.prior },
+            { speaker: 'author', text: scenario.author },
+            { speaker: 'partner', text: scenario.response.reply },
+          ]);
+          const retained = await reopened.source(source.id);
+          expect(retained.ideas).toMatchObject(scenario.followUp.ideas.map(text => ({ text, state: 'later' })));
+          expect(retained.receipts).toHaveLength(scenario.followUp.ideas.length);
+        } finally { await next.lock(); }
+      }
     } finally { reopened.clear(); }
   } finally {
     if (!locked) await session.lock();

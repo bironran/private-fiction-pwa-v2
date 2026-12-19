@@ -1,5 +1,7 @@
 # Engineering status
 
+- Coauthor asks which idea to retain when a singular request could refer to two suggestions, then follows the usual review or save path once the writer chooses. A linked Post uses the critical label for a necessary retention question. Edit targets the visible reply, honors exact wording requests and uses earlier corrections in order. A later direction can reverse a correction. v2.2 Beta uses immediate character wants, knowledge and the listener to guide portrayal. v2.1 remains the default.
+
 - Writing Fixes adds one shared Library filter, default-on device continuity, named scene changes and planned references, a shared idea schedule and a single effective Director instruction. Historical scene discussion uses a one-message dialog. The Coauthor header actions open inline to the left of their trigger. Instruction reviews can display a clarification question and repair recognizable JSON syntax once. Session Diagnostics captures credential-redacted requests and visible replies for all AI actions, including instruction reviews, connection tests and edits with earlier alternatives.
 
 - The ordered writing improvements add session-only Edit history, Library filing and device continuity, editable scenes and closing summaries, scheduled ideas and Director instructions, attributed automatic Memory and request estimates with partial usage. Scene detection reuses Post and closing summaries reuse delayed Memory. Story Parts remains deferred. Dialogue coloring remains an offline study.
@@ -20,6 +22,8 @@
 - Settings keeps v2.1 as the app default and offers v2.2 Beta across stories and generators. Each saved story can have custom prose instructions and an optional, cancellable AI review. Encrypted backups preserve the story instructions, and plain exports omit them. The storage contract advances so older stable readers cannot receive an incompatible direct copy from beta.
 
 ## Verification
+
+The writing refinements passed 274 tests in `npm test` on Node 24.19.0, with the opt-in benchmark skipped. Both the standard build and the synthetic Drive build passed. The full Chromium suite passed all 71 journeys with intercepted provider and Drive requests. A comparison of 52 serialized request variants found the expected system prompt changes and identical user messages and provider options. Long fixtures kept all 83 Background passages, both Brief sections and the Post scene evidence. Intercepted replies verified that ambiguous requests survive reopen as discussion, and that a short choice or a request for both can use ordinary Brainstorm saves. The writing preferences browser checks verified Analyze clarification, suggestions and undo. Switching to Beta changed the next request and preserved saved prose. Live model behavior and physical-device behavior remain unverified.
 
 Post now compares adjacent retained passages when its normal context leaves room. Offline regressions cover both prompt versions, exact excerpt boundaries, budget omissions, full-passage cut positions, and stale responses. The Chromium journeys verify that a timely cut can supply previously approved guidance to the next request and that delayed discovery keeps the divider at the original position.
 

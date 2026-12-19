@@ -50,7 +50,7 @@ async function serializedPackets(source = makeStory(), version?: SystemPromptVer
   return baseline;
 }
 
-test('v2.1 preserves first Edit, Retry, and ordinary Narrative alongside the updated Coauthor and Memory contracts', async () => {
+test('v2.1 preserves forward Narrative and Retry alongside the updated Edit and Coauthor requests', async () => {
   const baseline = await serializedPackets();
   const actual = Object.fromEntries(Object.entries(baseline).map(([task, body]) => [task, digest(body)]));
   expect(actual).toMatchInlineSnapshot(`
@@ -58,20 +58,44 @@ test('v2.1 preserves first Edit, Retry, and ordinary Narrative alongside the upd
       "Characters & relationships": "ae0df93ba387f7428797bca284ec0eb76dcbec525b0c3f83d355a32ebdea09bc",
       "Editorial integration": "5a07a5802e0bedd71e70b3c9d27797d02e1a26a99740fa9fa4bcdad6b4979eac",
       "Identify supplied material": "3166b9f08baa962def8e3d3caf1eaa027c842f0a1ab198f9093fffe4afdd59a8",
-      "brainstorm": "bd014faacc21ced5a9a52742739933378b6d936e92086c201b5078391f876ecf",
+      "brainstorm": "1378012464f4c72173cf5731f5bf4ee72ca879ab2bf2b860f45337013a3a0251",
       "continue": "042d720c9395fc019bb4c4fb22bc65bef6b3570d5808c811982a003b16c47cdb",
-      "discuss": "242c60249a23c733708af21ac151a6e1a7e609fee6c51db0df4aeadbec1709ca",
-      "edit": "9db8b1fe9b8861aaa56fa2a826bcec7682b5529a7309ce45f37bb011cd203d18",
+      "discuss": "52cf34bdaf60da6ac3c6bf80153af64eab92686644cef3fa849aea907b0cda88",
+      "edit": "50ff3b64ea8ed2c0251a0eeb3c6d81a505bc26c19582b2f50ab1113f1949b972",
       "generator": "341ad921f3f3f1850f2b32fa1cfa8ac33c5857efa024bfb1a32d30c8a7ef8d0f",
       "memory": "85473efa5e14a66ea0c460005b5bc2cda9905c7dbd1c1959bf3f74577646f0ae",
       "names": "80c642ae25f35d3c6b44687a5bbe2a3da3a2e2bd03b02d65abcf191c3a2353d6",
       "narrative": "5c64584ed457666fe9c9871cb4a98d69fecfabeeb95bdaba35554302be538e3d",
-      "post": "5f9a5e38946f1e3cf542bd1dd9b61d9ba1e5f5039013422e754def04c74b27a0",
+      "post": "ad46431d47344470d9e4d4268a930062157b3fac1b4584d82cf1306d9907a276",
       "retry": "7f321c0bedddfbd335523e66b88dc483d3059ef8bbcfd0d5609d8112722ff2eb",
       "summary": "da6c63ab8be4640f254169fd3be6452c0420fa7e5fba0205a6d25a27857217e2",
     }
   `);
   expect(await serializedPackets({ ...makeStory(), writingInstructions: '  \n ' }, '2.1')).toEqual(baseline);
+});
+
+test.each(['2.1', '2.2'] as const)('Edit targets the current candidate and honors the latest correction (%s)', version => {
+  const source = makeStory();
+  const edit: EditorialRequest = {
+    action: 'edit', previousReply: 'The bell rang. Mara signed the ledger.',
+    earlierAttempts: [{ reply: 'Mara signed.', feedback: 'Leave the signature open.' }],
+    instructions: 'Keep the first sentence exactly. This time I want Mara to sign.',
+  };
+  const request = (revision?: EditorialRequest) => packet('narrative', source, emptyDerived(), contribution,
+    undefined, undefined, { systemPromptVersion: version, revision }).messages;
+  const [system, data] = request(edit);
+  expect(JSON.parse(data.content).revision).toEqual(edit);
+  expect(system.content).toContain('Edit revision.previousReply');
+  expect(system.content).toContain('Copy wording marked for exact preservation verbatim');
+  expect(system.content).toContain('Remove explicitly rejected outcomes and their implications');
+  expect(system.content).toContain('The latest correction wins, including a reversal');
+  const first = request({ action: 'edit', previousReply: edit.previousReply, instructions: '' });
+  expect(first[0].content).toContain('With empty instructions');
+  expect(first[0].content).not.toContain('revision.earlierAttempts');
+  for (const other of [request(), request({ action: 'retry', instructions: 'Keep the bell.' })]) {
+    expect(other[0].content).not.toContain('Edit revision.previousReply');
+    expect(other[1].content).not.toContain('Mara signed');
+  }
 });
 
 test('both versions preserve their task contracts and keep standing prose preferences on Narrative only', async () => {
@@ -99,6 +123,10 @@ test('both versions preserve their task contracts and keep standing prose prefer
       const hasPortrayal = version === '2.2' && (narrative || name === 'generator');
       const hasCreation = version === '2.2' && ['generator', 'brainstorm', 'post', 'discuss'].includes(name);
       expect(rules.split('Let each character respond').length).toBe(hasPortrayal ? 2 : 1);
+      expect(rules.includes('Let the listener shape')).toBe(hasPortrayal);
+      expect(rules.includes('Keep an unnamed supporting role separate')).toBe(hasPortrayal);
+      expect(rules.includes('connect a detail of their background')).toBe(hasCreation);
+      expect(rules.includes('Leave the unresolved choice out')).toBe(['post', 'discuss', 'brainstorm'].includes(name));
       expect(rules.split('When creating or developing an important character').length).toBe(hasCreation ? 2 : 1);
       if (name === 'generator') {
         expect(rules).toContain('one complete Foundation proposal and one Opening proposal');
@@ -108,6 +136,12 @@ test('both versions preserve their task contracts and keep standing prose prefer
       if (name === 'Editorial integration') expect(rules.includes('Carry forward supported connections')).toBe(version === '2.2');
       if (name === 'Identify supplied material') expect(rules).not.toContain('Leave missing history unknown');
     }
+    const source = makeStory();
+    const [rules, data] = packet('post', source, emptyDerived(), undefined, undefined, undefined,
+      { post: postGate(source, 2), systemPromptVersion: version }).messages;
+    expect(rules.content).not.toMatch(/Leave the unresolved choice out|When a linked retention request needs clarification/);
+    expect(rules.content.split('When creating or developing an important character')).toHaveLength(version === '2.2' ? 2 : 1);
+    expect(JSON.parse(data.content)).not.toHaveProperty('currentAuthor');
   }
   const source = makeStory();
   delete source.background;
