@@ -1,7 +1,6 @@
 import { situationMarkerPacket } from './situationMarker';
 import type { ClosingEvidence, SceneCheck } from './scenes';
 import { activeIdeas as selectedActiveIdeas, directorSample } from './ideaTiming';
-import { waitingRow } from './ideaOpportunities';
 import { creativeBackground, historicalBackgroundGuide, type BackgroundCoverage } from './backgroundPrompts';
 import { clipReading, coverageFor, readingMaterial, requestTokens, type BriefCandidate } from './background';
 import { adaptedStory, earlierDirections } from './sourceAdaptation';
@@ -18,7 +17,7 @@ export type EditorialRequest =
 type Span = { firstTurn: number; lastTurn: number; firstVersion: string; lastVersion: string };
 type PostContext = { covered: Span[]; omitted: Span[]; truncated: number[] };
 type Packet = { background?: BackgroundCoverage; messages: Prompt; omitted: string[]; postContext?: PostContext;
-  waiting?: Idea[]; waitingBudgetSkipped?: number; narrativeIdeas?: Idea[] };
+  narrativeIdeas?: Idea[] };
 
 const authority = "The author decides what is adopted. Tentative possibilities are not promises or instructions. Never publish Story changes or rewrite your stable profile from conversation. Use only this project's supplied context, without invented personal closeness or off-app experiences.";
 
@@ -116,7 +115,6 @@ const ideaTypes = Object.entries(ideaScopes).map(([type, scope]) => `${type} (${
 const ideaClassification = `For each new or substantially revised ordinary idea, choose one type for its principal creative purpose: ${ideaTypes}. A character habit is texture, a local custom is world-enrichment, and an institution's history is world-background. Return type without idea importance or scope fields.`;
 const directorProposals = 'Propose a Director in ideas for temporary craft across replies, whether requested in ordinary words or specifically useful under the unsolicited opportunity guidance. Discuss exploratory questions. Skip routine or repeated advice. For “Let the pauses do the work for a few turns,” use {"reply":"","ideas":[{"role":"director","text":"Keep dialogue spare. Let a small action carry each pause.","duration":"few-turns"}]}. Give a complete technique within the agreement. Omit type. Default to three turns. Timing uses start and activateWhen. A timed event stays an ordinary idea. Use the next action where available for just one reply. Suggest Foundation for lasting guidance.';
 const directorSlot = ' One Director guides prose only. Use the exact activeDirector.id in replace for a full successor, or target for a wording edit. Preserve wanted wording and explain the change. Never combine target and replace. Omit both when the slot is empty. All Director proposals require review.';
-const timingChecks = ' Check every entry in waitingIdeas separately. These dormant possibilities belong only in timingChecks. Keep them out of reply, ideas and changes. Return one row per supplied idea even if reply is empty, copying the short idea reference. For upcoming, did activateWhen happen, and is the idea still possible at the end of recent? Read contiguous story in order. An earlier entrance can still matter when the latest passage quietly continues in the room. Leaving or already doing the proposed development can close the opening. Plans, memories, wishes, discussions and instructions alone establish no events. For other starts use only an opening in the newest exchange. Use open for a usable opening, waiting before it arrives, closed for clear evidence it ended, uncertain when unclear. For open or closed cite the supporting turn number from recent, field "prose" or "write" for literal author fiction, and a brief reason grounded in the passage. Never activate or claim a save. Example: {"reply":"","timingChecks":[{"idea":"W1","status":"open","turn":8,"field":"prose","reason":"She entered the reading room and is still at the desk."},{"idea":"W2","status":"waiting"}]}.';
 const nextProposal = 'Use {"kind":"next","text":"<direction>"} for guidance explicitly limited to the next narrative reply.';
 const openingProposal = 'When the discussion establishes enough material, offer concrete foundation or opening changes for review. An opening change replaces the story generator’s opening draft. Put the full proposed opening prose in text, for example, {"kind":"opening","text":"Nila heard the ferry before she saw its lights."}. The author can review it before using it.';
 export const projectSuggestionRequest = 'Suggest story foundations and opening.';
@@ -460,47 +458,12 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
     const material = creativeBackground(task, source, system, data as Record<string, unknown>, context?.briefCandidate, budget,
       Boolean(instructions) || version === '2.2');
     omitted.push(...(material.omissions ?? []));
-    let finalSystem = material.system;
-    const available = task === 'post' ? (extra as { waiting?: Idea[] } | undefined)?.waiting : undefined;
-    const waiting: Idea[] = [];
-    let waitingBudgetSkipped = 0;
-    let waitingIdeas: ReturnType<typeof waitingRow>[] | undefined;
-    if (available?.length && accumulated?.recent.at(-1)?.version === latest(source.turns)?.version) {
-      const withChecks = finalSystem + timingChecks;
-      let remaining = budget - 768 - requestTokens(JSON.stringify(prepared(withChecks, { ...material.data, waitingIdeas: [] }).messages));
-      if (remaining <= 0) waitingBudgetSkipped = Math.min(3, available.length);
-      else for (const [index, idea] of available.entries()) {
-        const row = waitingRow(idea, waiting.length);
-        // Measure the inner JSON after the escaping applied by the outer messages envelope.
-        const cost = requestTokens(JSON.stringify(JSON.stringify(row))) + 1;
-        if (cost > remaining) {
-          if (!waiting.length) { waitingBudgetSkipped++; continue; }
-          waitingBudgetSkipped += Math.min(3 - waiting.length, available.length - index);
-          break;
-        }
-        remaining -= cost;
-        waiting.push(idea);
-        if (waiting.length === 3) break;
-      }
-      if (waiting.length) {
-        const rows = waiting.map(waitingRow);
-        const candidate = { ...material.data, waitingIdeas: rows };
-        if (requestTokens(JSON.stringify(prepared(withChecks, candidate).messages)) + 768 <= budget) {
-          finalSystem = withChecks;
-          waitingIdeas = rows;
-        } else {
-          waitingBudgetSkipped += waiting.length;
-          waiting.length = 0;
-        }
-      }
-    } else if (available) waitingBudgetSkipped = Math.min(3, available.length);
-    if (available && waiting.length < available.length) omitted.push('waiting ideas outside this Post check');
     if (task !== 'narrative') {
       // Keep the immediate conversation after reference material. Reordering keeps the same serialized budget.
       const { writingDiscussion, workingDiscussion, currentAuthor, ...reference } = material.data;
-      data = { ...reference, waitingIdeas, writingDiscussion, workingDiscussion, currentAuthor };
+      data = { ...reference, writingDiscussion, workingDiscussion, currentAuthor };
     } else data = material.data;
-    return { ...prepared(finalSystem, data, accumulated?.context), background: material.background, waiting, waitingBudgetSkipped, narrativeIdeas };
+    return { ...prepared(material.system, data, accumulated?.context), background: material.background, narrativeIdeas };
   }
   return prepared(system, data, accumulated?.context);
 }

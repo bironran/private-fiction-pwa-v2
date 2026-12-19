@@ -63,11 +63,11 @@ export function IdeaTimingFields({ value, change, plans, retainedPlan, hasOrigin
         {!project && <label className="check"><input type="checkbox" name="condition-automatic" checked={value.conditionAuto}
           aria-describedby="idea-automatic-help" onChange={event => change({ ...value, conditionAuto: event.target.checked })} />
           Activate automatically when this condition is met</label>}
-        <p id="idea-automatic-help" className="muted">{value.conditionAuto ? 'Coauthor checks after saved replies. If the timing fits, this can guide a future reply. You can keep waiting instead.' :
-          'Ask me first. Coauthor will suggest this before it can guide a reply.'}</p>
+        <p id="idea-automatic-help" className="muted">{value.conditionAuto ? 'Private Fiction checks after saved replies. A fresh match can guide a future reply. Choose Keep waiting to skip the opening.' :
+          'Ask me first. A match appears for review before it can guide a reply.'}</p>
       </> :
         value.kind === 'maybe' || value.kind === 'unscheduled' ? <p className="muted">Only you can activate this {noun}.</p> :
-        !(automatic && 'automatic' in value && value.automatic) && <p className="muted">{value.kind === 'next-scene' ? 'Ask me when the situation changes' : `Coauthor will ask before activating this ${noun}.`}</p>}
+        !(automatic && 'automatic' in value && value.automatic) && <p className="muted">{value.kind === 'next-scene' ? 'Ask me when the situation changes' : `Review a match before using this ${noun}.`}</p>}
     </>}
   </>;
 }

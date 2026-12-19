@@ -5,7 +5,7 @@ import { postGate } from '../src/participation';
 import { packet, projectSuggestionRequest } from '../src/prompts';
 import { wire } from '../src/provider';
 import { previewRequest } from '../src/requestPreview';
-import { situationMarkerPacket } from '../src/situationMarker';
+import { markerTimingEvidence, situationMarkerPacket } from '../src/situationMarker';
 import { systemPromptVersions } from '../src/writingPrompts';
 import { monitoredIdeas } from '../src/ideaTiming';
 
@@ -176,24 +176,18 @@ test.each(systemPromptVersions)('Coauthor %s shares the activation condition con
   }
 });
 
-test.each(systemPromptVersions)('Post %s checks waiting ideas against retained story without detecting boundaries', version => {
+test.each(systemPromptVersions)('Post %s stays creative during an explicit fact request', version => {
   const source = windowStory(retained('a', hearing), retained('b', crossing));
-  source.background = [newBackgroundPart('Harbor reference', 'The ferry docks at Pier Three.', 'paste')];
-  const author: Message = { id: 'author', kind: 'author', text: 'Could she stay quiet?', at: 1 };
-  const waiting: Idea[] = [{ id: 'private-idea', text: 'Keep the letter sealed.', state: 'later', updated: 1, timing: { kind: 'later-story' } },
-    { id: 'private-letter', text: 'Let her recognize the seal.', state: 'later', updated: 2,
-      timing: { kind: 'upcoming', description: 'When someone hands her the envelope.' } }];
-  const built = packet('post', source, emptyDerived(), undefined, author, { waiting },
+  const author: Message = { id: 'author', kind: 'author', text: 'Remember that Tess is left-handed.', at: 1 };
+  source.ideas = [{ id: 'private-letter', revision: 'r', text: 'Let her recognize the seal.', state: 'later', updated: 2,
+    timing: { kind: 'upcoming', description: 'When someone hands her the envelope.' } }];
+  const built = packet('post', source, emptyDerived(), undefined, author, undefined,
     { post: postGate(source, 1, author), systemPromptVersion: version });
   const user = JSON.parse(built.messages[1].content);
-  expect(user).toMatchObject({ waitingIdeas: [{ idea: 'W1', text: waiting[0].text, start: 'later-story' },
-    { idea: 'W2', text: waiting[1].text, start: 'upcoming', activateWhen: waiting[1].timing?.description }], currentAuthor: author.text,
-    recent: [{ prose: hearing }, { prose: crossing }] });
-  expect(built.messages[0].content).toContain('one row per supplied idea even if reply is empty');
-  expect(built.messages[0].content).toContain('An earlier entrance can still matter');
-  expect(built.messages[0].content).toContain('Plans, memories, wishes, discussions and instructions alone establish no events');
-  expect(built.messages[1].content).not.toContain('private-letter');
-  for (const field of ['sceneCuts', 'scenePositions', 'sceneWindow', 'plannedScenes', 'precedingSceneNamed']) {
+  expect(user).toMatchObject({ currentAuthor: author.text, recent: [{ prose: hearing }, { prose: crossing }] });
+  expect(JSON.stringify(built.messages)).not.toContain(source.ideas[0].text);
+  expect(built.messages[0].content).toContain('activateWhen');
+  for (const field of ['waitingIdeas', 'timingChecks', 'sceneCuts', 'scenePositions', 'plannedScenes']) {
     expect(user).not.toHaveProperty(field);
     expect(built.messages[0].content).not.toContain(field);
   }
@@ -213,14 +207,13 @@ test.each([0, 1, 3, 4, 7, 25])('waiting idea batches rotate over %i stable ident
   ];
   const derived = emptyDerived();
   const rounds = Array.from({ length: Math.max(1, Math.ceil(count / 3)) }, (_, round) => {
-    const waiting = monitoredIdeas(source, derived);
-    const result = packet('post', source, derived, undefined, undefined, { waiting }, { post: postGate(source, 0) });
+    const result = situationMarkerPacket(source, derived, source.turns[1]);
     const expected = Array.from({ length: Math.min(3, count) }, (_, offset) => pool[(round * 3 + offset) % count]);
-    expect(result.waiting).toEqual(expected);
-    expect(JSON.parse(result.messages[1].content).waitingIdeas?.map((row: { idea: string }) => row.idea) ?? [])
+    expect(result.sent).toEqual(expected);
+    expect(JSON.parse(result.packet.messages[1].content).waitingIdeas?.map((row: { idea: string }) => row.idea) ?? [])
       .toEqual(expected.map((_, index) => `W${index + 1}`));
-    derived.opportunityCursor = result.waiting?.at(-1)?.id;
-    return result.waiting;
+    derived.opportunityCursor = result.sent?.at(-1)?.id;
+    return result.sent;
   });
   expect(new Set(rounds.flat()).size).toBe(count);
   if (count === 7) {
@@ -230,29 +223,60 @@ test.each([0, 1, 3, 4, 7, 25])('waiting idea batches rotate over %i stable ident
   }
 });
 
-test('ordinary Post material wins over optional checks and a large first item does not block a fitting item', () => {
+test('the native packet survives a tight budget, and an oversized first waiting idea does not block a fitting row', () => {
   const source = windowStory(retained('a', hearing), retained('b', crossing));
-  source.background = [newBackgroundPart('Harbor reference', 'The ferry docks at Pier Three.', 'paste')];
-  const author: Message = { id: 'author', kind: 'author', text: 'Give me a Director instruction.', at: 0 };
-  const context = { post: postGate(source, 0, author), backgroundBudget: 12_000 };
   const a: Idea = { id: 'a', revision: 'a', state: 'later', text: '界'.repeat(4500), updated: 1,
     timing: { kind: 'upcoming', description: 'When the inspector sets down the log.' } };
   const b = { ...a, id: 'b', text: 'Let the ink dry.' };
-  const c = { ...b, id: 'c' };
-  const build = (budget: number, waiting: Idea[]) => packet('post', source, emptyDerived(), undefined, author, { waiting },
-    { ...context, backgroundBudget: budget });
-  const baseline = build(12_000, []);
-  const wide = build(12_000, [a, b, c]);
-  const data = JSON.parse(wide.messages[1].content);
+  const build = (budget: number, ideas: Idea[]) => situationMarkerPacket({ ...source, ideas }, emptyDerived(), source.turns[1], budget);
+  const wide = build(12_000, [a, b]);
+  const data = JSON.parse(wide.packet.messages[1].content);
   expect(data.waitingIdeas[0]).toMatchObject({ clipped: true, activateWhen: a.timing!.description });
   expect(data.waitingIdeas[0].text).toHaveLength(1000);
-  const { waitingIdeas: _checks, ...materials } = data;
-  expect(materials).toEqual(JSON.parse(baseline.messages[1].content));
-  expect(wide.messages[0].content).toContain('automatic conversation threshold is bypassed');
   const oneOnly = build(12_000, [b]);
-  const capacity = requestTokens(JSON.stringify(oneOnly.messages)) + 780;
-  expect(build(capacity, [a, b]).waiting).toEqual([b]);
-  expect(build(capacity - 140, [a, b]).waiting).toEqual([]);
+  const capacity = requestTokens(JSON.stringify(oneOnly.packet.messages)) + 768;
+  const fitting = build(capacity, [a, b]);
+  expect(fitting.sent).toEqual([b]);
+  expect(fitting.budgetSkipped).toBe(1);
+  expect(fitting.packet.messages).toEqual(oneOnly.packet.messages);
+  const minimal = requestTokens(JSON.stringify(build(capacity, []).packet.messages));
+  expect(build(minimal, [a, b]).packet).toEqual(build(minimal, []).packet);
+  expect(build(minimal - 1, [a, b]).shouldSend).toBe(false);
+});
+
+test('the combined marker sends only whole contiguous story, and verifies the actual outbound timing fields', () => {
+  const source = windowStory(retained('a', hearing), retained('long', '界'.repeat(17_000)),
+    retained('c', 'She crossed the landing.', 'Instruction sentinel', 'instruct'),
+    retained('d', crossing, '  Ada boarded the ferry. '));
+  source.writing = [{ id: 'author', kind: 'author', text: 'Discussion sentinel', at: 1 }];
+  source.facts = [{ id: 'fact', text: 'Fact sentinel' }];
+  source.plannedScenes = [{ id: 'p', revision: 'p1', title: 'The crossing', description: 'The ferry departs.' }];
+  source.ideas = ['a', 'b'].map(id => ({ id, revision: 'r', state: 'later', text: 'Possibility ' + id, updated: 1,
+    timing: { kind: 'upcoming', description: 'When she boards.' } }));
+  const built = situationMarkerPacket(source, emptyDerived(), source.turns[3]);
+  const body = wire(settings.model, 'situation-marker', built.packet.messages);
+  expect(body).toMatchObject({ stream: false, max_tokens: 1024 });
+  const data = JSON.parse(body.messages[1].content);
+  expect(data).toMatchObject({ earlierOmitted: true, previousEnding: 'She crossed the landing.',
+    recent: [{ turn: 3, prose: 'She crossed the landing.' }, { turn: 4, write: '  Ada boarded the ferry. ', prose: crossing }],
+    plannedScenes: [{ id: 'p', title: 'The crossing' }] });
+  expect(data.scenePositions[0].field).toBe('write');
+  expect(built.references[0].position.field).toBe('input');
+  expect(body.messages[0].content).toContain('An entrance in an earlier exchange must not create a divider');
+  expect(body.messages[0].content).toContain('Explicit non-entry, unmet conditions and rejected plans are waiting');
+  for (const omit of ['Instruction sentinel', 'Discussion sentinel', 'Fact sentinel', '"version"']) {
+    expect(JSON.stringify(body.messages)).not.toContain(omit);
+  }
+  expect(markerTimingEvidence(built, body.messages)).toEqual({ verified: [true, true], recent: built.recent });
+  data.waitingIdeas[1].text = '[redacted]';
+  data.recent[0].prose = '[redacted]';
+  const cleaned = [body.messages[0], { ...body.messages[1], content: JSON.stringify(data) }];
+  expect(markerTimingEvidence(built, cleaned)).toEqual({ verified: [true, false], recent: built.recent.slice(1) });
+
+  const root = { ...source, turns: [retained('root', 'A single sentence.')] };
+  const timingOnly = situationMarkerPacket(root, emptyDerived(), root.turns[0]);
+  expect(timingOnly).toMatchObject({ shouldSend: true, timingOnly: true, references: [] });
+  expect(JSON.parse(timingOnly.packet.messages[1].content)).toMatchObject({ earlierOmitted: false, scenePositions: [], recent: [{ turn: 1 }] });
 });
 
 test.each(systemPromptVersions)('Director %s teaches the same explicit review route in Writing, Post and Brainstorm', version => {

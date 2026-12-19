@@ -12,10 +12,9 @@ export type ObservationStatus = 'available' | 'captured' | 'consumed' | 'expired
 type PostTrace = {
   gate: PostGate;
   exchanges?: ReturnType<typeof packet>['postContext'];
-  reply?: ReplyAdmission & { reason?: 'next narrative already captured' | 'source or authority changed' | 'waiting ideas supplied' };
+  reply?: ReplyAdmission & { reason?: 'next narrative already captured' | 'source or authority changed' };
   ideas?: ReturnType<typeof classifyIdea>[];
   directors?: number;
-  timing?: TimingReport;
   observation?: ObservationStatus;
 };
 export type ProposalIssue = { path: 'ideas' | 'changes' | 'directorInstructions'; index?: number;
@@ -33,7 +32,7 @@ export type SceneTrace = { stage: 'marker' | 'memory' | 'review'; turn?: number;
   evidence?: SceneCandidateEvidence[]; review?: ReviewEvidence;
   skip?: 'budget' | 'insufficient evidence' | 'author decision' | 'stale' | 'save failed' | 'authority unavailable' | 'overflow' };
 
-export type Trace = { id: string; chain: string; task: DiagnosticTask; stage?: string; attempt?: 'format repair' | 'second chance'; model?: Pick<Model, 'provider' | 'id'>; started: number; providerStarted?: number; providerMs?: number; transport?: AttemptResult; estimatedInput?: number; allowance?: number; actionMs?: number; writingAnchor?: string; first?: number; ms?: number; outcome: string; omitted: string[]; before?: { turns: number; derivedBatches: number; founded: boolean }; request?: unknown; response?: string; after?: string; detail?: string; post?: PostTrace; scenes?: SceneTrace[]; timingNormalization?: { index: number; code: TimingNormalization }[]; proposalIssues?: ProposalIssue[]; guidance?: GuidanceTrace; returnedImportance?: string; background?: BackgroundCoverage; usage?: Usage };
+export type Trace = { id: string; chain: string; task: DiagnosticTask; stage?: string; attempt?: 'format repair' | 'second chance'; model?: Pick<Model, 'provider' | 'id'>; started: number; providerStarted?: number; providerMs?: number; transport?: AttemptResult; estimatedInput?: number; allowance?: number; actionMs?: number; writingAnchor?: string; first?: number; ms?: number; outcome: string; omitted: string[]; before?: { turns: number; derivedBatches: number; founded: boolean }; request?: unknown; response?: string; after?: string; detail?: string; post?: PostTrace; timing?: TimingReport; scenes?: SceneTrace[]; timingNormalization?: { index: number; code: TimingNormalization }[]; proposalIssues?: ProposalIssue[]; guidance?: GuidanceTrace; returnedImportance?: string; background?: BackgroundCoverage; usage?: Usage };
 
 function decodedContainer(text: string): unknown {
   try {
@@ -193,6 +192,11 @@ export class Diagnostics {
       estimatedInput: trace.estimatedInput, completionAllowance: trace.allowance, transport: trace.transport,
       firstTextMs: trace.first, providerElapsedMs: trace.providerMs, actionElapsedMs: trace.actionMs, outcome: trace.outcome, omitted: trace.omitted, before: trace.before, receipt: trace.after,
       post: trace.post, scenes: trace.scenes?.map(({ evidence, review, ...summary }) => content ? { ...summary, evidence, review } : summary),
+      timing: trace.timing && {
+        eligible: trace.timing.eligible, sent: trace.timing.sent, budgetSkipped: trace.timing.budgetSkipped,
+        earlierOmitted: trace.timing.earlierOmitted, timingOnly: trace.timing.timingOnly,
+        invalid: trace.timing.invalid, checks: trace.timing.checks, save: trace.timing.save,
+      },
       timingNormalization: trace.timingNormalization, proposalIssues: trace.proposalIssues, guidance: trace.guidance, background: trace.background, usage: trace.usage,
       ...(content ? { request: trace.request, response: trace.response, detail: trace.detail, returnedImportance: trace.returnedImportance } : {}),
     })), null, 2);

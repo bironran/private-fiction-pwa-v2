@@ -430,7 +430,7 @@ function DiagnosticsPanel({ panel, session, close, previewWorkspace }: Props & {
       {estimate ? <>
         <p><strong>{traceNames[estimate.task]}</strong> · about {estimate.estimatedTokens.toLocaleString()} input tokens</p>
         <dl>{estimate.rows.map(row => <div key={row.label}><dt>{row.label}</dt><dd>{row.tokens ? `Included · about ${row.tokens.toLocaleString()} tokens` : 'Not included'}</dd></div>)}</dl>
-        {estimate.task === 'narrative' && <p>After an eligible reply is saved, the Situation marker uses a separate request with adjacent retained prose.</p>}
+        {estimate.task === 'narrative' && <p>After an eligible reply is saved, the Situation marker checks for a change and can assess waiting ideas.</p>}
         {estimate.omitted.length > 0 && <p>Omitted context · {estimate.omitted.join(', ')}</p>}
       </> : <p>Preview unavailable.</p>}
     </section> : <div className="diagnostic-layout">
@@ -488,11 +488,13 @@ function DiagnosticsPanel({ panel, session, close, previewWorkspace }: Props & {
             {record.post.ideas?.length ? <p>Idea types · {record.post.ideas.map(idea => idea.type ? `${idea.type} → ${idea.scope}` : `unclassified (${idea.provenance} type)`).join(', ')}</p> : null}
             {!!record.post.directors && <p>Director proposals for review · {record.post.directors}</p>}
           </details>}
-          {record.post?.timing && <details open><summary>Waiting idea checks</summary>
-            <p>{record.post.timing.sent} sent of {record.post.timing.eligible} eligible · {record.post.timing.budgetSkipped} skipped for budget
-              {record.post.timing.save && ` · ${record.post.timing.save}`}</p>
-            {!!record.post.timing.invalid && <p>Invalid timing data · {record.post.timing.invalid}</p>}
-            {record.post.timing.checks.map((result, index) => <p key={index}>W{index + 1} · {result}</p>)}
+          {record.timing && <details open><summary>Waiting idea checks</summary>
+            <p>{record.timing.sent} sent of {record.timing.eligible} eligible · {record.timing.budgetSkipped} skipped for budget
+              {record.timing.timingOnly && ' · timing only'}
+              {record.timing.earlierOmitted && ' · earlier story omitted'}
+              {record.timing.save && ` · ${record.timing.save}`}</p>
+            {!!record.timing.invalid && <p>Invalid timing data · {record.timing.invalid}</p>}
+            {record.timing.checks.map((result, index) => <p key={index}>W{index + 1} · {result}</p>)}
           </details>}
           {record.proposalIssues?.map(({ path, index, code }, ordinal) => <p key={ordinal}>
             {path}{index === undefined ? '' : ` ${index + 1}`} · {code}</p>)}

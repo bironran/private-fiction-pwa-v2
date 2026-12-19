@@ -2566,12 +2566,13 @@ test('Brainstorm saves freeform conditions in the existing timing field and keep
   } finally { await session.lock(); local.db.close(); }
 });
 
-test('Post sends freeform activation conditions and a retained match stays a suggestion', async () => {
+test('the marker sends freeform activation conditions and a retained match stays a suggestion', async () => {
   const condition = 'When the inspector begins examining the shipment records.';
   const idea = { id: 'seal', text: 'Have the inspector discover the missing seal.', state: 'later' as const, updated: 1 };
   const later = { id: 'friendship', text: 'Reveal that they were childhood friends.', state: 'later' as const, updated: 2 };
   const prose = ['The inspector opened the first shipment record and checked its entries.',
     'She turned the page.', 'The inspector set down her pencil.', 'She moved the harbor log closer.'];
+  const observation = 'The silence might signal a second agenda.';
   const reason = 'The inspector opened the first shipment record and began checking its entries.';
   const requests: { task: Task; data: Record<string, unknown> }[] = [];
   let forward = 0;
@@ -2579,16 +2580,18 @@ test('Post sends freeform activation conditions and a retained match stays a sug
     const data = JSON.parse(messages[1].content);
     requests.push({ task, data });
     if (task === 'narrative') return prose[forward++];
-    if (task === 'situation-marker') return '{"sceneCuts":[]}';
-    if (task !== 'post') return '{"notes":[]}';
-    if (forward !== 2) return emptyPost;
-    return JSON.stringify({ reply: '', timingChecks: [
-      { idea: 'W1', status: 'waiting' }, { idea: 'W2', status: 'open', turn: 1, field: 'prose', reason },
+    if (task === 'post') return forward === 1 ? JSON.stringify({ reply: observation, importance: 'worthwhile' }) : emptyPost;
+    if (task !== 'situation-marker') return '{"notes":[]}';
+    if (forward !== 2) return '{"sceneCuts":[]}';
+    return JSON.stringify({ sceneCuts: [], timingChecks: [
+      { idea: 'W1', status: 'waiting' }, { idea: 'W2', status: 'open', turn: 1, field: 'prose', quote: prose[0], reason },
     ] });
   };
   const { session, local, repo, scope } = await story(complete, true, true);
   let reopened: Session | undefined;
   try {
+    await session.changeSource(source => ({ ...source, partnership: { ...source.partnership,
+      participation: { conversation: 'quiet', ideas: 'selective' } } }));
     await session.updateIdea(idea, false, { kind: 'upcoming', description: condition });
     await session.updateIdea(later, false, { kind: 'later-story' });
     const saved = () => session.snapshot.source!.ideas.find(item => item.id === idea.id)!;
@@ -2597,16 +2600,17 @@ test('Post sends freeform activation conditions and a retained match stays a sug
     await session.sendNarrative();
     await vi.waitFor(() => expect(session.postStatus(version())).toBe('admitted'));
     expect(timing().state).toBe('wait');
+    expect(session.diagnostics.list().find(trace => trace.task === 'post')?.post).toMatchObject({ observation: 'available' });
     await session.sendNarrative();
+    expect(requests.filter(({ task }) => task === 'narrative')[1]?.data.optionalCreativeObservation).toBe(observation);
     await vi.waitFor(() => expect(session.postStatus(version())).toBe('admitted'));
-    expect(requests.filter(({ task }) => task === 'post').at(-1)?.data).toMatchObject({
+    expect(requests.filter(({ task }) => task === 'situation-marker').at(-1)?.data).toMatchObject({
       recent: [{ prose: prose[0] }, { prose: prose[1] }],
     });
-    expect(requests.filter(({ task }) => task === 'post').at(-1)?.data.waitingIdeas).toEqual([
+    expect(requests.filter(({ task }) => task === 'situation-marker').at(-1)?.data.waitingIdeas).toEqual([
       { idea: 'W1', text: later.text, start: 'later-story' },
       { idea: 'W2', text: idea.text, start: 'upcoming', activateWhen: condition },
     ]);
-    expect(requests.filter(({ task }) => task === 'situation-marker').every(({ data }) => !('waitingIdeas' in data))).toBe(true);
     await vi.waitFor(() => expect(timing()).toMatchObject({ state: 'suggest', reason }), { timeout: 5000 });
     const match = session.snapshot.derived.ideaOpportunities?.[0];
     expect(match).toMatchObject({ id: idea.id, revision: saved().revision, discovered: version().version, reason,
@@ -2618,10 +2622,10 @@ test('Post sends freeform activation conditions and a retained match stays a sug
     expect(persisted.ideas[0].activation).toBeUndefined();
     await session.sendNarrative();
     expect(requests.filter(({ task }) => task === 'narrative').at(-1)?.data.activeIdeas).toEqual([]);
-    await vi.waitFor(() => expect(session.busy('post')).toBe(false));
+    await vi.waitFor(() => expect(session.busy('situation-marker')).toBe(false), { timeout: 5000 });
     expect(timing()).toMatchObject({ state: 'suggest', match });
-    expect(requests.filter(({ task }) => task === 'post').slice(0, 3).every(({ data }) => JSON.stringify(data.waitingIdeas).includes(condition))).toBe(true);
-    expect(requests.filter(({ task }) => task !== 'post').every(({ data }) => !('waitingIdeas' in data))).toBe(true);
+    expect(requests.filter(({ task }) => task === 'situation-marker').slice(0, 3).every(({ data }) => JSON.stringify(data.waitingIdeas).includes(condition))).toBe(true);
+    expect(requests.filter(({ task }) => task !== 'situation-marker').every(({ data }) => !('waitingIdeas' in data))).toBe(true);
     await session.lock();
     const reader = await Repository.unlock(local, 'synthetic writing test');
     const globals = await reader.globals();
@@ -2650,26 +2654,27 @@ test('a skipped occurrence needs a witnessed end and a new opening, and dismissa
   const passages = ['Mara entered the guest room.', 'She sat on the bed.', 'Mara left and locked the door.',
     'A maid unlocked the guest room and Mara stepped back inside.', 'Mara opened the curtains.'];
   let forward = 0;
-  let post = 0;
+  let checks = 0;
   const { session, local, repo, scope } = await story(async ({ task, messages }) => {
     if (task === 'narrative') {
       expect(JSON.parse(messages[1].content).activeIdeas).toEqual([]);
       return passages[forward++];
     }
-    if (task !== 'post') return '{"notes":[]}';
-    post++;
-    const turn = [1, 1, 3, 4, 4][post - 1];
-    return JSON.stringify({ reply: '', timingChecks: [{ idea: 'W1', status: post === 3 ? 'closed' : 'open', turn,
-      field: 'prose', reason: 'A synthetic observation of Mara’s position.' }] });
-  }, true);
+    if (task === 'post') return emptyPost;
+    if (task !== 'situation-marker') return '{"notes":[]}';
+    checks++;
+    const turn = [1, 1, 3, 4, 4][checks - 1];
+    return JSON.stringify({ sceneCuts: [], timingChecks: [{ idea: 'W1', status: checks === 3 ? 'closed' : 'open', turn,
+      field: 'prose', quote: passages[turn - 1], reason: 'A synthetic observation of Mara’s position.' }] });
+  }, true, true);
   const current = () => session.snapshot.source!.ideas[0];
   const match = () => session.snapshot.derived.ideaOpportunities?.find(item => item.revision === current().revision);
   const status = () => ideaTimingStatus(current(), session.snapshot.source!, session.snapshot.derived).state;
   async function write() {
     await session.sendNarrative();
     await vi.waitFor(() => {
-      expect(post).toBe(forward);
-      expect(session.busy('post')).toBe(false);
+      expect(checks).toBe(forward);
+      expect(session.busy('situation-marker')).toBe(false);
     }, { timeout: 5000 });
   }
   try {
@@ -2712,7 +2717,7 @@ test('a fresh opted-in opportunity survives cancel and save failure and is spent
   const clue = { id: 'a', text: 'The inspector spots a brass star.', state: 'later' as const, duration: 'few-turns' as const, updated: 1 };
   const timing = { kind: 'upcoming' as const, description: 'When the inspector opens the log.' };
   const active: string[][] = [];
-  let post = 0;
+  let checks = 0;
   let hold = false;
   const { session, local, repo, scope } = await story(async ({ task, messages, signal }) => {
     const data = JSON.parse(messages[1].content);
@@ -2721,11 +2726,12 @@ test('a fresh opted-in opportunity survives cancel and save failure and is spent
       if (hold) await new Promise<void>((_, reject) => signal!.addEventListener('abort', () => reject(signal!.reason), { once: true }));
       return active.length === 1 ? 'The inspector opened the log.' : `She looked at page ${active.length}.`;
     }
-    if (task !== 'post') return '{"notes":[]}';
-    post++;
-    return post === 1 ? JSON.stringify({ reply: '', timingChecks: [{ idea: 'W1', status: 'open', turn: 1, field: 'prose',
-      reason: 'The open log is in front of her.', automatic: true }] }) : emptyPost;
-  }, true);
+    if (task === 'post') return emptyPost;
+    if (task !== 'situation-marker') return '{"notes":[]}';
+    checks++;
+    return checks === 1 ? JSON.stringify({ sceneCuts: [], timingChecks: [{ idea: 'W1', status: 'open', turn: 1, field: 'prose',
+      quote: 'The inspector opened the log.', reason: 'The open log is in front of her.', automatic: true }] }) : '{"sceneCuts":[]}';
+  }, true, true);
   const saved = async () => (await repo.source(scope)).ideas[0];
   try {
     await session.updateIdea(clue, false, { ...timing, conditionAuto: true });
@@ -2813,54 +2819,64 @@ test.each([['2.1', 'writing'], ['2.1', 'brainstorm'], ['2.2', 'writing'], ['2.2'
   } finally { await session.lock(); local.db.close(); }
 });
 
-test('Post advances its timing rotation only on admission, and a blocked later check cannot change an in-flight narrative', async () => {
+test('the marker rotates after parsed current batches while a retry of Post leaves timing alone', async () => {
   const supplied: string[][] = [];
   const prose = 'The ferry docked and the courier stepped onto the pier.';
   const active: string[][] = [];
   let releaseOld!: () => void;
   const wait = new Promise<void>(resolve => { releaseOld = resolve; });
-  let releaseNext!: () => void;
-  const next = new Promise<void>(resolve => { releaseNext = resolve; });
+  let posts = 0;
   const { session, local, repo, scope } = await story(async ({ task, messages }) => {
     if (task === 'narrative') {
       active.push(JSON.parse(messages[1].content).activeIdeas);
-      if (active.length === 2) await next;
       return prose;
     }
-    if (task !== 'post') return '{"notes":[]}';
+    if (task === 'post') {
+      if (++posts === 1) throw new Error('Synthetic Post transport failure');
+      return emptyPost;
+    }
+    if (task !== 'situation-marker') return '{"notes":[]}';
     const { waitingIdeas } = JSON.parse(messages[1].content);
     supplied.push(waitingIdeas.map((row: { text: string }) => row.text));
-    if (supplied.length === 1) throw new Error('Synthetic Post transport failure');
+    if (supplied.length === 1) throw new Error('Synthetic marker transport failure');
     if (supplied.length === 2) {
       await wait;
-      return JSON.stringify({ reply: '', timingChecks: [{ idea: 'W1', status: 'open', turn: 1, field: 'prose', reason: 'The courier is on the pier.' }] });
+      return JSON.stringify({ sceneCuts: [], timingChecks: [{ idea: 'W1', status: 'open', turn: 2, field: 'prose',
+        quote: prose, reason: 'The courier is on the pier.' }] });
     }
-    return emptyPost;
-  }, true);
+    return '{"sceneCuts":[]}';
+  }, true, true);
   try {
-    const possibilities = ['A', 'B', 'C', 'D', 'E', 'F', 'G'];
-    for (const text of possibilities.toReversed()) await session.updateIdea({ id: text, text, state: 'later', updated: 1 }, false,
+    for (const text of ['G', 'F', 'E', 'D', 'C', 'B', 'A']) await session.updateIdea({ id: text, text, state: 'later', updated: 1 }, false,
       { kind: 'upcoming', description: 'When the ferry docks.', conditionAuto: text === 'A' });
     await session.sendNarrative();
-    await vi.waitFor(() => expect(session.postStatus(session.snapshot.source!.turns[0])).toBe('failed'));
+    const first = session.snapshot.source!.turns[0];
+    await vi.waitFor(() => {
+      expect(session.postStatus(first)).toBe('failed');
+      expect(session.busy('situation-marker')).toBe(false);
+    });
     expect((await repo.derived(scope)).value.opportunityCursor).toBeUndefined();
-    session.retryPost(session.snapshot.source!.turns[0]);
-    await vi.waitFor(() => expect(supplied).toEqual([['A', 'B', 'C'], ['A', 'B', 'C']]));
-    const pending = session.sendNarrative();
-    await vi.waitFor(() => expect(active).toEqual([[], []]));
-    releaseNext();
-    await pending;
-    await vi.waitFor(() => expect(supplied[2]).toBeDefined());
+    session.retryPost(first);
+    await vi.waitFor(() => expect(session.postStatus(first)).toBe('admitted'));
+    expect(supplied).toEqual([['A', 'B', 'C']]);
+
+    await session.sendNarrative();
+    await vi.waitFor(() => expect(supplied).toHaveLength(2));
+    const superseded = session.snapshot.source!.turns[1];
+    await session.sendNarrative();
     releaseOld();
-    expect(supplied[2]).toEqual(['A', 'B', 'C']); // The old check lost its head before the queued save.
+    expect(supplied[2]).toEqual(['A', 'B', 'C']);
     await vi.waitFor(async () => expect((await repo.derived(scope)).value.opportunityCursor).toBe('C'), { timeout: 5000 });
+    await vi.waitFor(() => expect(session.diagnostics.list().find(trace => trace.task === 'situation-marker' &&
+      trace.chain === superseded.operation)).toMatchObject({ timing: { save: 'stale' }, scenes: [{ outcome: 'continues' }] }), { timeout: 5000 });
+    expect((await repo.derived(scope)).value.ideaOpportunities).toBeUndefined();
     await session.sendNarrative();
     await vi.waitFor(async () => expect((await repo.derived(scope)).value.opportunityCursor).toBe('F'), { timeout: 5000 });
     await session.sendNarrative();
     await vi.waitFor(async () => expect((await repo.derived(scope)).value.opportunityCursor).toBe('B'), { timeout: 5000 });
     expect(supplied.slice(3)).toEqual([['D', 'E', 'F'], ['G', 'A', 'B']]);
-    expect(active).toEqual([[], [], [], []]);
-  } finally { releaseOld(); releaseNext(); await session.lock(); local.db.close(); }
+    expect(active).toEqual([[], [], [], [], []]);
+  } finally { releaseOld(); await session.lock(); local.db.close(); }
 });
 
 test('a failed timing save preserves an admitted visible Post and the redacted diagnostic reports only fixed outcomes', async () => {
@@ -2868,43 +2884,185 @@ test('a failed timing save preserves an admitted visible Post and the redacted d
   let posts = 0;
   const { session, local, repo, scope } = await story(async ({ task }) => {
     if (task === 'narrative') return 'The inspector opened the gate.';
+    if (task === 'situation-marker') return JSON.stringify({ sceneCuts: [], timingChecks: [
+      { idea: 'W1', status: 'open', turn: 1, field: 'prose', quote: 'The inspector opened the gate.', reason: 'PRIVATE_TIMING_REASON unit-only-key' },
+    ] });
     if (task !== 'post') return '{"notes":[]}';
     posts++;
     return JSON.stringify({ reply: 'The hinge can give her away.', importance: 'important', ideas: [{ text: idea.text },
-      { text: 'Let a loose screw roll off the ledge.', type: 'texture' }], timingChecks: [
-      { idea: 'W1', status: 'open', turn: 1, field: 'prose', reason: 'PRIVATE_TIMING_REASON unit-only-key' },
-    ] });
-  }, true);
+      { text: 'Let a loose screw roll off the ledge.', type: 'texture' }],
+      timingChecks: [{ idea: 'W1', status: 'closed' }], sceneCuts: [{ ref: 'p1', title: 'Ignore this' }] });
+  }, true, true);
   const update = repo.update.bind(repo);
   try {
     await session.updateIdea(idea, false, { kind: 'upcoming', description: 'PRIVATE_CONDITION_SAMPLE' });
     const failTiming = vi.spyOn(repo, 'update').mockImplementation((...args) => {
-      if (args[0] === derivedKey(scope) && session.diagnostics.list().some(trace => trace.post?.timing?.sent && trace.outcome === 'admitted')) {
-        const originalApply = args[1][0].apply;
-        return update(args[0], [{ ...args[1][0], apply: value => {
-          const next = originalApply(value) as { ideaOpportunities?: unknown[] };
-          if (next.ideaOpportunities?.length) throw new Error('Synthetic timing save failure');
-          return next;
-        } }]);
-      }
-      return update(...args);
+      if (args[0] !== derivedKey(scope)) return update(...args);
+      return update(args[0], args[1].map(mutation => ({ ...mutation, apply: value => {
+        const next = mutation.apply(value) as { ideaOpportunities?: unknown[] };
+        if (next.ideaOpportunities?.length) throw new Error('Synthetic timing save failure');
+        return next;
+      } })));
     });
     await session.sendNarrative();
-    await vi.waitFor(() => expect(session.diagnostics.list().find(trace => trace.task === 'post')?.post?.timing?.save).toBe('save failed'), { timeout: 5000 });
+    const marker = () => session.diagnostics.list().find(trace => trace.task === 'situation-marker');
+    await vi.waitFor(() => {
+      expect(marker()?.timing?.save).toBe('save failed');
+      expect(session.postStatus(session.snapshot.source!.turns[0])).toBe('admitted');
+    }, { timeout: 5000 });
     failTiming.mockRestore();
     expect(posts).toBe(1);
     expect((await repo.source(scope)).writing[0]).toMatchObject({ text: 'The hinge can give her away.',
       proposals: [{ text: 'Let a loose screw roll off the ledge.' }] });
     expect((await repo.derived(scope)).value.ideaOpportunities).toBeUndefined();
-    const trace = session.diagnostics.list().find(trace => trace.task === 'post')!;
-    expect(trace.post?.timing?.checks).toEqual(['open']);
-    const redacted = session.diagnostics.copy(trace.chain, false);
-    const content = session.diagnostics.copy(trace.chain, true);
+    expect(marker()?.timing).toMatchObject({ checks: ['open'], timingOnly: true });
+    const redacted = session.diagnostics.copy(marker()!.chain, false);
+    const content = session.diagnostics.copy(marker()!.chain, true);
     for (const secret of [idea.text, idea.id, 'PRIVATE_CONDITION_SAMPLE', 'PRIVATE_TIMING_REASON', 'unit-only-key']) expect(redacted).not.toContain(secret);
     expect(content).toContain('PRIVATE_TIMING_REASON');
     expect(content).toContain('PRIVATE_CONDITION_SAMPLE');
     expect(content).not.toContain('unit-only-key');
   } finally { await session.lock(); local.db.close(); }
+});
+
+test.each(['Post first', 'marker first', 'bad sibling', 'changed sibling'] as const)(
+  'literal Write opens eligible ideas on a continuous exchange with %s', async order => {
+  const entry = 'They stepped into the bedroom.';
+  const lamp = 'Tess raised the lamp.';
+  const passages = ['They argued in the hall about going inside.', lamp, 'The argument resumed in a whisper.'];
+  const capture: string[][] = [];
+  const requests: { task: Task; data: Record<string, any> }[] = [];
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  const { session, local, repo, scope } = await story(async ({ task, messages }) => {
+    const data = JSON.parse(messages[1].content);
+    requests.push({ task, data });
+    if (task === 'narrative') {
+      capture.push(data.activeIdeas);
+      return passages[capture.length - 1];
+    }
+    if (task === 'post') {
+      if (data.currentAuthor) {
+        if (order === 'marker first') await hold;
+        return JSON.stringify({ reply: '', changes: [{ kind: 'fact', text: 'Tess is left-handed.' }] });
+      }
+      return emptyPost;
+    }
+    if (task !== 'situation-marker') return '{"notes":[]}';
+    if (data.currentPassage.includes(entry)) {
+      if (order !== 'marker first') await hold;
+      return JSON.stringify({ sceneCuts: order === 'bad sibling' ? {} : [],
+        facts: [{ text: 'An unreviewed marker guess.' }], timingChecks: [
+          { idea: 'W1', status: 'open', turn: 2, field: 'input', quote: entry, reason: 'They are in the room.' },
+          { idea: 'W2', status: 'open', turn: 2, field: 'prose', quote: order === 'bad sibling' ? 'Tess raised the curtain.' : lamp,
+            reason: 'Tess has light.' },
+        ] });
+    }
+    return '{"sceneCuts":[],"timingChecks":[{"idea":"W1","status":"waiting"},{"idea":"W2","status":"waiting"}]}';
+  }, true, true);
+  const room = { id: 'a', state: 'later' as const, text: 'A loose floorboard could creak.', updated: 1 };
+  const second = { ...room, id: 'b', text: 'Light could catch on the hidden latch.' };
+  try {
+    await session.updateIdea(room, false, { kind: 'upcoming', description: 'When they enter the bedroom.', conditionAuto: true });
+    await session.updateIdea(second, false, { kind: 'upcoming', description: 'When Tess raises the lamp.', conditionAuto: true });
+    session.mode('instruct');
+    session.draft('story', 'Have them enter the bedroom.');
+    await session.sendNarrative();
+    await vi.waitFor(() => expect(session.busy('situation-marker')).toBe(false), { timeout: 5000 });
+    const firstMarker = requests.find(item => item.task === 'situation-marker')!.data;
+    expect(firstMarker.recent).toEqual([{ turn: 1, prose: passages[0] }]);
+    expect(JSON.stringify(firstMarker)).not.toContain('Have them enter the bedroom');
+    expect((await repo.derived(scope)).value.ideaOpportunities).toBeUndefined();
+
+    session.mode('write');
+    session.draft('story', entry);
+    session.draft('writing', 'Remember that Tess is left-handed.');
+    await session.sendNarrative();
+    const turn = session.snapshot.source!.turns[1];
+    const timing = () => session.diagnostics.list().find(trace => trace.task === 'situation-marker' && trace.chain === turn.operation)?.timing;
+    if (order === 'marker first') {
+      await vi.waitFor(() => expect(timing()?.save).toBe('saved'), { timeout: 5000 });
+      expect(session.busy('post')).toBe(true);
+    } else {
+      await vi.waitFor(() => expect(session.postStatus(turn)).toBe('admitted'), { timeout: 5000 });
+      expect(timing()?.save).toBeUndefined();
+      if (order === 'changed sibling') {
+        const saved = session.snapshot.source!.ideas.find(idea => idea.id === second.id)!;
+        expect(await session.updateIdea({ ...saved, text: 'Light could reveal the scratches.' })).toBe(true);
+      }
+    }
+    release();
+    await vi.waitFor(() => {
+      expect(timing()?.save).toBe('saved');
+      expect(session.postStatus(turn)).toBe('admitted');
+    }, { timeout: 5000 });
+    expect(timing()?.checks).toEqual(['open', order === 'bad sibling' ? 'bad evidence' : order === 'changed sibling' ? 'stale' : 'open']);
+    const post = requests.find(item => item.task === 'post' && item.data.currentAuthor)?.data;
+    expect(post).toMatchObject({ currentAuthor: 'Remember that Tess is left-handed.' });
+    expect(post?.waitingIdeas).toBeUndefined();
+    const saved = await repo.source(scope);
+    expect(saved.facts).toEqual([]);
+    expect(saved.writing.at(-1)?.proposals).toMatchObject([{ kind: 'fact', text: 'Tess is left-handed.' }]);
+    expect(saved.ideas.map(idea => idea.activation)).toEqual([undefined, undefined]);
+    await session.sendNarrative();
+    const expected = order === 'bad sibling' || order === 'changed sibling' ? [room.text] : [room.text, second.text];
+    expect(capture).toEqual([[], [], expected]);
+    expect((await repo.source(scope)).ideas.filter(idea => idea.activation).map(idea => idea.text)).toEqual(expected);
+  } finally { release(); await session.lock(); local.db.close(); }
+});
+
+test('a real next Narrative packet withholds stale timing when the original opening fell outside the marker suffix', async () => {
+  const entry = 'Ivo stepped into the guest room.';
+  const confirming = 'Ivo nudged a stand with his elbow.';
+  const passages = [entry, '界'.repeat(17_000), confirming, 'The stand held steady.'];
+  const active: string[][] = [];
+  let finishOpening!: () => void;
+  const opening = new Promise<void>(resolve => { finishOpening = resolve; });
+  let finishSecond!: () => void;
+  const second = new Promise<void>(resolve => { finishSecond = resolve; });
+  const idea = { id: 'room', state: 'later' as const, text: 'Let the floorboard creak.', updated: 1 };
+  const { session, local, repo, scope } = await story(async ({ task, messages }) => {
+    const data = JSON.parse(messages[1].content);
+    if (task === 'narrative') {
+      const index = active.length;
+      active.push(data.activeIdeas);
+      if (index === 1) await second;
+      return passages[index];
+    }
+    if (task === 'post') return emptyPost;
+    if (task !== 'situation-marker') return '{"notes":[]}';
+    if (active.length === 1 || active.length === 3) {
+      const turn = active.length;
+      if (turn === 1) await opening;
+      if (turn === 3) {
+        expect(data.earlierOmitted).toBe(true);
+        expect(data.recent).toEqual([{ turn: 3, prose: confirming }]);
+        expect(data.waitingIdeas[0].previous).toEqual({ status: 'open', citedTurn: 1, checkedThrough: 1 });
+      }
+      return JSON.stringify({ sceneCuts: [], timingChecks: [{ idea: 'W1', status: 'open', turn, field: 'prose',
+        quote: passages[turn - 1], reason: 'He is still in the room.' }] });
+    }
+    return '{"sceneCuts":[]}';
+  }, true, true);
+  try {
+    await session.updateIdea(idea, false, { kind: 'upcoming', description: 'When Ivo enters the guest room.', conditionAuto: true });
+    await session.sendNarrative();
+    const pending = session.sendNarrative();
+    await vi.waitFor(() => expect(active).toEqual([[], []]));
+    finishOpening();
+    await vi.waitFor(() => expect(session.diagnostics.list().find(trace => trace.task === 'situation-marker')?.timing?.sent).toBe(1));
+    finishSecond();
+    await pending;
+    expect((await repo.derived(scope)).value.ideaOpportunities?.[0].status).toBe('open');
+    await session.sendNarrative();
+    await vi.waitFor(() => expect(session.busy('situation-marker')).toBe(false), { timeout: 5000 });
+    const stored = (await repo.derived(scope)).value.ideaOpportunities?.[0];
+    expect(stored?.basis.versions).toEqual([session.snapshot.source!.turns[0].version]);
+    expect(session.diagnostics.list().find(trace => trace.task === 'situation-marker')?.timing)
+      .toMatchObject({ checks: ['review only'], save: 'no change', earlierOmitted: true });
+    await session.sendNarrative();
+    expect(active).toEqual([[], [], [], []]);
+  } finally { finishOpening(); finishSecond(); await session.lock(); local.db.close(); }
 });
 
 test.each([

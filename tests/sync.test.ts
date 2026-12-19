@@ -54,12 +54,12 @@ test('a compatible waiting-idea assessment syncs independently and an older asse
   const memory = derivedKey(selected.id);
   const author = new Session(a, await a.globals(), await a.read<Activity>('3'), async ({ task, messages }) => {
     if (task === 'narrative') return 'The courier arrived at the gate.';
-    if (task === 'situation-marker') return '{"sceneCuts":[]}';
-    if (task !== 'post') return '{"notes":[]}';
+    if (task === 'post') return '{"reply":""}';
+    if (task !== 'situation-marker') return '{"notes":[]}';
     const data = JSON.parse(messages[1].content);
     expect(data.waitingIdeas).toEqual([{ idea: 'W1', text: 'The courier recognizes the seal.', start: 'upcoming',
       activateWhen: 'When the courier arrives.' }]);
-    return '{"reply":"","timingChecks":[{"idea":"W1","status":"open","turn":2,"field":"prose","reason":"The courier is at the gate."}]}';
+    return '{"sceneCuts":[],"timingChecks":[{"idea":"W1","status":"open","turn":2,"field":"prose","quote":"The courier arrived at the gate.","reason":"The courier is at the gate."}]}';
   });
   try {
     await author.open((await a.globals()).entries.find(entry => entry.id === selected.id));

@@ -367,7 +367,7 @@ function OpportunityControls({ source, idea, timing, session, open, jump, ready,
     setPending(false);
     if (problem) { setError(problem); return; }
     notice({ use: 'Idea is active.', defer: 'Waiting for another opportunity.', dismiss: 'Moved to Someday / Maybe.',
-      rearm: 'Coauthor will check for a new opening.', undo: 'Idea restored. Coauthor will ask first.' }[action]);
+      rearm: 'Idea returned to the waiting list.', undo: 'Idea restored with Ask me first.' }[action]);
     requestAnimationFrame(() => {
       if ((!trigger.isConnected || trigger.disabled) && document.activeElement === document.body) {
         (row?.isConnected ? row.querySelector<HTMLElement>('button:not(:disabled)') : reading)?.focus({ preventScroll: true });

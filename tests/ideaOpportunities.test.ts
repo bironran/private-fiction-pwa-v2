@@ -6,7 +6,7 @@ import { ideaTimingStatus, projectActivations } from '../src/ideaTiming';
 const room: Idea = { id: 'room-idea', revision: 'r', state: 'later', text: 'Let Mara find the token.', updated: 1,
   timing: { kind: 'upcoming', description: 'When Mara enters the guest room.' } };
 const letter = { ...room, id: 'letter-idea', text: 'Have the courier recognize the seal.' };
-const open = { idea: 'W1', status: 'open', turn: 1, field: 'prose', reason: 'She entered and is still in the guest room.' };
+const open = { idea: 'W1', status: 'open', turn: 1, field: 'prose', quote: 'sat on the bed.', reason: 'She entered and is still in the guest room.' };
 const prose = (version: string, text: string): Turn => ({ id: version, version, prose: text, mode: 'write', input: '', pov: '' });
 const atRoom = () => ({ ...newSource('Guest room', 'story', initialGlobals().settings), ideas: [room, letter], turns: [
   prose('arrival', 'Mara entered the guest room and sat on the bed.'), prose('quiet', 'The bedspread was rough under her fingers.'),
@@ -16,7 +16,7 @@ const clean = (text: string) => text;
 
 test('a bad timing row or duplicate reference never confers authority on its siblings', () => {
   const source = atRoom();
-  const latest = { ...open, turn: 2, idea: 'W2' };
+  const latest = { ...open, turn: 2, idea: 'W2', quote: 'The bedspread was rough' };
   const check = (timingChecks: unknown) => decodeTimingChecks({ timingChecks }, source.ideas, rows(source), source, emptyDerived(), clean);
   const partial = check([{ ...open, turn: 999 }, latest]);
   expect(partial.report).toEqual({ checks: ['bad evidence', 'open'], invalid: 0 });
@@ -49,4 +49,51 @@ test('sent fiction evidence must be contiguous, and truncated evidence can suppo
   expect(projectActivations(source, { ...derived, ideaOpportunities: supported }).selected.map(item => item.waiting.id)).toEqual([room.id]);
   const edited = { ...source, turns: source.turns.map((turn, index) => index === 1 ? { ...turn, version: 'changed' } : turn) };
   expect(savedOpportunity(edited.ideas[0], edited, { ...derived, ideaOpportunities: supported })).toBeUndefined();
+});
+
+test('an exact quote belongs to its cited field, and input is an alias only for literal Write', () => {
+  const source = atRoom();
+  source.turns[0] = { ...source.turns[0], input: 'Mara pushed open the guest room door.' };
+  const check = (update: Partial<typeof open>) => decodeTimingChecks({ timingChecks: [{ ...open, ...update }] },
+    source.ideas, rows(source), source, emptyDerived(), clean);
+  expect(check({ field: 'input', quote: '  pushed open the guest room door.  ' }).observations[0]?.field).toBe('input');
+  for (const update of [{ field: 'prose', quote: 'pushed open' }, { field: 'input' }, { field: 'other' },
+    { quote: 'SAT on the bed.' }, { quote: '' }, { quote: 'a'.repeat(201) }, { reason: ' ' }]) {
+    expect(check(update).report.checks[0]).toBe('bad evidence');
+  }
+  source.turns[0].mode = 'instruct';
+  expect(check({ field: 'input', quote: source.turns[0].input }).report.checks[0]).toBe('bad evidence');
+});
+
+test('renewal preserves the original opening and closure permits a self-contained new witness', () => {
+  const source = atRoom();
+  source.ideas = [{ ...room, conditionDecision: { mode: 'auto', revision: 'r' } }];
+  const derived = { ...emptyDerived(), ideaOpportunities: decodeTimingChecks({ timingChecks: [open] },
+    source.ideas, rows(source), source, emptyDerived(), clean).observations };
+  const original = structuredClone(derived.ideaOpportunities[0]);
+  source.turns.push(prose('stand', 'Mara nudged the stand with her elbow.'));
+  const confirming = { ...open, turn: 3, quote: 'nudged the stand' };
+  const check = (candidate: typeof open, evidence = rows(source)) =>
+    decodeTimingChecks({ timingChecks: [candidate] }, source.ideas, evidence, source, derived, clean);
+  for (const incomplete of [rows(source).slice(1), rows(source).filter(row => row.turn !== 2)]) {
+    const result = check(confirming, incomplete);
+    expect(result.report.checks).toEqual(['review only']);
+    expect(result.observations).toEqual([]);
+    expect(derived.ideaOpportunities[0]).toEqual(original);
+    expect(ideaTimingStatus(source.ideas[0], source, derived).state).toBe('suggest');
+  }
+  const renewed = check(confirming).observations;
+  expect(renewed[0]).toMatchObject({ discovered: original.discovered, field: original.field,
+    basis: { versions: ['arrival', 'quiet', 'stand'] } });
+  expect(projectActivations(source, { ...derived, ideaOpportunities: renewed }).selected).toHaveLength(1);
+  const edited = { ...source, turns: source.turns.map((turn, index) => index === 1 ? { ...turn, version: 'edited' } : turn) };
+  expect(savedOpportunity(source.ideas[0], edited, { ...derived, ideaOpportunities: renewed })).toBeUndefined();
+
+  source.turns.push(prose('exit', 'Mara left the guest room.'));
+  const closure = check({ ...open, status: 'closed', turn: 4, quote: 'left the guest room' }, rows(source).slice(3)).observations;
+  expect(closure[0]?.status).toBe('closed');
+  source.turns.push(prose('reentry', 'Mara came back inside.'));
+  const reopened = decodeTimingChecks({ timingChecks: [{ ...open, turn: 5, quote: 'came back inside' }] },
+    source.ideas, rows(source).slice(4), source, { ...derived, ideaOpportunities: closure }, clean);
+  expect(reopened.observations[0]).toMatchObject({ status: 'open', basis: { predecessor: 'exit', versions: ['reentry'] } });
 });

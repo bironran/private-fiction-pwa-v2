@@ -1641,7 +1641,7 @@ test('a freeform activation condition can be edited, reopened and matched on a p
   const prose = 'The inspector opened the harbor log and compared it with the shipment records.';
   const continuation = 'She held one corner of the paper flat.';
   const reason = 'The inspector compared the shipment records with the harbor log.';
-  const postPackets: Record<string, unknown>[] = [];
+  const markerPackets: Record<string, unknown>[] = [];
   const narrativePackets: Record<string, unknown>[] = [];
   await page.setViewportSize({ width: 320, height: 690 });
   await page.emulateMedia({ colorScheme: 'dark' });
@@ -1655,14 +1655,14 @@ test('a freeform activation condition can be edited, reopened and matched on a p
       narrativePackets.push(data);
       content = narrativePackets.length === 1 ? prose : narrativePackets.length === 2 ? continuation : 'A gust rattled the warehouse latch.';
     }
-    else if (system.startsWith('You are the scene editor.')) content = '{"sceneCuts":[]}';
-    else if (system.startsWith('Interpret the supplied')) content = '{"notes":[]}';
-    else if (system.includes('After writing')) {
-      postPackets.push(data);
-      content = JSON.stringify({ reply: '', ...(postPackets.length === 2 && { timingChecks: [
-        { idea: 'W1', status: 'open', turn: 2, field: 'prose', reason },
+    else if (system.startsWith('You are the scene editor.')) {
+      markerPackets.push(data);
+      content = JSON.stringify({ sceneCuts: [], ...([2, 4, 5].includes(markerPackets.length) && { timingChecks: [
+        { idea: 'W1', status: 'open', turn: 2, field: 'prose', quote: prose, reason },
       ] }) });
     }
+    else if (system.startsWith('Interpret the supplied')) content = '{"notes":[]}';
+    else if (system.includes('After writing')) content = '{"reply":""}';
     await route.fulfill({ json: { choices: [{ message: { content }, finish_reason: 'stop' }] } });
   });
   await setup(page, 'Shipment records');
@@ -1705,9 +1705,9 @@ test('a freeform activation condition can be edited, reopened and matched on a p
   await panes.getByRole('button', { name: 'Story', exact: true }).click();
   await page.getByTestId('story-pane').locator('.submit').click();
   await expect(page.getByText(prose, { exact: true })).toBeVisible();
-  await expect.poll(() => postPackets.length).toBe(1);
-  expect(postPackets[0].waitingIdeas).toEqual([{ idea: 'W1', text: idea, start: 'upcoming', activateWhen: edited }]);
-  await testInfo.attach('post-waiting-ideas.json', { body: JSON.stringify({ waitingIdeas: postPackets[0].waitingIdeas }, null, 2), contentType: 'application/json' });
+  await expect.poll(() => markerPackets.length).toBe(1);
+  expect(markerPackets[0].waitingIdeas).toEqual([{ idea: 'W1', text: idea, start: 'upcoming', activateWhen: edited }]);
+  await testInfo.attach('marker-waiting-ideas.json', { body: JSON.stringify({ waitingIdeas: markerPackets[0].waitingIdeas }, null, 2), contentType: 'application/json' });
   await panes.getByRole('button', { name: 'Coauthor' }).click();
   const offer = coauthor.getByRole('complementary', { name: 'Idea opportunity' });
   await expect(offer).toHaveCount(0);
@@ -1741,26 +1741,72 @@ test('a freeform activation condition can be edited, reopened and matched on a p
   await page.setViewportSize({ width: 390, height: 690 });
   await panes.getByRole('button', { name: 'Story', exact: true }).click();
   await page.getByTestId('story-pane').locator('.submit').click();
-  await expect.poll(() => postPackets.length).toBe(3);
+  await expect.poll(() => markerPackets.length).toBe(3);
   await panes.getByRole('button', { name: 'Coauthor' }).click();
   await expect(offer).toContainText('Last seen on turn 3');
-  await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm', exact: true }).click();
-  await panes.getByRole('button', { name: 'Ideas', exact: true }).click();
+  await panes.getByRole('button', { name: 'Story', exact: true }).click();
+  const story = page.getByTestId('story-pane');
+  await story.getByLabel('Actions for turn 3').click();
+  await story.getByRole('button', { name: 'Diagnostics', exact: true }).click();
+  const diagnostics = page.getByRole('dialog', { name: 'Action diagnostics' });
+  const marker = diagnostics.locator('section.diagnostic-step').filter({ has: page.getByRole('heading', { name: 'Situation marker', exact: true }) });
+  await expect(marker.getByText('Waiting idea checks', { exact: true })).toBeVisible();
+  await expect(marker.getByText('W1 · open', { exact: true })).toBeVisible();
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await diagnostics.getByRole('button', { name: 'Copy redacted' }).click();
+  await expect(diagnostics.getByText('Copied', { exact: true })).toBeVisible();
+  const redacted = await page.evaluate(() => navigator.clipboard.readText());
+  expect(JSON.parse(redacted).find((record: { action: string }) => record.action === 'situation-marker')?.timing)
+    .toMatchObject({ sent: 1, checks: ['open'], save: 'saved' });
+  for (const privateText of [idea, prose, reason, edited]) expect(redacted).not.toContain(privateText);
+  await diagnostics.getByRole('button', { name: 'Copy with content' }).click();
+  const download = page.waitForEvent('download');
+  await diagnostics.getByRole('button', { name: 'Download private content' }).click();
+  const content = await readFile((await (await download).path())!, 'utf8');
+  for (const privateText of [idea, prose, reason, edited]) expect(content).toContain(privateText);
+  await diagnostics.getByRole('button', { name: 'Close dialog' }).click();
+
+  const workspaces = page.getByRole('navigation', { name: 'Workspaces' });
+  const ideas = async () => {
+    await workspaces.getByRole('button', { name: 'Brainstorm', exact: true }).click();
+    await panes.getByRole('button', { name: 'Ideas', exact: true }).click();
+  };
+  const write = async () => {
+    await workspaces.getByRole('button', { name: 'Writing', exact: true }).click();
+    await panes.getByRole('button', { name: 'Story', exact: true }).click();
+    await story.locator('.submit').click();
+  };
+  await panes.getByRole('button', { name: 'Coauthor', exact: true }).click();
+  await offer.getByRole('button', { name: 'Keep waiting' }).click();
+  await expect(offer).toHaveCount(0);
+  await ideas();
   const card = page.getByRole('region', { name: 'Ideas', exact: true }).getByRole('article').filter({ hasText: idea });
+  await card.getByRole('button', { name: 'Ask again', exact: true }).click();
+  await write();
+  await panes.getByRole('button', { name: 'Coauthor', exact: true }).click();
+  await offer.getByRole('button', { name: 'Dismiss', exact: true }).click();
+  await expect(offer).toHaveCount(0);
+  await ideas();
+  await expect(card).toContainText('Someday / Maybe');
+  await card.getByRole('button', { name: 'Undo dismissal', exact: true }).click();
+  await expect(card).toContainText(edited);
+  await write();
+  await panes.getByRole('button', { name: 'Coauthor', exact: true }).click();
+  await expect(offer).toContainText(reason);
+  await ideas();
   await expect(card).toContainText(`Timing suggestion · ${reason}`);
   await card.getByRole('button', { name: 'Use now', exact: true }).click();
   await expect(card.getByRole('button', { name: 'Move to later', exact: true })).toBeVisible();
-  await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Writing', exact: true }).click();
-  await page.getByTestId('story-pane').locator('.submit').click();
-  await expect.poll(() => narrativePackets.length).toBe(4);
-  expect(narrativePackets.map(packet => packet.activeIdeas)).toEqual([[], [], [], [idea]]);
+  await write();
+  await expect.poll(() => narrativePackets.length).toBe(6);
+  expect(narrativePackets.map(packet => packet.activeIdeas)).toEqual([[], [], [], [], [], [idea]]);
 });
 
 test('a timed Director proposal needs explicit review in Brainstorm and again to use an opening by hand', async ({ page }) => {
   const technique = 'Use small gestures to carry the pauses between spare answers.';
   const condition = 'When the clerk sits down for the interview.';
   const narrative: Record<string, unknown>[] = [];
-  let posts = 0;
+
   await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/, async route => {
     if (!route.request().url().startsWith('https://api.venice.ai/')) return route.abort();
     const { messages, stream } = route.request().postDataJSON();
@@ -1770,12 +1816,12 @@ test('a timed Director proposal needs explicit review in Brainstorm and again to
     if (stream) {
       narrative.push(data);
       content = narrative.length === 1 ? 'The clerk sat down for the interview.' : 'He set his pencil across the closed log.';
-    } else if (system.startsWith('You are the scene editor.')) content = '{"sceneCuts":[]}';
-    else if (system.startsWith('Interpret the supplied')) content = '{"notes":[]}';
-    else if (system.includes('After writing')) {
-      content = JSON.stringify({ reply: '', ...(posts++ === 0 && { timingChecks: [{ idea: 'W1', status: 'open',
-        turn: 2, field: 'prose', reason: 'The interview is about to start.' }] }) });
-    } else content = JSON.stringify({ reply: '', ideas: [{ role: 'director', text: technique, duration: 'few-turns', start: 'upcoming', activateWhen: condition },
+    } else if (system.startsWith('You are the scene editor.')) {
+      content = JSON.stringify({ sceneCuts: [], ...(data.waitingIdeas && { timingChecks: [{ idea: 'W1', status: 'open',
+        turn: 2, field: 'prose', quote: 'The clerk sat down for the interview.', reason: 'The interview is about to start.' }] }) });
+    } else if (system.startsWith('Interpret the supplied')) content = '{"notes":[]}';
+    else if (system.includes('After writing')) content = '{"reply":""}';
+    else content = JSON.stringify({ reply: '', ideas: [{ role: 'director', text: technique, duration: 'few-turns', start: 'upcoming', activateWhen: condition },
       { text: 'The clerk recognizes the seal.', type: 'plot' }] });
     await route.fulfill({ json: { choices: [{ message: { content }, finish_reason: 'stop' }] } });
   });
