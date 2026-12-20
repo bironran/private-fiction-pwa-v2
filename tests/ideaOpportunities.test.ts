@@ -65,6 +65,34 @@ test('an exact quote belongs to its cited field, and input is an alias only for 
   expect(check({ field: 'input', quote: source.turns[0].input }).report.checks[0]).toBe('bad evidence');
 });
 
+const discovery = 'She unwrapped the parcel and found a signed copy of *The Last Crossing* inside.';
+const courierWaits = 'The courier waited by the door for her to sign the receipt.';
+const delivery = `${discovery} ${courierWaits}`;
+
+test.each([
+  ['a meaningful excerpt shorter than 20 characters', 'found a signed copy', 'closed'],
+  ['a short excerpt within the preferred range', 'unwrapped the parcel and found a signed copy', 'closed'],
+  ['an excerpt with the original Markdown', 'found a signed copy of *The Last Crossing* inside.', 'closed'],
+  ['an excerpt longer than 80 characters', delivery, 'closed'],
+  ['an excerpt with Markdown removed', 'found a signed copy of The Last Crossing inside.', 'bad evidence'],
+])('closure evidence with %s', (_label, quote, outcome) => {
+  const source = atRoom();
+  source.ideas = [
+    { ...room, text: 'Let Mara find a signed copy of The Last Crossing.' },
+    { ...letter, text: 'Have Mara sign the receipt.', timing: { kind: 'upcoming', description: 'When the courier waits for her signature.' } },
+  ];
+  source.turns.push(prose('delivery', delivery));
+  const reason = 'Mara already found the signed book.';
+  const closure = { ...open, status: 'closed', turn: 3, quote, reason };
+  const sibling = { ...open, idea: 'W2', turn: 3, quote: courierWaits, reason: 'The courier is still waiting for a signature.' };
+  const result = decodeTimingChecks({ timingChecks: [closure, sibling] }, source.ideas, rows(source), source, emptyDerived(), clean);
+  expect(result.report).toEqual({ checks: [outcome, 'open'], invalid: 0 });
+  expect(result.observations).toMatchObject(outcome === 'closed' ? [
+    { id: room.id, status: 'closed', field: 'prose', reason, basis: { predecessor: 'quiet', versions: ['delivery'] } },
+    { id: letter.id, status: 'open' },
+  ] : [{ id: letter.id, status: 'open' }]);
+});
+
 test('renewal preserves the original opening and closure permits a self-contained new witness', () => {
   const source = atRoom();
   source.ideas = [{ ...room, conditionDecision: { mode: 'auto', revision: 'r' } }];

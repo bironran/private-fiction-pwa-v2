@@ -276,7 +276,7 @@ test('the combined marker sends only whole contiguous story, and verifies the ac
   expect(body.messages[0].content).toContain('Explicit non-entry, unmet conditions and rejected plans are waiting');
   const lifetimeStart = 'An activation condition says when an opportunity begins.';
   const [base, lifetime, duplicate] = body.messages[0].content.split(lifetimeStart);
-  expect(base.endsWith('check later retained text for a reversal.\n\n')).toBe(true);
+  expect(base.endsWith('Check later retained text for a reversal.\n\n')).toBe(true);
   expect(lifetime).toContain('still naturally happen in the NEXT reply');
   expect(lifetime).toContain('A chance to catch a dropped glass before it hits the floor ends when it shatters.');
   expect(lifetime.endsWith('When evidence is insufficient, return uncertain.')).toBe(true);
@@ -293,8 +293,21 @@ test('the combined marker sends only whole contiguous story, and verifies the ac
   const root = { ...source, turns: [retained('root', 'A single sentence.')] };
   const timingOnly = situationMarkerPacket(root, emptyDerived(), root.turns[0]);
   expect(timingOnly).toMatchObject({ shouldSend: true, timingOnly: true, references: [] });
-  expect(timingOnly.packet.messages[0].content.split(lifetimeStart).slice(1)).toEqual([lifetime]);
+  const timingBody = wire(settings.model, 'situation-marker', timingOnly.packet.messages);
+  expect(timingBody.messages[0].content.split(lifetimeStart).slice(1)).toEqual([lifetime]);
   expect(JSON.parse(timingOnly.packet.messages[1].content)).toMatchObject({ earlierOmitted: false, scenePositions: [], recent: [{ turn: 1 }] });
+
+  const quotationGuidance = 'For open or closed, cite the turn number and field of the establishing event or decisive end. ' +
+    'Copy the shortest distinctive continuous excerpt that establishes what happened. Usually 20–80 characters is enough. ' +
+    'Include enough words to make the evidence meaningful. Copy exactly from the supplied field, preserving capitalization, ' +
+    'punctuation, whitespace and Markdown formatting. Do not paraphrase, join separate excerpts, insert ellipses or remove formatting. ' +
+    'Prefer a short exact phrase over a full sentence or paragraph. The maximum is 200 characters. Give a reason of up to 300 characters.';
+  const fieldGuidance = 'Use field "write" for the author’s literal fiction, "prose" for the reply. Never cite an instruction. If no support can be quoted use uncertain.';
+  for (const request of [body, timingBody]) {
+    const sections = request.messages[0].content.split(quotationGuidance);
+    expect(sections).toHaveLength(2);
+    expect(sections[1].startsWith(` ${fieldGuidance}`)).toBe(true);
+  }
 });
 
 test.each(systemPromptVersions)('Director %s teaches the same explicit review route in Writing, Post and Brainstorm', version => {

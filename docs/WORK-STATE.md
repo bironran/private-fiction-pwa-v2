@@ -1,6 +1,6 @@
 # Engineering status
 
-- The Situation marker checks up to three waiting ideas against whole recent retained exchanges. It asks whether a development can still happen naturally in the next reply. An arrival can open a window that persists through a quiet continuation, while an actual deadline, exit or fulfillment can close it. An old opening needs its original evidence through the latest exchange to become fresh again. A shorter witness leaves the prior offer available for review as it ages. Coauthor Post continues creative discussion and reviewable proposals independently.
+- The Situation marker checks up to three waiting ideas against whole recent retained exchanges. It asks whether a development can still happen naturally in the next reply. An arrival can open a window that persists through a quiet continuation, while an actual deadline, exit or fulfillment can close it. Open and closed assessments ask for a short, meaningful excerpt copied exactly, including any Markdown. An old opening needs its original evidence through the latest exchange to become fresh again. A shorter witness leaves the prior offer available for review as it ages. Coauthor Post continues creative discussion and reviewable proposals independently.
 
 - Coauthor prompts give concrete examples of temporary Director techniques in Writing and Brainstorm. Director proposals require review, use the existing replacement rules and stay separate from plot ideas and facts. Diagnostics identifies discarded proposal fields, timing check omissions and local opportunity decisions.
 
@@ -30,6 +30,8 @@
 - Settings keeps v2.1 as the app default and offers v2.2 Beta across stories and generators. Each saved story can have custom prose instructions and an optional, cancellable AI review. Encrypted backups preserve the story instructions, and plain exports omit them. The storage contract advances so older stable readers cannot receive an incompatible direct copy from beta.
 
 ## Verification
+
+On Node 24.19.0, the waiting-idea quotation update passed 29 focused tests and `npm test -- --maxWorkers=1 --testTimeout=30000` with 336 tests passing and one optional benchmark skipped. `npm run build` passed from public files only with `PF_CHANNEL=beta` and a synthetic Drive client ID. Assembled requests preserved the full lifetime text and scene-only prompts. Synthetic checks admitted short exact quotes, quotes with the original Markdown and quotes outside the preferred 20–80 character range. They rejected stripped Markdown while admitting the valid sibling. Live model behavior for this wording is unmeasured.
 
 On Node 24.19.0, the waiting-idea prompt passed `npm test -- --maxWorkers=1 --testTimeout=30000` with 331 tests passing and one optional benchmark skipped. `npm run build` passed with a synthetic Drive client ID, including a separate beta build from public files only. Three mocked Chromium journeys covered scene-only marking, waiting-idea review and Director review. The offline checks cover scene-only budget fallback, timing-only requests, an opening cited from an earlier exchange and a stale quote after a confirmed exit. Live model quality is unmeasured.
 
