@@ -27,11 +27,21 @@ The writer wants the Martian envoy to miss the tension between two humans. In Co
 | --- | --- |
 | [![The writer asks Coauthor to delay the envoy’s reaction.](https://github.com/user-attachments/assets/1c1afdc9-f7c1-4c21-97b6-72eb28f055cf)](https://github.com/user-attachments/assets/1c1afdc9-f7c1-4c21-97b6-72eb28f055cf) | [![The envoy seems unmoved by the tension between the humans.](https://github.com/user-attachments/assets/9bd9099a-d6e9-413c-af5c-a53d8dafc1d1)](https://github.com/user-attachments/assets/9bd9099a-d6e9-413c-af5c-a53d8dafc1d1) |
 
+## Save an idea for the right moment
+
+Ada is at a funeral. You want her to find a parcel under her childhood bed. The next scene might be the drive home. Which moment should bring the idea back?
+
+- Choose **When the situation changes** for the very next scene.
+- Choose **Upcoming situation… → Describe when** for a specific moment, such as “When Ada returns to her childhood bedroom.” The idea can come back even if the scene continues.
+
+In an open story, choose **Brainstorm → Ideas → + Add → Add idea**. Write the discovery in **Idea**, choose its timing and duration, then decide whether to review the match or allow automatic activation. A ready idea can guide a future reply. What happens is still open. See **Guide → Ideas and situations** for the full example.
+
 ## See Private Fiction in action
 
 | Video | What you’ll see |
 | --- | --- |
 | <a href="https://www.youtube.com/watch?v=a-Ooq5RODeE"><img src="public/showcase/writing.webp" width="200" alt="Watch Meet your AI coauthor on YouTube"></a> | **Meet your AI coauthor** · Writing · 1:12<br>Pause the scene to talk with Coauthor, then see how one creative decision shapes the next passage. |
+| <a href="https://www.youtube.com/watch?v=RZmfxCyYjOs"><img src="public/showcase/situations.webp" width="200" alt="Watch Save it for the right moment on YouTube"></a> | **Save it for the right moment** · Ideas and situations · 1:29<br>Save a clue for Ada’s return to her childhood bedroom. Watch it come back without a reminder. |
 | <a href="https://www.youtube.com/watch?v=hWnG1Aa7j6k"><img src="public/showcase/brainstorm.webp" width="200" alt="Watch Explore possibilities together on YouTube"></a> | **Explore possibilities together** · Brainstorm · 1:06<br>Follow a hunch with Coauthor and save a possibility for later. |
 | <a href="https://www.youtube.com/watch?v=VJP6QNtsfYs"><img src="public/showcase/story-builder.webp" width="200" alt="Watch Every story starts somewhere on YouTube"></a> | **Every story starts somewhere** · Story Builder · 1:14<br>Turn a single premise into a world and an opening you both helped shape. |
 | <a href="https://www.youtube.com/watch?v=LAmrR6IonA0"><img src="public/showcase/story-builder-background.webp" width="200" alt="Watch Return to a world you love on YouTube"></a> | **Return to a world you love** · Story Builder + Background · 1:18<br>Bring an established world into the conversation and decide where its story goes next. |
@@ -67,7 +77,9 @@ Keep the vault passphrase and a separate backup. In **Settings → Drive & data*
 
 ## AI providers
 
-Venice is the initial selection. Settings and the Guide also offer OpenRouter, Hugging Face, NanoGPT and Custom (OpenAI-compatible). The NanoGPT preset suggests `z-ai/glm-5.3`. One selection serves Narrative, Coauthor, automatic Memory and Background analysis. Coauthor assesses retained scene breaks in its regular reaction to a passage. If it leaves the assessment open, ordinary delayed Memory can find a missed break while reviewing that passage. Use the Coauthor card to inspect or edit the divider.
+Venice is the initial selection. Settings and the Guide also offer OpenRouter, Hugging Face, NanoGPT and Custom (OpenAI-compatible). The NanoGPT preset suggests `z-ai/glm-5.3`. The same model handles Narrative, Coauthor, situation checks, automatic Memory and Background analysis.
+
+After an eligible generated reply is saved, a separate request runs alongside Coauthor. It checks for a significant situation change and independently considers up to three waiting ideas at a time. Delayed Memory can also find an earlier change. Review or adjust dividers in Coauthor.
 
 For Custom, use the provider’s HTTPS base URL (for example, `https://api.example.com/v1`), exact model ID and API key. The key is bound to the full Chat Completions endpoint, including its path and port. The app shows the destination and asks you to authorize it separately on each device. Drive can sync the encrypted connection settings and key. Approval stays in the browser and can be revoked in Settings. Your endpoint needs a trusted TLS certificate and browser CORS support for POST requests with `Authorization` and `Content-Type`. Check the browser Network and Console tabs and the provider’s CORS policy if the request fails.
 

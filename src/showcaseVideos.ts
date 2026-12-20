@@ -2,8 +2,8 @@ import { environment } from './environment';
 export const showcaseChannelUrl = 'https://www.youtube.com/channel/UCykh7lxqaqxYbytBXPHyNIw/';
 export const showcasePlayerOrigin = 'https://www.youtube-nocookie.com';
 
-type ShowcaseConcept = 'writing' | 'brainstorm' | 'story-builder' | 'story-builder-background';
-type GuideDestination = 'coauthor' | 'brainstorm' | 'generators' | 'foundation';
+type ShowcaseConcept = 'writing' | 'situations' | 'brainstorm' | 'story-builder' | 'story-builder-background';
+type GuideDestination = 'coauthor' | 'ideas' | 'brainstorm' | 'generators' | 'foundation';
 
 export interface ShowcaseVideo {
   concept: ShowcaseConcept;
@@ -33,6 +33,11 @@ export const writingVideo = video({
 
 export const showcaseVideos: readonly ShowcaseVideo[] = [
   writingVideo,
+  video({
+    concept: 'situations', label: 'Ideas and situations', title: 'Save it for the right moment', duration: '1:29',
+    youtubeId: 'RZmfxCyYjOs', guideDestination: 'ideas',
+    description: 'Save a clue for Ada’s return to her childhood bedroom. Watch it come back without a reminder.',
+  }),
   video({
     concept: 'brainstorm', label: 'Brainstorm', title: 'Explore possibilities together', duration: '1:06',
     youtubeId: 'hWnG1Aa7j6k', guideDestination: 'brainstorm',

@@ -41,6 +41,38 @@ async function newEntry(page: Page, title: string, kind = 'story') {
   await expect(page.getByLabel(kind === 'story' ? 'Story draft' : 'Brainstorm draft')).toBeVisible();
 }
 
+test('the preview presents the situation choices and parcel example offline', async ({ page, context }, testInfo) => {
+  await context.route(/https?:\/\/(?!127\.0\.0\.1:4197)/, route => route.abort());
+  await page.goto('/');
+  await context.setOffline(true);
+  const trigger = page.getByRole('button', { name: 'Guide', exact: true });
+  const preview = guide(page);
+  const chapter = 'Ideas and situations';
+  for (const width of [1280, 390, 320]) {
+    await page.setViewportSize({ width, height: 790 });
+    for (const theme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme: theme });
+      await trigger.press('Enter');
+      await preview.getByRole('button', { name: chapter, exact: true }).press('Enter');
+      await expect(preview.getByRole('heading', { name: chapter })).toBeFocused();
+      const list = preview.getByRole('list').filter({ hasText: 'When the situation changes' });
+      await expect(list.getByRole('listitem')).toHaveCount(6);
+      await expect(list.getByText('Upcoming situation… → Describe when', { exact: true })).toBeVisible();
+      const example = preview.locator('.guide-example');
+      await expect(example.getByRole('heading', { name: 'Try it with a hidden parcel' })).toBeVisible();
+      await expect(example.getByText('When Ada returns to her childhood bedroom.', { exact: false })).toBeVisible();
+      await expect(example.getByText('Activate automatically when this condition is met', { exact: true })).toBeVisible();
+      await example.scrollIntoViewIfNeeded();
+      expect(await preview.locator('.guide-content').evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath(`ideas-preview-${width}-${theme}.png`) });
+      await preview.getByRole('button', { name: 'Contents', exact: true }).press('Enter');
+      await expect(preview.getByRole('heading', { name: 'Private Fiction Guide' })).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(trigger).toBeFocused();
+    }
+  }
+});
+
 test('onboarding saves only the chosen connection, keeps drafts on Back, and preserves theme through a save retry', async ({ page }) => {
   const calls: { url: string; authorization?: string; body: Record<string, unknown> }[] = [];
   await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/, async route => {
@@ -464,7 +496,7 @@ test.describe('phone-width Guide', () => {
     await expect(form.getByRole('status', { name: 'Drive status' })).toContainText('offline');
     await expect(form.getByRole('button', { name: 'Connect Google Drive' })).toBeDisabled();
     await press(page, 'Next');
-    for (const heading of ['Writing your story', 'Meet your Coauthor', 'Ideas', 'Brainstorm', 'Foundation and memory', 'POV and agency']) {
+    for (const heading of ['Writing your story', 'Meet your Coauthor', 'Ideas and situations', 'Brainstorm', 'Foundation and memory', 'POV and agency']) {
       await expect(form.getByRole('heading', { name: heading, exact: true })).toBeVisible();
       if (heading === 'Writing your story') {
         const edit = form.getByRole('heading', { name: 'Revise the last reply' });
@@ -473,6 +505,12 @@ test.describe('phone-width Guide', () => {
         for (const label of ['Revise', 'Edit', 'Retry', 'direct edit', 'Remove', 'Edit turn']) {
           await expect(form.getByText(label, { exact: true })).toBeVisible();
         }
+      }
+      if (heading === 'Ideas and situations') {
+        const example = form.locator('.guide-example');
+        await expect(example.getByRole('heading', { name: 'Try it with a hidden parcel' })).toBeVisible();
+        await expect(example.getByText('Upcoming situation… → Describe when', { exact: true })).toBeVisible();
+        await expect(form.getByText('Starts with the next reply', { exact: true })).toBeVisible();
       }
       if (heading === 'Meet your Coauthor') {
         await expect(form.getByText(/use the revision box and keep your Coauthor draft/)).toBeVisible();
@@ -487,6 +525,9 @@ test.describe('phone-width Guide', () => {
     await menu(page).tap();
     await capture('story-menu-light-320');
     await press(page, 'Guide');
+    await press(page, 'Ideas and situations');
+    await expect(guide(page).getByRole('heading', { name: 'Try it with a hidden parcel' })).toBeVisible();
+    await press(page, 'Contents');
     await press(page, 'POV and agency');
     const link = guide(page).getByRole('button', { name: 'Alternating first person — Fixed AI character' });
     await expect.poll(async () => (await link.boundingBox())?.height).toBeGreaterThanOrEqual(44);

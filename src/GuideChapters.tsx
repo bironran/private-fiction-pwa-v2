@@ -5,7 +5,7 @@ import { VoiceExampleLink } from './VoiceExamples';
 export const chapters = [
   { id: 'writing', title: 'Writing your story', icon: 'pencil' },
   { id: 'coauthor', title: 'Meet your Coauthor', icon: 'conversation' },
-  { id: 'ideas', title: 'Ideas', icon: 'bulb' },
+  { id: 'ideas', title: 'Ideas and situations', icon: 'bulb' },
   { id: 'brainstorm', title: 'Brainstorm', icon: 'conversation' },
   { id: 'foundation', title: 'Foundation and memory', icon: 'book' },
   { id: 'pov', title: 'POV and agency', icon: 'users' },
@@ -41,28 +41,45 @@ export function GuideChapter({ chapter, existingMaterial }: { chapter: number; e
         <p><strong>Coauthor</strong><br />Perhaps Mara notices a second cup of coffee, still warm. That creates tension without revealing too much.</p>
       </div>
       <p><strong>Discuss</strong> sends your message without advancing the story. To use your direction for the next passage, leave it in the Coauthor composer and submit the Story composer with <strong>Discuss and write</strong>, <strong>Discuss and instruct</strong> or <strong>Discuss and continue</strong>. This uses your direction without a separate discussion request. In <strong>Revise</strong>, <strong>Edit</strong> and <strong>Retry</strong> use the revision box and keep your Coauthor draft in its own composer.</p>
-      <p>A situation changes when the story moves far enough that the current writing direction may no longer fit. A change of place alone can still be part of the same situation.</p>
+      <h4>Recognize a change of scene</h4>
+      <p>A situation changes when the story moves far enough that the current writing direction may no longer fit. An argument can continue through a doorway. Later, a character left alone in that same room might begin a new situation. See <strong>Ideas and situations</strong> to bring back a saved idea at either moment.</p>
       <p>After an eligible saved reply, one small additional call to your selected model looks for the most significant change across your Write contribution and the reply. One valid change adds a divider and a <strong>Situation changed</strong> card. If several suggestions arrive, use <strong>Review situation changes</strong> to view their starts, select one, and choose <strong>Confirm change</strong>, or choose <strong>Dismiss all</strong>. You can keep writing during review. Use the arrow keys to move between radio choices and Enter on View or Back to Coauthor. Consecutive turns can each have a change.</p>
       <p>If delayed Memory finds an earlier change, Coauthor links back to the original passage. Use <strong>View in story</strong> and <strong>Back to Coauthor</strong> to check its position. <strong>Adjust</strong> moves or names a change, and <strong>Undo</strong> reverses a recent decision while its saved basis still matches.</p>
       <p>Use <strong>Mark a change here</strong> in Coauthor actions whenever you want to place a boundary. Open <strong>Memory → Remembered details → Situations</strong> to revisit ranges, review suggestions or summaries, plan a future situation or discuss a retained passage.</p>
       <p>Use <strong>Coauthor personality</strong> to customize how Coauthor speaks and suggests ideas.</p>
     </>;
     case 2: return <>
-      <p>Ideas are possibilities for your story. Add your own or let Coauthor suggest them.</p>
-      <p>If you say “Remember that one” after two suggestions, Coauthor may ask which you meant. Name the idea in your reply and check its card to see whether it needs review or has been saved.</p>
+      <p>Save a possibility while it’s fresh. You can put it away, keep writing and let Coauthor bring it back when the time is right. An active idea can guide a reply. The story can still surprise you.</p>
+      <h4>When should an idea come back?</h4>
+      <p>In an open story, go to <strong>Brainstorm → Ideas → + Add → Add idea</strong>. Use <strong>Activate</strong> to set the start.</p>
+      <ul>
+        <li><strong>Now</strong> lets the idea guide upcoming writing.</li>
+        <li><strong>When the situation changes</strong> means the next confirmed situation change, wherever the story goes.</li>
+        <li><strong>Upcoming situation… → Describe when</strong> waits for something you can recognize in the writing. It can happen within the same scene.</li>
+        <li>For a named plan, choose <strong>Upcoming situation…</strong> and select the plan or <strong>New planned situation…</strong>. It waits for a situation linked to that plan.</li>
+        <li><strong>Later in this situation</strong> and <strong>Later in the story</strong> let Coauthor suggest a time for you to review.</li>
+        <li><strong>Someday / Maybe</strong> keeps the idea until you choose to use it.</li>
+      </ul>
       <div className="card guide-example">
-        <p>The second cup of coffee belongs to someone Mara thought had disappeared.</p>
-        <p><small>3 turns · Use now / Save for later / Dismiss</small></p>
+        <h4>Try it with a hidden parcel</h4>
+        <p>Ada is still at the funeral. You want to save a discovery for her childhood bedroom. The next scene might be the drive home.</p>
+        <p>Choose <strong>Upcoming situation… → Describe when</strong>.</p>
+        <p><strong>When should Coauthor suggest this?</strong><br />When Ada returns to her childhood bedroom.</p>
+        <p><strong>Idea</strong><br />Ada finds a parcel under the bed. She recognizes the handwriting.</p>
+        <p>Set <strong>Active for</strong> to <strong>3 turns</strong>. Leave the box unchecked for review, or check <strong>Activate automatically when this condition is met</strong> after editing. Choose <strong>Save idea</strong> and return to Writing.</p>
+        <p>At the front door, the idea waits. Upstairs, Ada sits on her old bed. There’s still time to find the parcel. Look in Coauthor for the idea before you choose <strong>Continue</strong>.</p>
       </div>
-      <p><strong>Now</strong> ideas can guide upcoming passages within their chosen timeline. The story can still develop in another direction.</p>
-      <p><strong>Later</strong> holds possibilities for the future without steering the current narrative.</p>
-      <p>Choose when to <strong>Activate</strong> an idea. Under <strong>Upcoming situation…</strong>, pick or create a planned situation, or choose <strong>Describe when</strong>. Describe something you could recognize in the writing, such as “When the inspector begins examining the shipment records.” Put what you want to happen in the idea itself. After a reply is saved, Private Fiction checks up to three waiting ideas against the recent story. An idea can match while the same situation continues. Ideas take turns being checked, so a brief opening may pass before an idea comes up.</p>
-      <p>When an opening appears, choose <strong>Use now</strong> to guide future writing. <strong>Keep waiting</strong> skips this occurrence until it ends and the condition comes around again. Choose <strong>Ask again</strong> in Ideas to return it to the rotation. <strong>Dismiss</strong> moves the idea to <strong>Someday / Maybe</strong>, where it stays available for manual use. You can choose Use now whenever you want the idea to guide future writing.</p>
-      <p>You review matches by default. To allow a future reply to use a fresh match, check <strong>Activate automatically when this condition is met</strong> in the idea editor. <strong>Keep waiting</strong> can stop it before you send. A check that finishes after you start writing can only guide a later request. Copies and imports ask first for described conditions. You can turn automatic activation back on in the new story. Named plans and the next situation change have their own scheduling controls.</p>
+      <h4>Review or let it start</h4>
+      <p>By default, a described match comes to you for review. Choose <strong>Use now</strong> to guide future writing. Choose <strong>Keep waiting</strong> to skip this opening. Skipping turns off automatic use for this condition. <strong>Ask again</strong> in Ideas resumes checking. <strong>Dismiss</strong> moves the idea to Someday / Maybe.</p>
+      <p>For the next change or a named plan, look for <strong>Activate automatically when the situation begins</strong>. Editing an idea, its timing or its duration can clear your permission. Check the box again if you still want it. Copies and imports ask first for described conditions.</p>
+      <p><strong>Starts with the next reply</strong> means the idea is ready. It counts as used when a reply that included it is saved. A check that finishes after you send can only guide later writing.</p>
+      <p>After an eligible generated reply is saved, Private Fiction checks up to three waiting ideas. They take turns. A brief chance can pass, and discussing a future visit alone won’t trigger it. In Ideas, choose <strong>Activate early</strong> for a scheduled idea that’s still waiting. Use <strong>Reactivate</strong> to bring back an ended or completed idea.</p>
+      <h4>Keep track of suggestions</h4>
+      <p>Coauthor can suggest ideas too. If “Remember that one” could mean two things, name the one you want and check its card. <strong>Schedule for the next change</strong> approves that start in advance. <strong>Save for when this happens</strong> keeps a suggestion for review.</p>
+      <p>Check <strong>Later</strong> for waiting ideas, <strong>Now</strong> for active ones and <strong>Done</strong> for completed or retired ones. <strong>Active for</strong> also offers <strong>Until the situation changes</strong> and <strong>Until I deactivate it</strong>.</p>
+      <p>An unresolved change can hold a start. If you see <strong>Review timing</strong>, check whether the intended situation has already passed. See <strong>Meet your Coauthor</strong> for how to review, adjust or mark a change in Story.</p>
+      <h4>Direct the writing</h4>
       <p>Ask Coauthor “For the next few turns, can we keep the answers short and let pauses carry the tension?” or use <strong>+ Add → Add director instructions</strong>. Coauthor’s Director proposals open for review in Writing and Brainstorm. You choose the wording and duration. One direction can be active at a time. A successor replaces the earlier direction when it takes effect. Use <strong>Next reply</strong> for a single response and <strong>Foundation</strong> for lasting guidance.</p>
-      <p>Writing proposals show the suggested start and duration. Choose <strong>Schedule for the next change</strong> to approve that start in advance. <strong>Save for when this happens</strong> keeps an idea for review. A scheduled idea shows <strong>Starts with the next reply</strong> when it is ready. An earlier review can hold a scheduled start. If the first successor has already ended, choose <strong>Review timing</strong>. An idea is used only when a reply that includes it is saved.</p>
-      <p><strong>Done</strong> holds completed or retired ideas.</p>
-      <p>Set <strong>Active for</strong> to 3 turns, Until the situation changes or Until I deactivate it. You can accept or dismiss Writing suggestions, and edit, activate or retire saved ideas.</p>
     </>;
     case 3: return <>
       <p>Explore the bigger picture with Coauthor without advancing the story. Develop plotlines, characters and possible endings.</p>
