@@ -1,3 +1,4 @@
+import { creativeVocabularyGuidance } from './creativeVocabulary';
 import { situationMarkerPacket } from './situationMarker';
 import type { ClosingEvidence, SceneCheck } from './scenes';
 import { activeIdeas as selectedActiveIdeas, directorSample } from './ideaTiming';
@@ -5,7 +6,7 @@ import { creativeBackground, historicalBackgroundGuide, type BackgroundCoverage 
 import { clipReading, coverageFor, readingMaterial, requestTokens, type BriefCandidate } from './background';
 import { adaptedStory, earlierDirections } from './sourceAdaptation';
 import { fallbackBackgroundInputBudget } from './provider';
-import { anchorText, ideaScopes, latest, memoryForPrompt, summaryDiscussion, summaryUsesBackground, type Derived, type Drafts, type Idea, type Message, type Partnership, type Source, type Task } from './domain';
+import { anchorText, ideaScopes, latest, memoryForPrompt, summaryDiscussion, summaryUsesBackground, type Derived, type Drafts, type Idea, type Message, type Model, type Partnership, type Source, type Task } from './domain';
 import { scopeNames, thresholdWording, type PostGate } from './participation';
 import { betaCharacterCreation, betaCharacterPortrayal, resolveSystemPromptVersion, savedWritingInstructions, type SystemPromptVersion } from './writingPrompts';
 
@@ -253,7 +254,7 @@ function participationInstructions(gate: PostGate) {
 export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Source, derived: Derived, input?: Drafts['retry'], current?: Message, extra?: unknown,
   context?: { post?: PostGate; observation?: string; revision?: EditorialRequest; revisionTurn?: string; currentViewpoint?: string; briefCandidate?: BriefCandidate;
     adaptationDiscussion?: { coverage: string; sections: { title: string; text: string }[] }; backgroundBudget?: number; characterBackground?: boolean;
-    systemPromptVersion?: SystemPromptVersion }): Packet {
+    systemPromptVersion?: SystemPromptVersion; model?: Model }): Packet {
   if (task === 'situation-marker') return situationMarkerPacket(source, derived, source.turns.at(-1), context?.backgroundBudget).packet;
   const version = context?.systemPromptVersion ?? resolveSystemPromptVersion(undefined);
   const instructions = task === 'narrative' && source.kind === 'story' ? savedWritingInstructions(source.writingInstructions) : undefined;
@@ -441,6 +442,8 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
     }
   }
   if (task === 'narrative' || task === 'post' || task === 'discuss' || task === 'brainstorm') {
+    const guidance = creativeVocabularyGuidance(context?.model);
+    if (guidance) system += ' ' + guidance;
     const budget = context?.backgroundBudget ?? fallbackBackgroundInputBudget;
     if (context?.revision?.action === 'edit' && context.revision.earlierAttempts?.length &&
         requestTokens(JSON.stringify(prepared(system, data).messages)) + (source.background?.length ? 768 : 80) > budget) {

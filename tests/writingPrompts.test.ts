@@ -1,11 +1,15 @@
+import 'fake-indexeddb/auto';
 import { createHash } from 'node:crypto';
 import { expect, test } from 'vitest';
-import { newBackgroundPart } from '../src/background';
+import { newBackgroundPart, requestTokens } from '../src/background';
 import { studyBackground } from '../src/backgroundPrompts';
-import { emptyDerived, initialGlobals, newSource, type Drafts, type Message } from '../src/domain';
+import { emptyDerived, id, initialGlobals, newSource, type Activity, type Drafts, type Message, type Model } from '../src/domain';
 import { postGate } from '../src/participation';
 import { packet, projectSuggestionRequest, type EditorialRequest } from '../src/prompts';
-import { wire } from '../src/provider';
+import { createCompletion, wire } from '../src/provider';
+import { creativeVocabularyGuidance } from '../src/creativeVocabulary';
+import { activityKey, LocalDatabase, Repository } from '../src/repository';
+import { Session } from '../src/session';
 import { decodeInstructionAdvice, instructionAnalysisPacket } from '../src/instructionAnalysis';
 import { candidatePacket, extractionPacket, planAdaptation, prepareCollection } from '../src/sourceAdaptation';
 import { longWritingInstructions, resolveSystemPromptVersion, savedWritingInstructions, type SystemPromptVersion } from '../src/writingPrompts';
@@ -25,11 +29,11 @@ const contribution: NonNullable<Drafts['retry']> = { operation: 'task', input: '
 const author: Message = { id: 'author', kind: 'author', text: 'How should the neighbor sound?', at: 1 };
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
-async function serializedPackets(source = makeStory(), version?: SystemPromptVersion) {
+async function serializedPackets(source = makeStory(), version?: SystemPromptVersion, model?: Model) {
   const derived = emptyDerived();
   const messages = (task: Task, input?: Drafts['retry'], revision?: EditorialRequest) =>
     wire(settings.model, task, packet(task, source, derived, input, author, undefined,
-      { revision, post: postGate(source, 2, author), systemPromptVersion: version }).messages);
+      { revision, post: postGate(source, 2, author), systemPromptVersion: version, model }).messages);
   const baseline: Record<string, unknown> = {
     narrative: messages('narrative', contribution),
     continue: messages('narrative', { ...contribution, input: '' }),
@@ -38,7 +42,7 @@ async function serializedPackets(source = makeStory(), version?: SystemPromptVer
     post: messages('post'), discuss: messages('discuss'), brainstorm: messages('brainstorm'), summary: messages('summary'),
     names: messages('foundation'), memory: messages('memory'),
     generator: wire(settings.model, 'brainstorm', packet('brainstorm', { ...source, kind: 'project' }, derived, undefined,
-      { ...author, text: projectSuggestionRequest }, undefined, { systemPromptVersion: version }).messages),
+      { ...author, text: projectSuggestionRequest }, undefined, { systemPromptVersion: version, model }).messages),
   };
   await studyBackground(source, '', 24_000, async ({ messages, background }, decode) => {
     const stage = background!.stage!;
@@ -231,4 +235,82 @@ test('advisor replies require complete JSON and a valid actionable review', () =
     JSON.stringify({ ...clear, steps: [] }), JSON.stringify({ ...fit, proposedSettings: {} }),
     JSON.stringify(adjust).slice(0, -1), '{verdict:"fit",summary:"Use dry humor.",suggestion:null,steps:[]}',
   ]) expect(() => decodeInstructionAdvice(invalid)).toThrow();
+});
+
+test('creative vocabulary guidance matches the exact supported Gemma provider aliases', () => {
+  const venice: Model = { provider: 'venice', id: 'google-gemma-4-31b-it' };
+  const guidance = creativeVocabularyGuidance(venice);
+  expect(guidance).toMatch(/“clinical” or “clinically” figuratively/);
+  expect(guidance).toContain('Follow explicit author wording requests');
+  expect(guidance).toContain('wording that must remain exact');
+  expect(creativeVocabularyGuidance({ provider: 'openrouter', id: 'google/gemma-4-31b-it' })).toBe(guidance);
+  expect(creativeVocabularyGuidance({ provider: 'huggingface', id: 'google/gemma-4-31B-it' })).toBe(guidance);
+  for (const model of [
+    { ...venice, id: 'google-gemma-4-26b-a4b-it' },
+    { ...venice, id: 'google-gemma-4-31b-it-preview' },
+    { ...venice, id: 'e2ee-gemma-4-31b' },
+    { provider: 'openrouter', id: venice.id },
+    { provider: 'nanogpt', id: 'z-ai/glm-5.3' },
+  ] satisfies Model[]) expect(creativeVocabularyGuidance(model)).toBeUndefined();
+});
+
+test.each(['2.1', '2.2'] as const)('Gemma vocabulary changes only creative system prompts in v%s', async version => {
+  const source = { ...makeStory(), writingInstructions: '  Keep the exact phrase “clinically neat” if quoted.\n' };
+  const model: Model = { provider: 'venice', id: 'google-gemma-4-31b-it' };
+  const other: Model = { provider: 'venice', id: 'deepseek-v4-flash' };
+  const guidance = creativeVocabularyGuidance(model)!;
+  const baseline = await serializedPackets(source, version);
+  expect(await serializedPackets(source, version, other)).toEqual(baseline);
+  const actual = await serializedPackets(source, version, model);
+  const creative = ['narrative', 'continue', 'retry', 'edit', 'discuss', 'post', 'brainstorm', 'generator'];
+  for (const [name, value] of Object.entries(actual)) {
+    const { messages, ...options } = value as ReturnType<typeof wire>;
+    const { messages: original, ...originalOptions } = baseline[name] as ReturnType<typeof wire>;
+    expect(options, name).toEqual(originalOptions);
+    expect(messages[1], name).toEqual(original[1]);
+    expect(messages[0].content.split(guidance).length, name).toBe(creative.includes(name) ? 2 : 1);
+    expect(messages[0].content.replace(' ' + guidance, ''), name).toBe(original[0].content);
+  }
+  expect(JSON.parse((actual.edit as ReturnType<typeof wire>).messages[1].content).writingInstructions).toBe(source.writingInstructions);
+  const marker = (selected: Model) => packet('situation-marker', source, emptyDerived(), undefined, undefined, undefined,
+    { model: selected, systemPromptVersion: version });
+  expect(marker(model)).toEqual(marker(other));
+});
+
+test.each(['2.1', '2.2'] as const)('Gemma v%s preview and diagnostics count the dispatched creative guidance', async systemPromptVersion => {
+  const local = await LocalDatabase.open(id());
+  const repo = await Repository.create(local, 'synthetic vocabulary test');
+  let sent: ReturnType<typeof wire> | undefined;
+  let instructionReview: ReturnType<typeof wire> | undefined;
+  const complete = createCompletion(async (_url, init) => {
+    const body = JSON.parse(String(init?.body)) as ReturnType<typeof wire>;
+    if (body.stream) sent = body;
+    const analysis = Object.hasOwn(JSON.parse(body.messages[1].content), 'draft');
+    if (analysis) instructionReview = body;
+    const content = analysis ? '{"verdict":"fit","summary":"Quiet fits.","suggestion":null,"steps":[]}'
+      : body.stream ? 'The cup stayed where she had left it.' : '{"reply":"","sceneCuts":[]}';
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
+  });
+  const session = new Session(repo, await repo.globals(), await repo.read<Activity>(activityKey), complete);
+  try {
+    const model: Model = { provider: 'openrouter', id: 'google/gemma-4-31b-it' };
+    await session.settings({ ...session.snapshot.globals.settings, model, systemPromptVersion, keys: { openrouter: 'synthetic-preview-key' } });
+    await session.create('The empty cup', 'story', source => ({ ...source, writingInstructions: 'Leave silences intact.', foundation: 'Mara runs a hotel desk.' }));
+    await session.analyzeWritingInstructions(session.snapshot.source!.id, 'Keep the pauses.', new AbortController().signal);
+    expect(instructionReview?.model).toBe(model.id);
+    expect(instructionReview?.messages[0].content).not.toContain(creativeVocabularyGuidance(model));
+    session.draft('story', 'Keep the cup in view.');
+    const preview = session.requestEstimate();
+    await session.sendNarrative();
+    expect(sent).toBeDefined();
+    expect(sent!.model).toBe(model.id);
+    expect(sent!.messages[0].content.split(creativeVocabularyGuidance(model)!).length).toBe(2);
+    expect(preview?.estimatedTokens).toBe(requestTokens(JSON.stringify(sent!.messages)));
+    const trace = session.diagnostics.list().find(trace => trace.task === 'narrative');
+    expect(trace?.request).toEqual(sent);
+    expect(trace?.estimatedInput).toBe(requestTokens(JSON.stringify(sent)));
+  } finally {
+    await session.lock();
+    local.db.close();
+  }
 });

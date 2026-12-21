@@ -50,7 +50,7 @@ export function previewRequest({ source, derived, drafts, settings, workspace, o
     const model = resolveModel(settings, task);
     const built = packet(task, scoped, derived, input, author ? { id: 'preview', kind: 'author', text: author, at: 0 } : undefined, undefined, {
       revision, revisionTurn: revision && target?.id, observation: revision ? undefined : observation, currentViewpoint: viewpoint,
-      systemPromptVersion: settings.systemPromptVersion, backgroundBudget: backgroundInputBudget(model, task),
+      systemPromptVersion: settings.systemPromptVersion, model, backgroundBudget: backgroundInputBudget(model, task),
     });
     const data = JSON.parse(built.messages[1].content);
     const rows = Object.entries(categories).map(([label, keys]) => ({

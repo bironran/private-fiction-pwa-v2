@@ -2814,7 +2814,7 @@ export class Session {
     call.custom = Boolean(custom);
     const redact = (text: string) => this.diagnostics.redact(text, [...this.providerSecrets, key]);
     const candidate = this.state.backgroundCandidate;
-    const context = { ...participation, backgroundBudget: backgroundInputBudget(model, task),
+    const context = { ...participation, model, backgroundBudget: backgroundInputBudget(model, task),
       systemPromptVersion: call.systemPromptVersion,
       ...(task === 'discuss' || task === 'brainstorm' ? { currentViewpoint: this.selectedViewpoint(source),
         briefCandidate: this.discussingCandidate === candidate?.id ? candidate : undefined,

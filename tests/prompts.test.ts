@@ -394,7 +394,7 @@ test('request previews keep their ordinary task and Memory retains its position 
     const preview = previewRequest({ source, derived: emptyDerived(), drafts: emptyDrafts(), settings, workspace, viewpoint: '' });
     const task = workspace === 'writing' ? 'discuss' : workspace ?? 'narrative';
     const draft = task === 'narrative' ? { ...input, input: '', pov: '' } : undefined;
-    const ordinary = packet(task, source, emptyDerived(), draft, undefined, undefined, { currentViewpoint: '' });
+    const ordinary = packet(task, source, emptyDerived(), draft, undefined, undefined, { currentViewpoint: '', model: settings.model });
     expect(preview).toMatchObject({ task, omitted: [], estimatedTokens: requestTokens(JSON.stringify(ordinary.messages)) });
   }
   const withCheck = packet('memory', source, emptyDerived(), undefined, undefined, extra);

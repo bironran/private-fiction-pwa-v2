@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, test, vi } from 'vitest';
 import { estimatedTokens } from '../src/background';
+import { creativeVocabularyGuidance } from '../src/creativeVocabulary';
 import { id, type Activity, type Proposal, type Task } from '../src/domain';
 import { createCompletion, type Completion, type wire } from '../src/provider';
 import { activityKey, derivedKey, LocalDatabase, Repository } from '../src/repository';
@@ -152,8 +153,11 @@ test.each(scenarios)('$task with $length context admits an intercepted response 
     const trace = session.diagnostics.list().find(item => item.task === scenario.task)!;
     expect(trace).toMatchObject({ outcome: 'admitted', response, omitted: [] });
     if (scenario.length === 'long') {
-      expect(estimatedTokens(system + user)).toBeGreaterThan(13_000);
-      expect(estimatedTokens(system + user)).toBeLessThan(scenario.task === 'post' ? 21_500 : 21_000);
+      const vocabulary = creativeVocabularyGuidance(settings.model)!;
+      expect(system.split(vocabulary)).toHaveLength(2);
+      const baselineContext = estimatedTokens(system.replace(' ' + vocabulary, '') + user);
+      expect(baselineContext).toBeGreaterThan(13_000);
+      expect(baselineContext).toBeLessThan(scenario.task === 'post' ? 21_500 : 21_000);
       expect(trace.background).toMatchObject({ complete: true, supplied: 83, total: 83, omittedBriefSections: 0, excludedBriefSections: 0 });
       expect(data.backgroundBrief.sections).toHaveLength(2);
       expect(data.writingDiscussion.concat(data.workingDiscussion ?? [])).toContainEqual(expect.objectContaining({ text: expect.stringContaining('doubts the spring trade figures') }));

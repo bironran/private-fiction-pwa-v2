@@ -1,5 +1,7 @@
 # Engineering status
 
+- Gemma 4 31B Instruct receives vocabulary guidance in creative requests in both prompt versions. It asks for specific descriptions where the model tended to reach for figurative “clinical” or “clinically,” while honoring exact author wording, quotations and medical usage. The resolved model selects the guidance during prompt construction, so estimates and dispatch include the same text.
+
 - The Situation marker checks up to three waiting ideas against whole recent retained exchanges. It asks whether a development can still happen naturally in the next reply. An arrival can open a window that persists through a quiet continuation, while an actual deadline, exit or fulfillment can close it. Open and closed assessments ask for a short, meaningful excerpt copied exactly, including any Markdown. An old opening needs its original evidence through the latest exchange to become fresh again. A shorter witness leaves the prior offer available for review as it ages. Coauthor Post continues creative discussion and reviewable proposals independently.
 
 - Coauthor prompts give concrete examples of temporary Director techniques in Writing and Brainstorm. Director proposals require review, use the existing replacement rules and stay separate from plot ideas and facts. Diagnostics identifies discarded proposal fields, timing check omissions and local opportunity decisions.
@@ -32,6 +34,8 @@
 - Settings keeps v2.1 as the app default and offers v2.2 Beta across stories and generators. Each saved story can have custom prose instructions and an optional, cancellable AI review. Encrypted backups preserve the story instructions, and plain exports omit them. The storage contract advances so older stable readers cannot receive an incompatible direct copy from beta.
 
 ## Verification
+
+Matched live Venice requests used synthetic fiction and the app’s native creative paths. Across 20 unprimed comparisons per arm, unwanted usage fell from 10 instances in eight responses to one instance in one response with corrective guidance. Structured idea counts stayed comparable. This measures behavior on the selected fixtures. Node 24.19.0 passed the build, 341 offline tests with one optional benchmark skipped, and all 75 intercepted Chromium journeys. The prompt checks cover both versions, exact model matching, review and extraction boundaries, and request estimates against dispatch and Diagnostics.
 
 The Guide and README update passed the Node 24.19.0 build, 336 offline tests with one optional benchmark skipped, and 16 focused Chromium journeys with intercepted services and a synthetic Drive client ID. The checks cover the offline preview before setup, onboarding and saved-vault use, the four existing video entries, both interactive demos, and situation review and idea matching. The preview was checked at desktop, 390 px and 320 px in both themes.
 
