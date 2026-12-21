@@ -31,12 +31,29 @@ test('front-page information links open the public pages offline', async ({ page
   await page.screenshot({ path: testInfo.outputPath('front-page-light.png') });
 
   await context.setOffline(true);
-  for (const [link, heading] of [['About', 'About Private Fiction'], ['Privacy Policy', 'Privacy Policy'], ['Terms of Usage', 'Terms of Service']]) {
-    await page.getByRole('contentinfo').getByRole('link', { name: link, exact: true }).click();
+  for (const [path, link, heading] of [
+    ['about', 'About', 'About Private Fiction'],
+    ['privacy', 'Privacy Policy', 'Privacy Policy'],
+    ['terms', 'Terms of Usage', 'Terms of Service'],
+  ]) {
+    const footerLink = page.getByRole('contentinfo').getByRole('link', { name: link, exact: true });
+    await expect(footerLink).toHaveAttribute('href', '/' + path);
+    await footerLink.click();
+    await expect(page).toHaveURL(new RegExp(`/${path}$`));
+    await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
+    await page.goto(`/${path}/?fixture=1#section`);
+    await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
+    await page.goto(`/info/${path}.html`);
     await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
     await page.getByRole('link', { name: 'Open Private Fiction' }).click();
     await expect(page.getByRole('heading', { name: 'Private Fiction', exact: true })).toBeVisible();
   }
+  await page.getByRole('contentinfo').getByRole('link', { name: 'About' }).click();
+  await page.getByRole('navigation').getByRole('link', { name: 'Terms of Service' }).click();
+  await expect(page).toHaveURL(/\/terms$/);
+  await page.getByRole('navigation').getByRole('link', { name: 'Privacy Policy' }).click();
+  await expect(page).toHaveURL(/\/privacy$/);
+  await expect(page.getByRole('heading', { name: 'Privacy Policy', exact: true })).toBeVisible();
 });
 
 test('create and unlock show the build instant in local time and UTC, including offline', async ({ page, context }, testInfo) => {

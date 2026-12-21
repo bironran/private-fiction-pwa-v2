@@ -13,7 +13,11 @@ npm run preview
 
 The `dist/` directory is a static site. The checked-in `firebase.json` includes the app shell fallback, cache headers, and content security policy. If hosting elsewhere, preserve the equivalent security and routing behavior and verify OAuth, service worker updates, offline behavior and privacy-information links. For optional showcase playback the policy allows `https://www.youtube-nocookie.com` in `frame-src`. The player uses an origin-only referrer. The parent app needs no additional video origins for scripts, images or fetches. For direct provider connections the policy uses `connect-src 'self' https:` and retains the other directives. The Custom approval is enforced in the app. The browser policy permits HTTPS requests from page scripts. A Custom provider still needs to allow the app origin and its request headers through CORS.
 
-For an independent public site, update the absolute URLs in `public/sitemap.xml` and `public/robots.txt` to use your own domain before building. Serve both files at the site root and make sure the listed pages resolve.
+Serve `/about`, `/privacy` and `/terms`, including their trailing-slash variants, by internally rewriting each to its matching static file (`/info/about.html`, `/info/privacy.html` and `/info/terms.html`) ahead of the SPA fallback to `/index.html`. Keep the static files and `/info/info.css` directly accessible. The included Firebase configuration and Vite dev and preview servers already serve these routes. A secondary beta build uses the same paths under `/beta/`.
+
+For an independent public site, set the optional build environment variable to your site's origin, for example `PF_SITE_ORIGIN=https://fiction.example npm run build`. The root build then embeds absolute canonical URLs for the homepage and three information pages. Supply only the scheme, host and optional port. Builds with the variable unset and beta builds omit canonical links. Serve the resulting build at the configured origin.
+
+Update the absolute URLs in `public/sitemap.xml` and `public/robots.txt` to use your own domain before building for public hosting. Serve both files at the site root and make sure all four sitemap URLs resolve.
 
 If adapting to your own Firebase Hosting project, set up your own CLI authentication and site:
 
@@ -25,3 +29,4 @@ npx firebase-tools deploy --only hosting:v2-live --project YOUR_PROJECT_ID
 These are examples for an independent site, not commands to deploy the official service. Review the configuration and public contact/verification metadata for your own deployment; do not claim ownership of the official domain. Do not reuse official credentials, domain verification, or a previous private project's environment. For the official maintainer, production configuration and operational runbooks are kept outside public Git. Contributors do not need them.
 
 The build binds its URL base and vault environment together. Use the default root build for a single installation. A secondary build uses its own base for its manifest, assets, information pages and worker scope. Serve each build at its configured base and route requests for that base to its own files.
+If you host a beta build, serve `X-Robots-Tag: noindex` for `/beta` and its descendants.

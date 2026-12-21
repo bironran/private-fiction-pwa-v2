@@ -237,7 +237,7 @@ test('retained root and beta run independently, respect copy compatibility, and 
     expect.objectContaining({ id: '/', start_url: '/', icon: '/icon-192.png' }),
     { id: '/beta/', scope: '/beta/', start_url: '/beta/', icon: '/beta/icon-192.png' },
   ]);
-  expect(await page.getByRole('link', { name: 'Privacy Policy' }).getAttribute('href')).toBe('/beta/info/privacy.html');
+  expect(await page.getByRole('link', { name: 'Privacy Policy' }).getAttribute('href')).toBe('/beta/privacy');
   expect(await page.evaluate(() => caches.keys())).toEqual(expect.arrayContaining([
     'private-fiction-v2-shell-retained-fixture', expect.stringMatching(/^private-fiction-v2-beta-shell-/),
   ]));

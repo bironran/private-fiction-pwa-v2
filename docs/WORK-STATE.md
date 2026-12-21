@@ -1,5 +1,7 @@
 # Engineering status
 
+- The public shell and three information pages have distinct titles and descriptions. Builds with a configured site origin embed canonical URLs for the homepage and the three clean information paths. The clean paths and existing HTML aliases use the same precached pages offline. See the [self-hosting guide](deploy/README.md) for the origin setting and route mappings.
+
 - Gemma 4 31B Instruct receives vocabulary guidance in creative requests in both prompt versions. It asks for specific descriptions where the model tended to reach for figurative “clinical” or “clinically,” while honoring exact author wording, quotations and medical usage. The resolved model selects the guidance during prompt construction, so estimates and dispatch include the same text.
 
 - The Situation marker checks up to three waiting ideas against whole recent retained exchanges. It asks whether a development can still happen naturally in the next reply. An arrival can open a window that persists through a quiet continuation, while an actual deadline, exit or fulfillment can close it. Open and closed assessments ask for a short, meaningful excerpt copied exactly, including any Markdown. An old opening needs its original evidence through the latest exchange to become fresh again. A shorter witness leaves the prior offer available for review as it ages. Coauthor Post continues creative discussion and reviewable proposals independently.
@@ -34,6 +36,8 @@
 - Settings keeps v2.1 as the app default and offers v2.2 Beta across stories and generators. Each saved story can have custom prose instructions and an optional, cancellable AI review. Encrypted backups preserve the story instructions, and plain exports omit them. The storage contract advances so older stable readers cannot receive an incompatible direct copy from beta.
 
 ## Verification
+
+The search metadata update passed four public-only builds on Node 24.19.0, with official, custom, unset and beta origin settings. `npm test -- --maxWorkers=1 --testTimeout=30000` passed 341 tests with one optional benchmark skipped. The 76 Chromium journeys passed with a synthetic Drive client ID, and the generated HTML and offline navigation tests also passed against the custom-origin and unset-origin builds. The four paired Chromium tests passed on the Firebase Hosting emulator, covering beta noindex, its independent worker and vault, and clean information links. HTTP checks covered aliases, trailing slashes, the stable SPA fallback and the four sitemap entries. Verification used local artifacts and synthetic fixtures. Production indexing and standalone PWA launches on physical devices remain unverified.
 
 Matched live Venice requests used synthetic fiction and the app’s native creative paths. Across 20 unprimed comparisons per arm, unwanted usage fell from 10 instances in eight responses to one instance in one response with corrective guidance. Structured idea counts stayed comparable. This measures behavior on the selected fixtures. Node 24.19.0 passed the build, 341 offline tests with one optional benchmark skipped, and all 75 intercepted Chromium journeys. The prompt checks cover both versions, exact model matching, review and extraction boundaries, and request estimates against dispatch and Diagnostics.
 

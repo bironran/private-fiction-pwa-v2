@@ -242,9 +242,9 @@ function VaultGate() {
     </main>
     <footer className="gate-footer">
       <nav aria-label="Private Fiction information">
-        <a href={environment.base + 'info/about.html'}>About</a>
-        <a href={environment.base + 'info/privacy.html'}>Privacy Policy</a>
-        <a href={environment.base + 'info/terms.html'}>Terms of Usage</a>
+        <a href={environment.base + 'about'}>About</a>
+        <a href={environment.base + 'privacy'}>Privacy Policy</a>
+        <a href={environment.base + 'terms'}>Terms of Usage</a>
       </nav>
     </footer>
     {showcaseOpen && <ShowcaseDialog close={() => setShowcaseOpen(false)}
