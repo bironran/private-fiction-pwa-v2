@@ -39,6 +39,8 @@
 
 ## Verification
 
+The v2.3 fixed-first-person agreement now accepts Narrator / No POV with a Coauthor-only roster. Matched synthetic continuations supported the existing prose guidance and request order. Exact request replay checked the saved opening, preview, Diagnostics, streamed admission and encrypted reopen. The production build, 358 offline tests and 79 intercepted Chromium journeys passed. Compared v2.1 and v2.2 requests matched byte for byte.
+
 Story Builder passed the production build and all 79 Chromium journeys with a synthetic Drive client ID. Intercepted requests covered a repeat suggestion after both drafts were saved, preserved author discussion and reviewed Background, and confirmed that ordinary Brainstorm still receives the drafts. The offline suite passed 357 cases with one optional benchmark skipped and flagged only the expected generator request snapshot change. After updating that snapshot, all 57 focused prompt, style and character-card tests passed. Live model output variation remains unmeasured.
 
 The v2.3 Narrative style review kept the existing prose cues and paragraph guidance after matched synthetic comparisons. The fixed-first-person Write rule now keeps supplied actors and tags, and story style and instruction saves carry a pending viewpoint. Node 24.19.0 passed 358 offline tests and all 79 intercepted Chromium journeys, including desktop and narrow viewport checks for overlap feedback, prompt version selection and encrypted reopen. The standalone public build passed. Product replay matched the tested Narrative requests for retained choices, including crowded Background and the first reply. Generator Opening routing was verified with a mock.

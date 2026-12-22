@@ -86,7 +86,7 @@ export function instructionAnalysisPacket(source: Pick<Source, 'partnership' | '
   redact: (text: string) => string = text => text) {
   if (!savedWritingInstructions(draft)) throw new Error('Enter instructions to analyze.');
   const data = {
-    draft, version, narrativeAgreement: narrativeAgreement(source.partnership),
+    draft, version, narrativeAgreement: narrativeAgreement(source.partnership, version),
     authorViewpoint: authorPOV(source.partnership.selectedViewpoint),
     destinations: version === narrativeStyleVersion ? { ...destinations,
       version: { ...destinations.version, options: systemPromptVersions.map(version => 'v' + version) },

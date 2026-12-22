@@ -292,11 +292,19 @@ for (const theme of ['light', 'dark'] as const) {
     await page.getByLabel('App menu').click();
     await page.getByRole('button', { name: 'POV & agency' }).click();
     await page.getByRole('button', { name: 'Add character' }).click();
-    await page.getByLabel('Character name').last().fill('Kit');
+    const narrator = theme === 'dark';
+    await page.getByLabel('Character name').last().fill(narrator ? 'Mara' : 'Kit');
+    if (narrator) {
+      await page.getByLabel('Character owner').last().selectOption('coauthor');
+      await page.getByLabel('Narrative voice').selectOption('alternating-fixed');
+      await page.getByRole('combobox', { name: /^Fixed AI character/ }).selectOption('Mara');
+    }
     await page.getByRole('button', { name: 'Save partnership' }).click();
-    await story.getByRole('combobox').click();
-    await page.getByRole('option', { name: 'More…' }).click();
-    await page.getByRole('dialog', { name: 'Viewpoints' }).getByRole('button', { name: 'Kit', exact: true }).click();
+    if (!narrator) {
+      await story.getByRole('combobox').click();
+      await page.getByRole('option', { name: 'More…' }).click();
+      await page.getByRole('dialog', { name: 'Viewpoints' }).getByRole('button', { name: 'Kit', exact: true }).click();
+    }
     const geometry = () => page.locator('.app-header, .mobile-panes, .pane-heading, .reading, .composer').evaluateAll(nodes =>
       nodes.map(node => { const { y, height } = node.getBoundingClientRect(); return [y, height]; }));
     const before = await geometry();
@@ -356,7 +364,8 @@ for (const theme of ['light', 'dark'] as const) {
     await discard.getByRole('button', { name: 'Discard draft' }).click();
     await expect(reopened.getByText('Drama + Dialogue + Theatrical tension')).toBeVisible();
     await reopened.getByRole('button', { name: 'Close dialog' }).click();
-    await page.getByLabel('Story draft').fill('I slide the drawer shut.');
+    const contribution = narrator ? 'The bell rang. “Back!” Mara called.' : 'I slide the drawer shut.';
+    await page.getByLabel('Story draft').fill(contribution);
     await page.getByLabel('App menu').click();
     await page.getByRole('button', { name: 'Diagnostics', exact: true }).click();
     const diagnostics = page.getByRole('dialog', { name: 'Action diagnostics' });
@@ -366,7 +375,15 @@ for (const theme of ['light', 'dark'] as const) {
     await story.getByRole('button', { name: 'Write', exact: true }).last().click();
     await expect(story.locator('.turn .prose')).toContainText('Mara waited for her brother to answer.');
     const narrative = mock.requests.find(request => request.task === 'narrative');
-    expect(narrative?.data).toMatchObject({ currentAuthorContribution: 'I slide the drawer shut.', authorViewpoint: { selectedCharacter: 'Kit' } });
+    expect(narrative?.data).toMatchObject({ currentAuthorContribution: contribution });
+    if (narrator) {
+      expect(narrative?.data.authorViewpoint).toMatch(/^Narrator \/ No POV/);
+      expect(narrative?.data.narrativeAgreement).toMatchObject({
+        voice: expect.stringContaining('follow the supplied text without assuming an author character'),
+        fixedAIViewpoint: 'Mara', characterOwnership: [{ name: 'Mara', control: expect.stringContaining('Coauthor-controlled') }],
+      });
+      expect(narrative?.rules).toContain('including explicit names and dialogue tags');
+    } else expect(narrative?.data.authorViewpoint).toEqual({ selectedCharacter: 'Kit' });
     expect(narrative?.rules).toContain('Use reach, distance or position to show who can do what.');
     expect(narrative?.rules).not.toContain('unstated personal stake');
     await page.getByLabel('App menu').click();

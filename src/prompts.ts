@@ -73,9 +73,11 @@ const characterOwnership = (partner: Partnership) => partner.characters.map(({ n
   ? 'Author-controlled. AI co-writing follows the agency setting and explicit author direction.'
   : 'Coauthor-controlled within the narrative agreement.' }));
 
-export function narrativeAgreement(partner: Partnership) {
+export function narrativeAgreement(partner: Partnership, version?: SystemPromptVersion) {
   return {
-    voice: voice[partner.voice],
+    voice: version === narrativeStyleVersion && partner.voice === 'alternating-fixed'
+      ? 'The author may use first person for their chosen viewpoint. With Narrator / No POV, follow the supplied text without assuming an author character. The AI writes in first person from fixedAIViewpoint throughout ordinary turns, independent of author POV selection.'
+      : voice[partner.voice],
     agency: agency[partner.agency],
     viewpointKnowledge: partner.limited
       ? 'Limit narration to what its viewpoint can know, perceive, recall or reasonably infer. Preserve established sources of knowledge.'
@@ -362,7 +364,7 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
     if (directors.length) system += ' Follow directorInstructions as temporary guidance for telling this passage. They establish no facts. The current author request and nextReply take priority for this reply. Stay within the narrative agreement, viewpoint and reserved character agency. Story possibilities are optional.';
     data = {
       ...fixed,
-      narrativeAgreement: narrativeAgreement(partner),
+      narrativeAgreement: narrativeAgreement(partner, version),
       authorViewpoint: authorPOV(input?.pov),
       activeIdeas: sample.filter(idea => idea.role !== 'director').map(idea => bounded('part of active idea', idea.text, 1000)),
       directorInstructions: directors.length ? directors.map(idea => idea.text) : undefined,
@@ -422,7 +424,7 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
     data = {
       ...fixed,
       partnerProfile: profile || undefined,
-      narrativeAgreement: narrativeAgreement(partner),
+      narrativeAgreement: narrativeAgreement(partner, version),
       latestExchangeAuthorViewpoint: retained ? authorPOV(retained.pov) : undefined,
       currentAuthorViewpoint: task !== 'post' ? authorPOV(context ? context.currentViewpoint : partner.selectedViewpoint) : undefined,
       openingDraft: source.kind === 'project' && !setup ? bounded('part of project opening', source.opening, 16_000) : undefined,
