@@ -349,7 +349,7 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
   let narrativeIdeas: Idea[] | undefined;
   if (task === 'narrative') {
     const revision = context?.revision;
-    const fixedWrite = partner.voice === 'alternating-fixed' && partner.fixedViewpoint && input?.mode === 'write' && input.input;
+    const fixedWrite = partner.voice === 'alternating-fixed' && partner.fixedViewpoint && input?.mode === 'write' && input.input.trim();
     const style = version === narrativeStyleVersion
       ? narrativeStyleGuidance(source.narrativeStyle) + (fixedWrite ? ' ' + fixedVoiceHandoff : '') : undefined;
     system = `You are the narrative engine for private interactive fiction. Preserve player agency and follow the narrativeAgreement and captured authorViewpoint for this request. ${agreementContext} ${storyContext} ${activeIdeaContext} nextReply contains explicitly accepted directions applicable to this narrative. currentAuthorContribution is the captured input under mode (write or instruct as above). continue means carry on without new literal input, under the same agreement. currentDiscussion is the linked author message outside fiction. Follow its applicable scoped direction without treating speculation as canon. recentCreativeDiscussion is retained writing conversation for creative context. ${discussionContext} ${provenance} ${narrativeCraft(version, Boolean(instructions), style)}`;

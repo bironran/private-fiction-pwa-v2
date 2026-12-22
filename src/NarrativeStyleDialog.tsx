@@ -20,6 +20,7 @@ export function NarrativeStyleDialog({ session, source, close, settings, saved }
   const dirty = !same(baseline, draft);
   const active = session.systemPromptVersion === narrativeStyleVersion;
   const { techniques } = effectiveNarrativeStyle(draft);
+  const guidance = narrativeStyleGuidance(draft);
 
   const leave = (destination: 'close' | 'settings' = 'close') => {
     if (saving) return;
@@ -56,21 +57,34 @@ export function NarrativeStyleDialog({ session, source, close, settings, saved }
     } finally { setSaving(false); }
   }
 
-  const profileControl = (profile: typeof narrativeProfiles[number]) => <label className="check narrative-profile" key={profile.id}>
-    <input type="checkbox" checked={draft?.profiles?.includes(profile.id) ?? false}
-      onChange={event => update({ ...draft, profiles: event.target.checked
-        ? [...draft?.profiles ?? [], profile.id] : draft?.profiles?.filter(id => id !== profile.id) })} />
-    <span><strong>{profile.name}</strong><small>{profile.description}</small></span>
-  </label>;
+  const profileControl = (profile: typeof narrativeProfiles[number]) => {
+    const selected = draft?.profiles?.includes(profile.id) ?? false;
+    const alternate = { ...draft, profiles: selected
+      ? draft?.profiles?.filter(id => id !== profile.id) : [...draft?.profiles ?? [], profile.id] };
+    const redundant = guidance === narrativeStyleGuidance(alternate);
+    const shared = techniques.some(technique => technique.enabled && (profile.techniques as readonly string[]).includes(technique.id));
+    const nameId = `profile-${profile.id}-name`;
+    const descriptionId = `profile-${profile.id}-description`;
+    const hintId = `profile-${profile.id}-overlap`;
+    return <label className="check narrative-profile" key={profile.id}>
+      <input type="checkbox" checked={selected} onChange={() => update(alternate)}
+        aria-labelledby={nameId} aria-describedby={redundant ? `${descriptionId} ${hintId}` : descriptionId} />
+      <span><strong id={nameId}>{profile.name}</strong><small id={descriptionId}>{profile.description}</small>
+        {redundant && <small id={hintId}>{shared
+          ? 'Already covered by your current choices.' : 'No extra guidance with these technique settings.'}</small>}</span>
+    </label>;
+  };
 
   return <>
     <Dialog title="Narrative style" className="writing-instructions-dialog" close={() => leave()}>
       <form onSubmit={event => void save(event)}>
         <div className="writing-instructions-content">
           <p>Natural gives the place, the people and what they notice room in the prose. Choose extra styles you enjoy. The narrator can draw on them as the scene unfolds.</p>
-          {!active && <p className="muted">Style applies with v2.3 (Beta). The system prompt version in Settings applies to all stories and generators.{' '}
-            <button type="button" className="preparation-link" onClick={() => leave('settings')}>System prompt settings</button></p>}
-          {!supported && <p role="status">This saved style requires a newer app to edit.</p>}
+          <p className="muted">{active ? 'The saved prompt version is v2.3 (Beta).' : <>
+            Style applies with v2.3 (Beta). Save that prompt version in Settings to use it.{' '}
+            <button type="button" className="preparation-link" onClick={() => leave('settings')}>System prompt settings</button>
+          </>}</p>
+          {!supported && <p role="status">This saved style requires a newer app to edit. v2.3 uses Natural until the app can read it.</p>}
           {supported && <>
             <fieldset className="narrative-style-controls" disabled={saving || session.readOnly}>
               <legend>Profiles</legend>
@@ -110,11 +124,12 @@ export function NarrativeStyleDialog({ session, source, close, settings, saved }
               </div>
               <small className="muted">Clear profiles keeps your technique choices. Reset clears both.</small>
             </fieldset>
-            <details><summary>Preview guidance</summary>
-              <p className="narrative-style-preview">{narrativeStyleGuidance(draft)}</p>
-            </details>
-            {source.kind === 'story' && <p className="muted">For a temporary change in how a scene is told, use Director instructions.</p>}
           </>}
+          <details><summary>Preview guidance</summary>
+            {dirty && <p className="muted">Preview of your unsaved choices.</p>}
+            <p className="narrative-style-preview">{guidance}</p>
+          </details>
+          {source.kind === 'story' && <p className="muted">For a temporary change in how a scene is told, use Director instructions.</p>}
           {error && <p role="alert" className="warning">{error}</p>}
         </div>
         <div className="actions writing-instructions-save">

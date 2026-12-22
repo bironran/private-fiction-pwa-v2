@@ -86,9 +86,10 @@ export function normalizeNarrativeStyle(style?: NarrativeStyle): NarrativeStyle 
 }
 
 export function effectiveNarrativeStyle(style?: NarrativeStyle) {
-  const profiles = narrativeProfiles.filter(profile => Array.isArray(style?.profiles) && style.profiles.includes(profile.id));
-  const suggested = Array.isArray(style?.suggest) ? style.suggest : [];
-  const omitted = Array.isArray(style?.omit) ? style.omit : [];
+  const supported = supportsNarrativeStyle(style) ? style : undefined;
+  const profiles = narrativeProfiles.filter(profile => supported?.profiles?.includes(profile.id));
+  const suggested = supported?.suggest ?? [];
+  const omitted = supported?.omit ?? [];
   const allowed = (id: string) => !omitted.includes(id) &&
     (!suggested.includes('visible-reactions') || omitted.includes('visible-reactions') || !interiority.includes(id));
   const techniques = narrativeTechniques.map(technique => {
@@ -114,7 +115,7 @@ export function narrativeStyleLabel(style?: NarrativeStyle) {
 const styleAuthority = 'These are craft suggestions. Follow the writing agreement, established story, current directions, active Director and compatible writingInstructions first. Keep reserved choices and inner lives with their owners.';
 const naturalStance = 'Let the author’s contribution matter. A short contribution can invite developed prose. Let the moment set the balance of action, talk, description and reflection. A quiet exchange can be complete.';
 const optionalEmphases = 'Use the following possibilities only where the moment invites them. Blend them as attention changes. Keep the established voice. They never require an event, a mood shift or a list of beats.';
-export const fixedVoiceHandoff = 'In fixed first person, keep the two voices distinct. The literal Write contribution belongs to the author character, even when it says “I” or contains untagged speech. Continue from the fixed AI character’s side of that action or speech. In your new prose, “I” refers to the fixed AI character. Keep the author character’s next words and decisions with the author under the narrative agreement.';
+export const fixedVoiceHandoff = 'Keep the speakers and actors of the literal Write contribution as supplied, including explicit names and dialogue tags. Use the captured author selection and established context to resolve an untagged “I” or line only when they support it. With no clear source, leave the attribution open. In your continuation, narrate in first person as fixedAIViewpoint. Quoted speakers keep their own voices. Follow the agreed agency for any further words or choices.';
 
 export const narrativeTechniqueGroups = [
   { label: 'Perception', ids: naturalTechniques },

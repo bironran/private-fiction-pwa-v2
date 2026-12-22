@@ -1847,14 +1847,15 @@ export class Session {
   }
 
   async saveWritingInstructions(scope: string, baseline: string | undefined, draft: string) {
-    const guard = () => !this.closing && !this.navigating && this.state.source?.id === scope && !this.state.driveConflicts[sourceKey(scope)];
+    const guard = () => !this.closing && !this.navigating && !this.readOnly &&
+      this.state.source?.id === scope && !this.state.driveConflicts[sourceKey(scope)];
     const stale = 'The saved story or writing instructions changed. Copy your draft before reopening the editor.';
     if (this.readOnly) throw new Error('Open the editable tab to save writing instructions.');
     if (!guard() || this.state.source?.kind !== 'story') throw new Error(stale);
     if (this.unsavedEdit) throw new Error('Retry or discard the other unsaved edit before saving these instructions.');
     const instructions = savedWritingInstructions(draft);
     try {
-      await this.queueChange<Source>(sourceKey(scope), current => {
+      await this.saveSource(current => {
         if (current.kind !== 'story' || savedWritingInstructions(current.writingInstructions) !== baseline) {
           throw new DOMException(stale, 'InvalidStateError');
         }
@@ -1862,7 +1863,7 @@ export class Session {
         const next = { ...current, writingInstructions: instructions };
         if (instructions === undefined) delete next.writingInstructions;
         return next;
-      }, guard, true);
+      }, { scope, guard });
     } catch (error) {
       if (error instanceof DOMException && ['AbortError', 'InvalidStateError'].includes(error.name)) throw new Error(stale);
       throw new Error(error instanceof Error && error.name === 'QuotaExceededError'
@@ -1881,13 +1882,13 @@ export class Session {
     if (!supportsNarrativeStyle(baseline) || !supportsNarrativeStyle(draft)) throw new Error('This narrative style requires a newer version of Private Fiction.');
     const style = normalizeNarrativeStyle(draft);
     try {
-      await this.queueChange<Source>(sourceKey(scope), current => {
+      await this.saveSource(current => {
         if (!same(current.narrativeStyle, baseline)) throw new DOMException(stale, 'InvalidStateError');
         if (same(current.narrativeStyle, style)) return current;
         const next = { ...current, narrativeStyle: style };
         if (!style) delete next.narrativeStyle;
         return next;
-      }, guard, true);
+      }, { scope, guard });
     } catch (error) {
       if (error instanceof DOMException && ['AbortError', 'InvalidStateError'].includes(error.name)) throw new Error(stale);
       throw error;
