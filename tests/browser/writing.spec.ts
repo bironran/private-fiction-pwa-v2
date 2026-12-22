@@ -538,15 +538,25 @@ test('failed Post and its retry stay with the retained writing turn', async ({ p
 
 test('a generator can review foundation and opening changes and save an independent duplicate', async ({ page }) => {
   const fake = await fakeProvider(page);
+  const existingOpening = 'Mara reached the dock before sunrise.';
+  const foundation = 'The ferry only runs before sunrise.';
+  const opening = 'Mara heard the ferry before she could see it.';
+  const reply = `We can start with the 'morning' crossing. ${foundation} ${opening}`;
+  let suggestions = 0;
   await page.route('https://api.venice.ai/api/v1/chat/completions', route => {
     const { messages } = route.request().postDataJSON();
     const context = JSON.parse(messages[1].content);
     if (context.currentAuthor !== 'Suggest story foundations and opening.') return route.fallback();
-    expect(context.openingDraft).toBe('Mara reached the dock before sunrise.');
+    expect(context).not.toHaveProperty('foundation');
+    expect(context).not.toHaveProperty('openingDraft');
+    for (const saved of [existingOpening, foundation, opening]) expect(messages[1].content).not.toContain(saved);
     expect(messages[0].content).toContain('"kind":"opening"');
     expect(messages[0].content).not.toContain('"kind":"next"');
-    const content = JSON.stringify({ text: "We can start with the 'morning' crossing.", changes: [
-      { kind: 'foundation', text: 'The ferry only runs before sunrise.' }, { kind: 'opening', text: 'Mara heard the ferry before she could see it.' },
+    suggestions++;
+    const content = JSON.stringify(suggestions === 1 ? { text: reply, changes: [
+      { kind: 'foundation', text: foundation }, { kind: 'opening', text: opening },
+    ] } : { text: 'Another approach is to start at the ticket office.', changes: [
+      { kind: 'foundation', text: 'Mara wants to work aboard the ferry.' }, { kind: 'opening', text: 'Mara counted the coins on the counter.' },
     ] });
     return route.fulfill({ json: { choices: [{ message: { content }, finish_reason: 'stop' }] } });
   });
@@ -554,18 +564,23 @@ test('a generator can review foundation and opening changes and save an independ
   await page.getByRole('button', { name: 'Library', exact: true }).click();
   await page.getByRole('button', { name: 'New story generator', exact: true }).click();
   await page.getByLabel('Title', { exact: true }).fill('Island project');
-  await page.getByLabel('Existing text').fill('Mara reached the dock before sunrise.');
+  await page.getByLabel('Existing text').fill(existingOpening);
   await page.getByRole('button', { name: 'Create generator', exact: true }).click();
   await page.getByRole('dialog', { name: 'Prepare your story' }).getByRole('button', { name: 'Continue brainstorming' }).click();
   await page.getByRole('button', { name: 'Suggest changes to foundation & opening' }).click();
   await expect(page.getByRole('button', { name: 'Use as project opening' })).toBeVisible();
   await page.getByRole('button', { name: 'Memory', exact: true }).click();
   await expect(page.getByLabel('Foundation', { exact: true })).toHaveValue('');
-  await expect(page.getByLabel('Opening', { exact: true })).toHaveValue('Mara reached the dock before sunrise.');
+  await expect(page.getByLabel('Opening', { exact: true })).toHaveValue(existingOpening);
   await page.getByRole('button', { name: 'Accept memory change' }).click();
   await page.getByRole('button', { name: 'Use as project opening' }).click();
-  await expect(page.getByLabel('Foundation', { exact: true })).toHaveValue('The ferry only runs before sunrise.');
-  await expect(page.getByLabel('Opening', { exact: true })).toHaveValue('Mara heard the ferry before she could see it.');
+  await expect(page.getByLabel('Foundation', { exact: true })).toHaveValue(foundation);
+  await expect(page.getByLabel('Opening', { exact: true })).toHaveValue(opening);
+  await page.getByRole('button', { name: 'Suggest changes to foundation & opening' }).click();
+  await expect(page.getByText('Another approach is to start at the ticket office.', { exact: true })).toBeVisible();
+  expect(suggestions).toBe(2);
+  await expect(page.getByLabel('Foundation', { exact: true })).toHaveValue(foundation);
+  await expect(page.getByLabel('Opening', { exact: true })).toHaveValue(opening);
   await page.getByLabel('Brainstorm draft').fill('Unsaved directions belong to the source generator.');
   await page.getByLabel('App menu').click();
   await page.getByRole('button', { name: 'Save as / Duplicate…' }).click();
@@ -573,7 +588,7 @@ test('a generator can review foundation and opening changes and save an independ
   await expect(duplicate.getByLabel('Title')).toHaveValue('Island project 2');
   await duplicate.getByRole('button', { name: 'Duplicate generator' }).click();
   await expect(page.locator('.app-title')).toHaveText('Island project 2');
-  await expect(page.getByText("We can start with the 'morning' crossing.", { exact: true })).toBeVisible();
+  await expect(page.getByText(reply, { exact: true })).toBeVisible();
   await expect(page.getByLabel('Brainstorm draft')).toHaveValue('');
   await expect(page.getByLabel('Foundation', { exact: true })).toHaveValue('The ferry only runs before sunrise.');
   await expect(page.getByLabel('Opening', { exact: true })).toHaveValue('Mara heard the ferry before she could see it.');

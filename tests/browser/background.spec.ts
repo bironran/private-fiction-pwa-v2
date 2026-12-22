@@ -347,7 +347,8 @@ test('mixed Background and Brief survive generator setup and reach first writing
   expect(setupRequest.system).toMatch(/explicit author constraints.*preserve that asymmetry/);
   expect(setupRequest.input.workingDiscussion.filter((message: { speaker: string }) => message.speaker === 'author').map((message: { text: string }) => message.text))
     .toEqual(expect.arrayContaining([premise, reveal, style]));
-  expect(setupRequest.input.foundation).toBe('');
+  expect(setupRequest.input).not.toHaveProperty('foundation');
+  expect(setupRequest.input).not.toHaveProperty('openingDraft');
   expect(setupRequest.input.narrativeAgreement).toMatchObject({ configuredAuthorViewpoint: 'Iria',
     voice: expect.stringContaining('same configured'), viewpointKnowledge: expect.stringContaining('Limit narration') });
   expect(fullText(setupRequest.input.background!)).toEqual(exact);

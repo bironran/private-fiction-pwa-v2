@@ -1,5 +1,7 @@
 # Engineering status
 
+- Story Builder generates fresh Foundation and Opening proposals using planning discussion, the writing agreement and reference material. The setup request omits the saved drafts and earlier setup exchanges. Ordinary Brainstorm still supports targeted edits, and each new proposal has its own review.
+
 - The public shell and three information pages have distinct titles and descriptions. Builds with a configured site origin embed canonical URLs for the homepage and the three clean information paths. The clean paths and existing HTML aliases use the same precached pages offline. See the [self-hosting guide](deploy/README.md) for the origin setting and route mappings.
 
 - Gemma 4 31B Instruct receives vocabulary guidance in creative requests in both prompt versions. It asks for specific descriptions where the model tended to reach for figurative “clinical” or “clinically,” while honoring exact author wording, quotations and medical usage. The resolved model selects the guidance during prompt construction, so estimates and dispatch include the same text.
@@ -36,6 +38,8 @@
 - Settings keeps v2.1 as the app default and offers v2.2 and v2.3 Beta. v2.3 adds Natural and optional saved profiles and technique overrides. Style applies to Narrative and the generator’s proposed Opening. Saved story-only custom instructions and their optional AI review keep their existing scope. Encrypted backup format 5 preserves style, and plaintext exports omit it. The storage contract protects direct copies to older main readers.
 
 ## Verification
+
+Story Builder passed the production build and all 79 Chromium journeys with a synthetic Drive client ID. Intercepted requests covered a repeat suggestion after both drafts were saved, preserved author discussion and reviewed Background, and confirmed that ordinary Brainstorm still receives the drafts. The offline suite passed 357 cases with one optional benchmark skipped and flagged only the expected generator request snapshot change. After updating that snapshot, all 57 focused prompt, style and character-card tests passed. Live model output variation remains unmeasured.
 
 The v2.3 Narrative style review kept the existing prose cues and paragraph guidance after matched synthetic comparisons. The fixed-first-person Write rule now keeps supplied actors and tags, and story style and instruction saves carry a pending viewpoint. Node 24.19.0 passed 358 offline tests and all 79 intercepted Chromium journeys, including desktop and narrow viewport checks for overlap feedback, prompt version selection and encrypted reopen. The standalone public build passed. Product replay matched the tested Narrative requests for retained choices, including crowded Background and the first reply. Generator Opening routing was verified with a mock.
 

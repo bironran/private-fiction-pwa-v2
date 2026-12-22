@@ -126,7 +126,9 @@ test('each wire task defines the supplied material and retains its authority bou
   const project = request('brainstorm');
   expect(project.system).toMatch(/one complete Foundation proposal and one Opening proposal.*no ideas/);
   expect(project.system).not.toContain('An explicit request to remember');
-  expect(project.user.openingDraft).toBe(source.opening);
+  expect(project.user).not.toHaveProperty('foundation');
+  expect(project.user).not.toHaveProperty('openingDraft');
+  expect(project.user.workingDiscussion).toMatchObject([{ speaker: 'author', text: source.brainstorm[0].text }]);
   expect(request('summary').system).toContain('Acceptance is a separate author action');
   expect(request('summary').user.discussion[0].text).toContain('Raw brainstorm');
   expect(request('foundation').user).toEqual({ foundation: source.foundation });

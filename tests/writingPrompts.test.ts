@@ -66,7 +66,7 @@ test('v2.1 preserves forward Narrative and Retry alongside the updated Edit and 
       "continue": "042d720c9395fc019bb4c4fb22bc65bef6b3570d5808c811982a003b16c47cdb",
       "discuss": "84f01d02039d1fcace7bb31c4027a91f4f85a9b7d43ce7db0b43f45c8db91699",
       "edit": "50ff3b64ea8ed2c0251a0eeb3c6d81a505bc26c19582b2f50ab1113f1949b972",
-      "generator": "341ad921f3f3f1850f2b32fa1cfa8ac33c5857efa024bfb1a32d30c8a7ef8d0f",
+      "generator": "5c0bf963c514bb6f072aaba37de0b5e1942b76f2f45a2f96ea4fbe19113e8ae1",
       "memory": "85473efa5e14a66ea0c460005b5bc2cda9905c7dbd1c1959bf3f74577646f0ae",
       "names": "80c642ae25f35d3c6b44687a5bbe2a3da3a2e2bd03b02d65abcf191c3a2353d6",
       "narrative": "5c64584ed457666fe9c9871cb4a98d69fecfabeeb95bdaba35554302be538e3d",

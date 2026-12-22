@@ -279,8 +279,10 @@ test('ordinary assembled packets keep card examples, reference reading and relea
   expect(session.snapshot.source!.turns).toEqual([]);
   await session.suggestProject();
   const setup = JSON.parse(requests.findLast(request => request.task === 'brainstorm')!.messages[1].content);
-  expect(setup).toMatchObject({ openingDraft: opening.prose, recent: [] });
-  expect(setup.foundation).toContain('illustrative exchanges');
+  expect(setup).toMatchObject({ recent: [] });
+  expect(setup).not.toHaveProperty('foundation');
+  expect(setup).not.toHaveProperty('openingDraft');
+  expect(session.snapshot.source!.opening).toBe(opening.prose);
   await session.lock();
   local.db.close();
 });

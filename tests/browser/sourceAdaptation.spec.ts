@@ -156,7 +156,10 @@ test('generator reads a comprehensive ZIP, admits an editable replay, and reuses
   await expect.poll(() => requests.find(request => request.input.currentAuthor === 'Suggest story foundations and opening.')).toBeDefined();
   const setup = requests.find(request => request.input.currentAuthor === 'Suggest story foundations and opening.')!;
   expect(setup.system).toContain('Future source beats are conditional');
-  expect(JSON.stringify(setup.input)).toContain('Story adaptation · Replay the original story');
+  expect(setup.input).not.toHaveProperty('foundation');
+  expect(JSON.stringify(setup.input)).not.toContain(direction);
+  expect(JSON.stringify(setup.input)).toContain('Distilled source reference');
+  expect(JSON.stringify(setup.input)).toContain(' · Replay the original story');
   expect(JSON.stringify(setup.input)).not.toContain('Same characters, new plot');
   expect(JSON.stringify(setup.input)).toContain('Mara is warmer when they are alone.');
   expect(JSON.stringify(setup.input)).not.toContain(tail);
