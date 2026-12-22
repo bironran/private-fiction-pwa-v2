@@ -327,6 +327,11 @@ test('retained root and beta run independently, respect copy compatibility, and 
   await expect(ideaEditor).toBeHidden();
   expect((await readVault(await records(page, beta), betaPassword)).story.ideas[0].conditionDecision).toMatchObject({ mode: 'auto' });
   const driveSettings = await settings(page);
+  await driveSettings.getByRole('button', { name: 'Edit narrative style' }).click();
+  const style = page.getByRole('dialog', { name: 'Narrative style' });
+  await style.getByRole('checkbox', { name: /^Drama/ }).check();
+  await style.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(style).toBeHidden();
   await driveSettings.getByRole('button', { name: 'Drive & data' }).click();
   await driveSettings.getByRole('button', { name: 'Connect Google Drive' }).click();
   await expect(driveSettings.getByRole('status', { name: 'Drive status' })).toHaveText('Synced');
@@ -348,6 +353,7 @@ test('retained root and beta run independently, respect copy compatibility, and 
     await dialog.getByRole('button', { name: 'Replace local main vault' }).click();
     await expect(dialog).toBeHidden();
     const back = await readVault(await records(page, main), mainPassword);
+    expect(back.story.narrativeStyle).toEqual({ profiles: ['drama'] });
     expect(back.vault).not.toBe(stableFixture.vault);
     expect(back.vault).not.toBe(copied.vault);
     expect(back.sync).toBeUndefined();

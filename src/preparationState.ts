@@ -25,10 +25,11 @@ export function discussionSummary(source: Source, derived: Derived, busy: boolea
   return { accepted, count, candidate, current, canSummarize, warning, label };
 }
 
-export type StoryCopySelection = { ideas: boolean; summaries: boolean; opening: boolean; background?: boolean };
+export type StoryCopySelection = { ideas: boolean; summaries: boolean; opening: boolean; background?: boolean; narrativeStyle?: boolean };
 function reviewedGeneratorMaterial(source: Source, options: StoryCopySelection) {
   return [source.id, source.kind, source.foundation, source.partnership, source.facts, source.turns, source.directions,
     options.opening && source.opening, options.ideas && source.ideas,
+    options.narrativeStyle !== false && source.narrativeStyle,
     options.background !== false && source.background, options.background !== false && source.backgroundBrief,
     options.summaries && source.writing.filter(message => message.kind === 'summary')];
 }

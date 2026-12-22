@@ -30,7 +30,8 @@ import { CustomAuthorization } from './customAuthorization';
 import { completeClosingDelimiters, decodeObject, formattingRepairSystem, formattingTokens, preservesFormatting, ResponseValidationError, type ValidationIssue } from './responseJson';
 import { packet, projectSuggestionRequest, type EditAttempt, type EditorialRequest, type Prompt } from './prompts';
 import { decodeInstructionAdvice, instructionAnalysisPacket, reviewReadError } from './instructionAnalysis';
-import { resolveSystemPromptVersion, savedWritingInstructions, type SystemPromptVersion } from './writingPrompts';
+import { resolveSystemPromptVersion, savedWritingInstructions, usesCharacterGuidance, type SystemPromptVersion } from './writingPrompts';
+import { normalizeNarrativeStyle, supportsNarrativeStyle, type NarrativeStyle } from './narrativeStyle';
 import { activityKey, activityRebuildLimit, derivedKey, draftKey, globalsKey, sourceKey, type Mutation, Repository } from './repository';
 import { SaveQueue } from './saveQueue';
 import { sameReviewedGeneratorMaterial, type StoryCopySelection } from './preparationState';
@@ -1405,6 +1406,7 @@ export class Session {
       const sceneMarks = original.sceneMarks?.filter(mark => versions.has(mark.position.version)).map(mark => remapSceneMark(mark, assign));
       return { ...fresh, ...(options.background !== false && remapBackground(original, storyIdRemapper())), foundation: original.foundation, partnership: structuredClone(original.partnership), facts: original.facts.map(fact => ({ ...fact, id: id() })),
         ...(kind === 'story' && original.kind === 'story' && original.writingInstructions !== undefined && { writingInstructions: original.writingInstructions }),
+        ...(options.narrativeStyle !== false && original.narrativeStyle !== undefined && { narrativeStyle: structuredClone(original.narrativeStyle) }),
         ideas, turns, writing, sceneMarks, rootSceneTitle: kind === 'story' ? original.rootSceneTitle : undefined,
         plannedScenes: kind === 'story' ? original.plannedScenes?.map(plan => remapPlannedScene(plan, assign)) : undefined,
         plannedSceneLinks: original.plannedSceneLinks?.filter(link => versions.has(link.position.version)).map(link => remapPlannedSceneLink(link, assign)),
@@ -1869,6 +1871,29 @@ export class Session {
     }
   }
 
+  async saveNarrativeStyle(scope: string, baseline: NarrativeStyle | undefined, draft: NarrativeStyle | undefined) {
+    const guard = () => !this.closing && !this.navigating && !this.readOnly &&
+      this.state.source?.id === scope && !this.state.driveConflicts[sourceKey(scope)];
+    const stale = 'The saved item or its narrative style changed. Reopen the editor to review it.';
+    if (this.readOnly) throw new Error('Open the editable tab to save narrative style.');
+    if (!guard()) throw new Error(stale);
+    if (this.unsavedEdit) throw new Error('Retry or discard the other unsaved edit before saving narrative style.');
+    if (!supportsNarrativeStyle(baseline) || !supportsNarrativeStyle(draft)) throw new Error('This narrative style requires a newer version of Private Fiction.');
+    const style = normalizeNarrativeStyle(draft);
+    try {
+      await this.queueChange<Source>(sourceKey(scope), current => {
+        if (!same(current.narrativeStyle, baseline)) throw new DOMException(stale, 'InvalidStateError');
+        if (same(current.narrativeStyle, style)) return current;
+        const next = { ...current, narrativeStyle: style };
+        if (!style) delete next.narrativeStyle;
+        return next;
+      }, guard, true);
+    } catch (error) {
+      if (error instanceof DOMException && ['AbortError', 'InvalidStateError'].includes(error.name)) throw new Error(stale);
+      throw error;
+    }
+  }
+
   instructionReviewBasis(scope: string) {
     const { source, globals: { settings }, driveConflicts } = this.state;
     if (this.readOnly || this.closing || this.navigating || source?.id !== scope || source.kind !== 'story' || driveConflicts[sourceKey(scope)]) return;
@@ -2155,11 +2180,12 @@ export class Session {
 
   private async adaptationModel(captured: CapturedConnection, version: SystemPromptVersion) {
     const { model, custom } = captured;
-    const identity = JSON.stringify([model.provider, wire(model, 'background-analysis', []), custom?.endpoint, ...(version === '2.2' ? [version] : [])]);
+    const sourceVersion = usesCharacterGuidance(version) ? '2.2' as const : undefined;
+    const identity = JSON.stringify([model.provider, wire(model, 'background-analysis', []), custom?.endpoint, ...(sourceVersion ? [sourceVersion] : [])]);
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity));
     return { fingerprint: Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join(''),
       label: this.diagnostics.clean(`${providers[model.provider].label} · ${model.id}`, this.providerSecrets),
-      budget: backgroundInputBudget(model, 'background-analysis'), ...(version === '2.2' && { systemPromptVersion: version }) };
+      budget: backgroundInputBudget(model, 'background-analysis'), ...(sourceVersion && { systemPromptVersion: sourceVersion }) };
   }
 
   async prepareAdaptation(scope: string, options: AdaptationOptions) {
@@ -3103,7 +3129,7 @@ export class Session {
         this.markers.get(retained!.version)?.controller.abort();
       }
       const related = revision && turnDiscussion(current, retained!);
-      const promptSource = { ...current, writingInstructions: source.writingInstructions,
+      const promptSource = { ...current, writingInstructions: source.writingInstructions, narrativeStyle: source.narrativeStyle,
         ...(related && { turns: current.turns.slice(0, -1),
           writing: current.writing.filter(message => message.id === revision?.discussion || !related.has(message.id)) }) };
       const editorial: EditorialRequest | undefined = revision && (revision.action === 'edit'
@@ -3611,7 +3637,9 @@ export class Session {
       if (!call.valid()) return;
       const current = this.state.source!;
       const basis = proposalBasis(current, this.state.derived);
-      const { value: decoded, trace: accepted } = await this.invokeStructured(call, author.operation ?? author.id, current,
+      const writingSetup = task === 'brainstorm' && current.kind === 'project' && author.text === projectSuggestionRequest;
+      const promptSource = writingSetup ? { ...current, narrativeStyle: source.narrativeStyle } : current;
+      const { value: decoded, trace: accepted } = await this.invokeStructured(call, author.operation ?? author.id, promptSource,
         (response, key, prompt, trace) => replyFor(call.adaptationDiscussion ? { ...response, ideas: [], changes: [] } : response, key, task, current, author, prompt, trace), author,
         reference ? { title: reference.title, ...sceneExcerpt(reference) } : undefined);
       trace = accepted;

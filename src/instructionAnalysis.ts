@@ -3,7 +3,7 @@ import { storyAgencies, storyTenses, storyVoices, type Model, type Source } from
 import { agreementContext, authorPOV, narrativeAgreement, narrativeCraft, revisionPriority, type Prompt } from './prompts';
 import { backgroundInputBudget, completionAllowance, wire } from './provider';
 import { decodeObject, ResponseValidationError } from './responseJson';
-import { savedWritingInstructions, systemPromptVersions, type SystemPromptVersion } from './writingPrompts';
+import { narrativeStyleVersion, savedWritingInstructions, systemPromptVersions, type SystemPromptVersion } from './writingPrompts';
 
 const task = 'instruction-analysis';
 export const instructionTargets = {
@@ -14,6 +14,7 @@ export const instructionTargets = {
   personality: 'Coauthor personality',
   version: 'System prompt version',
   writingInstructions: 'Custom writing instructions',
+  narrativeStyle: 'Narrative style',
   unsupported: 'App limitation',
 } as const;
 
@@ -27,7 +28,7 @@ const destinations = {
   idea: { label: instructionTargets.idea, use: 'Add a possibility to Ideas for later review or activation.' },
   nextReply: { label: instructionTargets.nextReply, use: 'Choose Instruction in the Writing composer for one turn, or review a Next reply proposal from Coauthor.' },
   personality: { label: instructionTargets.personality, use: 'Edit Coauthor personality in Settings to change the style of discussion outside fiction.' },
-  version: { label: instructionTargets.version, options: systemPromptVersions.map(version => 'v' + version), use: 'Settings applies this choice to all stories and generators.' },
+  version: { label: instructionTargets.version, options: systemPromptVersions.filter(version => version !== narrativeStyleVersion).map(version => 'v' + version), use: 'Settings applies this choice to all stories and generators.' },
   writingInstructions: { label: instructionTargets.writingInstructions, use: 'Keep compatible prose and narrator style here. Describe any text to remove or replace.' },
   unsupported: { label: instructionTargets.unsupported, use: 'Explain limitations such as foreign placeholders, simulated message roles, trackers, visible reasoning or unsupported output formats.' },
 };
@@ -86,7 +87,11 @@ export function instructionAnalysisPacket(source: Pick<Source, 'partnership' | '
   if (!savedWritingInstructions(draft)) throw new Error('Enter instructions to analyze.');
   const data = {
     draft, version, narrativeAgreement: narrativeAgreement(source.partnership),
-    authorViewpoint: authorPOV(source.partnership.selectedViewpoint), destinations,
+    authorViewpoint: authorPOV(source.partnership.selectedViewpoint),
+    destinations: version === narrativeStyleVersion ? { ...destinations,
+      version: { ...destinations.version, options: systemPromptVersions.map(version => 'v' + version) },
+      narrativeStyle: { label: instructionTargets.narrativeStyle, use: 'Choose standing prose emphases for this story. Use Director instructions for temporary guidance.' },
+    } : destinations,
   };
   const system = `${reviewer}\n\nRules used for writing\n${agreementContext} ${narrativeCraft(version, true)} For Edit, the author supplies revision instructions and can preserve unaffected prose. ${revisionPriority} Retry uses the retained prefix and original contribution with no previous reply.`;
   const messages = (foundation?: string): Prompt => [

@@ -54,7 +54,7 @@ test('preparation keeps generator discussion direct and review keeps copy choice
   await create(page, 'The very long house title about a keeper at the threshold', 'generator');
   const prep = dialog(page, 'Prepare your story');
   await expect(prep.locator('.preparation-row-action')).toHaveText([
-    /Background & reference/, /Discuss with Coauthor/, /POV & agency/, /Foundation/, /Opening/, /Starting ideas/, /Discussion summary/, /Coauthor/,
+    /Background & reference/, /Discuss with Coauthor/, /POV & agency/, /Narrative style/, /Foundation/, /Opening/, /Starting ideas/, /Discussion summary/, /Coauthor/,
   ]);
   await expect(prep.getByText('Nothing to summarize yet')).toBeVisible();
   await expect(prep.getByRole('button', { name: 'Continue brainstorming' })).toBeInViewport();
@@ -252,4 +252,31 @@ test('ordinary setup saves direct notes and sends large material to a separate g
   await expect(hub).toContainText('Harbor rules');
   await expect(hub).not.toContainText('Gate archive');
   expect(external).toEqual([]);
+});
+
+test('generator style review preserves title and copy choices through the style editor', async ({ page }) => {
+  await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/u, route => route.abort());
+  await vault(page);
+  await create(page, 'Reusable workshop', 'generator');
+  const prep = dialog(page, 'Prepare your story');
+  const style = dialog(page, 'Narrative style');
+  await prep.getByRole('button', { name: 'Narrative style' }).click();
+  await style.getByRole('checkbox', { name: /^Drama/ }).check();
+  await style.getByRole('button', { name: 'Save', exact: true }).click();
+  await prep.getByRole('button', { name: 'Review & create story' }).click();
+  const review = dialog(page, 'Review & create story');
+  await review.getByLabel('Title').fill('Independent workshop');
+  await review.getByRole('checkbox', { name: 'Include the opening' }).uncheck();
+  const includeStyle = review.getByRole('checkbox', { name: 'Include narrative style' });
+  await expect(includeStyle).toBeChecked();
+  await includeStyle.uncheck();
+  await review.getByRole('button', { name: 'Narrative style' }).click();
+  await style.getByRole('checkbox', { name: /^Action/ }).check();
+  await style.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(review.getByLabel('Title')).toHaveValue('Independent workshop');
+  await expect(review.getByRole('checkbox', { name: 'Include the opening' })).not.toBeChecked();
+  await expect(includeStyle).not.toBeChecked();
+  await expect(review.getByText('Natural in the new story')).toBeVisible();
+  await review.getByRole('button', { name: 'Create independent story' }).click();
+  await expect(titles(page)).toHaveText('Independent workshop');
 });

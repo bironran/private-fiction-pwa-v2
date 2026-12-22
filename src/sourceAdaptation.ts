@@ -1,7 +1,7 @@
 import { backgroundBasis, backgroundPassages, newBackgroundPart, requestTokens, sourceBytes, type BackgroundPart } from './background';
 import { id, same, type Source } from './domain';
 import type { Prompt } from './prompts';
-import { betaSourceStudy, betaSourceSynthesis, type SystemPromptVersion } from './writingPrompts';
+import { betaSourceStudy, betaSourceSynthesis, usesCharacterGuidance, type SystemPromptVersion } from './writingPrompts';
 import { ResponseValidationError } from './responseJson';
 
 export const adaptationModes = {
@@ -202,7 +202,7 @@ const promptSize = (messages: Prompt) => requestTokens(JSON.stringify(messages))
 const titleOf = ({ path, title }: Document) => (path ?? title).slice(0, 180);
 function readingPrompt(read: Read, manifest: CorpusManifest, version?: SystemPromptVersion) {
   const documents = [...new Set(read.ranges.map(range => range.document))];
-  return prompt(version === '2.2' ? `${readingSystem}\n${betaSourceStudy}` : readingSystem, { stage: 'source-reading', documents: documents.map(document =>
+  return prompt(usesCharacterGuidance(version) ? `${readingSystem}\n${betaSourceStudy}` : readingSystem, { stage: 'source-reading', documents: documents.map(document =>
     ({ source: `Source${document + 1}`, label: titleOf(manifest.documents[document]) })), primary: read.passages });
 }
 
@@ -398,7 +398,7 @@ export function planAdaptation(scope: string, snapshot: CorpusSnapshot, texts: B
   const expected = { ...existing, ...Object.fromEntries(reads.map(read => [read.id, read.ranges])) };
   const expectedCoverage = corpusCoverage(manifest, Object.values(expected).flat());
   const ids = orderedReadIds(expected);
-  const tree = (model.systemPromptVersion === '2.2' ? 'v2.2:' : '') + ids.join(',');
+  const tree = (usesCharacterGuidance(model.systemPromptVersion) ? 'v2.2:' : '') + ids.join(',');
   const { merges, root } = synthesis(ids);
   const done = new Set(evidence?.synthesis?.basis === tree ? evidence.synthesis.done : []);
   const remainingMerges = merges.filter(step => !done.has(step.id));
@@ -470,7 +470,7 @@ export function extractionPacket(step: Read, manifest: CorpusManifest, version?:
 export function reductionPacket(step: Merge, records: EvidenceRecord[], version?: SystemPromptVersion): AdaptationPacket<EvidenceRecord> {
   const findings = records.flatMap(record => record.findings);
   return {
-    messages: prompt(version === '2.2' ? `${mergeSystem}\n${betaSourceSynthesis}` : mergeSystem, { stage: 'source-consolidation', findings: findings.map(briefEvidence),
+    messages: prompt(usesCharacterGuidance(version) ? `${mergeSystem}\n${betaSourceSynthesis}` : mergeSystem, { stage: 'source-consolidation', findings: findings.map(briefEvidence),
       gaps: records.flatMap(record => record.gaps) }),
     decode: value => decodeEvidence(step, value, supportOf(findings)),
   };
@@ -504,7 +504,7 @@ export function candidatePacket(plan: AdaptationPlan, manifest: CorpusManifest, 
     guide: guide.map(briefEvidence), gaps: root.flatMap(record => record.gaps),
     observations: [] as ReturnType<typeof briefEvidence>[], omittedOriginalObservations: ranked.length,
   };
-  const synthesis = plan.model.systemPromptVersion === '2.2' ? `\n${betaSourceSynthesis}` : '';
+  const synthesis = usesCharacterGuidance(plan.model.systemPromptVersion) ? `\n${betaSourceSynthesis}` : '';
   const system = `${adaptSystem}${synthesis}\nMode instruction: ${adaptationModes[plan.options.mode].instruction}`;
   const budget = Math.min(plan.model.budget - repairMargin, 18_000);
   let remaining = budget - promptSize(prompt(system, data));

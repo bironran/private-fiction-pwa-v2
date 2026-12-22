@@ -768,27 +768,32 @@ test('encrypted globals keep a Custom binding and its active selection together 
   }
 });
 
-test('Drive merges standing writing instructions with an independent story edit and retains competing style edits', async () => {
+test.each([
+  { field: 'writingInstructions', first: 'Keep the humor dry.\n\nLet a quiet beat stand.', second: 'Let Mara’s humor be warmer.' },
+  { field: 'narrativeStyle', first: { profiles: ['drama'] }, second: { profiles: ['dialogue'] } },
+] as const)('Drive merges $field with a separate story edit and retains competing edits to the same field', async ({ field, first, second }) => {
   const { a, b, left, right, selected, stream } = await paired();
   const change = (repo: Repository, edit: (source: Source) => Source) => repo.update(stream, [{ apply: value => edit(value as Source) }]);
   try {
-    await change(a, source => ({ ...source, writingInstructions: 'Keep the humor dry.\n\nLet a quiet beat stand.' }));
+    await change(a, source => ({ ...source, [field]: first }));
     await change(b, source => ({ ...source, foundation: 'Mara runs a hotel desk.' }));
     await Promise.all([left.flush(), right.flush()]);
     expect(await left.refresh(stream)).toEqual({ changed: true });
     await left.flush();
     expect(await right.refresh(stream)).toEqual({ changed: true });
     for (const repo of [a, b]) expect(await repo.source(selected.id)).toMatchObject({
-      foundation: 'Mara runs a hotel desk.', writingInstructions: 'Keep the humor dry.\n\nLet a quiet beat stand.',
+      foundation: 'Mara runs a hotel desk.', [field]: first,
     });
-    await change(a, source => ({ ...source, writingInstructions: undefined }));
-    await change(b, source => ({ ...source, writingInstructions: 'Let Mara’s humor be warmer.' }));
+    await change(a, source => ({ ...source, [field]: undefined }));
+    await change(b, source => ({ ...source, [field]: second }));
     await Promise.all([left.flush(), right.flush()]);
     const { conflict } = await left.refresh(stream);
     expect(conflict).toBeDefined();
-    expect((await a.source(selected.id)).writingInstructions).toBeUndefined();
-    expect((await left.alternate(stream, conflict!.file)).writingInstructions).toBe('Let Mara’s humor be warmer.');
+    expect((await a.source(selected.id))[field]).toBeUndefined();
+    expect((await left.alternate(stream, conflict!.file))[field]).toEqual(second);
   } finally {
+    left.close();
+    right.close();
     a.local.db.close();
     b.local.db.close();
   }

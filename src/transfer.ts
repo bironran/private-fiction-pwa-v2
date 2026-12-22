@@ -121,7 +121,11 @@ const memorySchema = z.object({
   }).optional() }).optional(),
   summary: z.object({ id: tag, text, anchor, current: z.boolean() }).optional(),
 });
-const backupSourceSchema = transferSchema.extend({ writingInstructions: text.refine(value => Boolean(value.trim())).optional() })
+const styleIds = z.array(z.string().max(64).regex(/^[a-z][a-z0-9-]*$/u)).max(64).optional();
+const backupSourceSchema = transferSchema.extend({
+  writingInstructions: text.refine(value => Boolean(value.trim())).optional(),
+  narrativeStyle: z.strictObject({ profiles: styleIds, suggest: styleIds, omit: styleIds }).optional(),
+})
   .refine(source => source.kind === 'story' || source.writingInstructions === undefined);
 const backupStorySchema = z.object({ source: backupSourceSchema, memory: memorySchema.optional() });
 const jsonStorySchema = transferSchema.extend({ memory: memorySchema.optional() });
@@ -214,9 +218,9 @@ function expandedStory({ source, derived }: PortableStory) {
   return usesSceneAuthority(source) || derived?.sceneObservations !== undefined || derived?.sceneSummaries !== undefined || derived?.postReceipts !== undefined;
 }
 
-function jsonStory(story: PortableStory) {
-  const { source: { writingInstructions: _instructions, ...source }, memory } = snapshotStory(story);
-  return { ...source, memory };
+function jsonStory({ source: { narrativeStyle: _style, ...source }, derived }: PortableStory) {
+  const { source: { writingInstructions: _instructions, ...portable }, memory } = snapshotStory({ source, derived });
+  return { ...portable, memory };
 }
 
 export function encodeTransfer(story: PortableStory, secrets: (string | undefined)[] = []) {
@@ -343,7 +347,8 @@ export class BackupPassphraseRequired extends Error {}
 export async function encodeBackup(stories: PortableStory[], password: string, secrets: (string | undefined)[] = []) {
   if (!password) throw new BackupPassphraseRequired('Enter a backup passphrase');
   if (!stories.length || stories.length > 250) throw new Error('The backup supports 1 to 250 stories and projects');
-  const version = stories.some(expandedStory) ? 4 : stories.some(({ source }) => source.writingInstructions !== undefined) ? 3 : 2;
+  const version = stories.some(({ source }) => source.narrativeStyle !== undefined) ? 5
+    : stories.some(expandedStory) ? 4 : stories.some(({ source }) => source.writingInstructions !== undefined) ? 3 : 2;
   const content = JSON.parse(encode({ format: backupFormat, version, stories: stories.map(story => snapshotStory(story)) }, secrets));
   const { header, root } = await makeVault(password);
   const cipher = new VaultCipher(header.vault, root);
@@ -362,7 +367,7 @@ export async function decodeTransfer(file: Blob, password?: string): Promise<Tra
   let envelope = obj(JSON.parse(decoder.decode(bytes)));
   if (envelope.format === backupFormat) {
     const version = envelope.version;
-    if (version !== 1 && version !== 2 && version !== 3 && version !== 4) throw new Error('This file is not a supported encrypted backup');
+    if (version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5) throw new Error('This file is not a supported encrypted backup');
     if (!password) throw new BackupPassphraseRequired('Enter the backup passphrase');
     const header = decodeHeader(envelope.header as WireHeader);
     const cipher = new VaultCipher(header.vault, await unlockVault(password, header));

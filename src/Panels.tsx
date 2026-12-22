@@ -22,7 +22,9 @@ import type { Transfer } from './transfer';
 import { Dialog, download, shortcuts } from './ui';
 import { SyncDiagnosticsPanel } from './SyncDiagnosticsPanel';
 import { WritingInstructionsDialog } from './WritingInstructionsDialog';
-import { defaultSystemPromptVersion, resolveSystemPromptVersion, savedWritingInstructions, systemPromptLabel, systemPromptVersions, type SystemPromptVersion } from './writingPrompts';
+import { NarrativeStyleDialog } from './NarrativeStyleDialog';
+import { narrativeStyleLabel } from './narrativeStyle';
+import { defaultSystemPromptVersion, resolveSystemPromptVersion, savedWritingInstructions, systemPromptLabel, systemPromptVersions, usesCharacterGuidance, type SystemPromptVersion } from './writingPrompts';
 
 type Props = { panel: Panel; open: (panel: Panel) => void; drill: (panel: Panel) => void; close: () => void; session: Session; title?: string;
   currentWorkspace?: Workspace; previewWorkspace?: Workspace; lock: () => Promise<void>; switchWorkspace: (workspace: Workspace) => void; onCreated: (scope: string, after?: Panel) => void };
@@ -138,6 +140,7 @@ function SettingsPanel({ session, close, lock, open, panel, currentWorkspace }: 
   const { baseline } = connection;
   const [settings, setSettings] = useState<Settings>(() => structuredClone(baseline));
   const [editingInstructions, setEditingInstructions] = useState<string>();
+  const [editingStyle, setEditingStyle] = useState<string>();
   const [removal, confirmRemoval] = useState<Entry>();
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState('');
@@ -220,7 +223,7 @@ function SettingsPanel({ session, close, lock, open, panel, currentWorkspace }: 
       </fieldset>
       <section className="settings-section" id="settings-partnership"><h3>Writing partnership</h3>
         <label className="settings-row"><span><strong>System prompt version</strong>
-          <small id="system-prompt-help">Applies to all stories and generators. v2.2 gives characters more individual voices, motives and beliefs. You can switch back at any time.</small></span>
+          <small id="system-prompt-help">Applies to all stories and generators. v2.2 adds character guidance. v2.3 adds Natural and optional Narrative style profiles.</small></span>
           <span className="system-prompt-selection">
             <select name="system-prompt-version" aria-label="System prompt version" aria-describedby="system-prompt-help" disabled={session.readOnly || saving}
               value={settings.systemPromptVersion === undefined ? '' : resolveSystemPromptVersion(settings.systemPromptVersion)}
@@ -228,7 +231,7 @@ function SettingsPanel({ session, close, lock, open, panel, currentWorkspace }: 
               <option value="">v{defaultSystemPromptVersion} (app default)</option>
               {systemPromptVersions.map(version => <option key={version} value={version}>{systemPromptLabel(version)}</option>)}
             </select>
-            {resolveSystemPromptVersion(settings.systemPromptVersion) === '2.2' && <small className="prompt-beta-badge">Beta</small>}
+            {usesCharacterGuidance(resolveSystemPromptVersion(settings.systemPromptVersion)) && <small className="prompt-beta-badge">Beta</small>}
           </span>
         </label>
         {!source && <div className="settings-row"><span><strong>Coauthor personality</strong><small>Default for new stories and projects.</small></span>
@@ -241,6 +244,9 @@ function SettingsPanel({ session, close, lock, open, panel, currentWorkspace }: 
           <button type="button" className="outline" onClick={() => open({ kind: 'personality' })}>Edit Coauthor personality</button></div>
         <div className="settings-row"><span><strong>Story foundation</strong><small>Premise, characters, world rules and lasting direction.</small></span>
           <button type="button" className="outline" onClick={() => open({ kind: 'foundation' })}>Edit foundation</button></div>
+        <div className="settings-row"><span><strong>Narrative style</strong><small>{narrativeStyleLabel(source.narrativeStyle)}</small></span>
+          <button type="button" className="outline" aria-label={session.readOnly ? 'View narrative style' : 'Edit narrative style'} disabled={saving}
+            onClick={() => setEditingStyle(source.id)}>{session.readOnly ? 'View' : 'Edit'}</button></div>
         {source.kind === 'story' && <div className="settings-row"><span><strong>Custom writing instructions</strong><small>{savedWritingInstructions(source.writingInstructions) ? 'Added' : 'None'}</small></span>
           <button type="button" className="outline" aria-label={session.readOnly ? 'View custom writing instructions' : 'Edit custom writing instructions'} disabled={saving}
             onClick={() => setEditingInstructions(source.id)}>{session.readOnly ? 'View' : 'Edit'}</button></div>}
@@ -283,6 +289,11 @@ function SettingsPanel({ session, close, lock, open, panel, currentWorkspace }: 
   </Dialog>
     {source && editingInstructions === source.id && <WritingInstructionsDialog key={source.id} session={session} source={source}
       close={() => setEditingInstructions(undefined)} />}
+    {source && editingStyle === source.id && <NarrativeStyleDialog key={source.id} session={session} source={source}
+      close={() => setEditingStyle(undefined)} settings={() => {
+        setEditingStyle(undefined);
+        requestAnimationFrame(() => document.querySelector<HTMLSelectElement>('select[name="system-prompt-version"]')?.focus());
+      }} />}
     {removal && <RemoveSourceDialog session={session} entry={removal} close={() => confirmRemoval(undefined)} onRemoved={close} />}
   </>;
 }

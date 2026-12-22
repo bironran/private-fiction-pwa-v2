@@ -6,6 +6,7 @@ import { backgroundBasis, remapBackground, remapBackgroundProposal, type Backgro
 
 import { providers, type CustomConnection, type GenerationParameters, type Provider } from './providerConfig';
 import type { SystemPromptVersion } from './writingPrompts';
+import type { NarrativeStyle } from './narrativeStyle';
 
 export type { Provider } from './providerConfig';
 export type Model = { provider: Provider; id: string; parameters?: GenerationParameters; parallelAnalysis?: number };
@@ -168,6 +169,7 @@ export interface Source {
   kind: Entry['kind'];
   foundation: string;
   writingInstructions?: string;
+  narrativeStyle?: NarrativeStyle;
   background?: BackgroundPart[];
   backgroundBrief?: BackgroundBrief;
   partnership: Partnership;

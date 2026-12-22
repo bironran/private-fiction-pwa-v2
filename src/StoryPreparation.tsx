@@ -2,6 +2,8 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { backgroundStatus } from './BackgroundPane';
 import type { Source } from './domain';
 import { Icon, type IconName } from './Icon';
+import { NarrativeStyleDialog } from './NarrativeStyleDialog';
+import { narrativeStyleLabel } from './narrativeStyle';
 import type { Panel } from './Panes';
 import { agreementStatus, coauthorStatus, discussionSummary, materialStatus, sameReviewedGeneratorMaterial, storySetupRevision, type StoryCopySelection } from './preparationState';
 import type { Session } from './session';
@@ -62,13 +64,15 @@ export function PrepareStory({ source, session, close, edit, discuss, ideas, sug
   discuss: () => void; ideas: () => void; suggest: () => void; review: () => void;
 }) {
   const summary = discussionSummary(source, session.snapshot.derived, session.busy('summary'), !!session.snapshot.summaryFailed);
-  return <Dialog title="Prepare your story" className="preparation-sheet" close={close}>
+  const [editingStyle, setEditingStyle] = useState(false);
+  return <><Dialog title="Prepare your story" className="preparation-sheet" close={close}>
     <div className="preparation-body">
       <p className="muted">Develop a reusable starting point at your own pace.</p>
       <PreparationRow icon="book" title="Background & reference" status={`Optional · ${backgroundStatus(source, session)}`}
         action={() => edit({ kind: 'references' })} />
       <PreparationRow icon="conversation" title="Discuss with Coauthor" status={summary.count ? `${summary.count} saved discussion messages` : 'Explore your premise'} action={discuss} />
       <PreparationRow icon="users" title="POV & agency" status={agreementStatus(source)} action={() => edit({ kind: 'partnership' })} />
+      <PreparationRow icon="pencil" title="Narrative style" status={narrativeStyleLabel(source.narrativeStyle)} action={() => setEditingStyle(true)} />
       <h3 className="eyebrow">Foundation &amp; opening</h3>
       <PreparationRow icon="book" title="Foundation" status={materialStatus(source, 'foundation', session.materialInput('foundation'))}
         action={() => edit({ kind: 'foundation' })} />
@@ -83,13 +87,17 @@ export function PrepareStory({ source, session, close, edit, discuss, ideas, sug
       <button type="button" className="primary" onClick={review}>Review &amp; create story</button>
       <button type="button" className="preparation-link" onClick={close}>Continue brainstorming</button>
     </footer>
-  </Dialog>;
+  </Dialog>
+    {editingStyle && <NarrativeStyleDialog session={session} source={source} close={() => setEditingStyle(false)}
+      settings={() => { setEditingStyle(false); edit({ kind: 'settings' }); }} />}
+  </>;
 }
 
 export function ReviewStory({ source, session, close, edit, draft, change, created }: PreparationProps & {
   draft: ReviewDraft; change: (value: ReviewDraft) => void; created: () => void;
 }) {
   const [saving, setSaving] = useState(false);
+  const [editingStyle, setEditingStyle] = useState(false);
   const [error, setError] = useState('');
   const submitting = useRef(false);
   const { options } = draft;
@@ -117,7 +125,7 @@ export function ReviewStory({ source, session, close, edit, draft, change, creat
   if (changed) notice = 'Saved material changed while you were reviewing.';
   if (conflict) notice = 'Resolve the generator’s saved versions before creating a story.';
   if (error) notice = error;
-  return <Dialog title="Review & create story" className="preparation-sheet" close={() => { if (!submitting.current) close(); }}>
+  return <><Dialog title="Review & create story" className="preparation-sheet" close={() => { if (!submitting.current) close(); }}>
     <form id="review-story-form" className="preparation-body" onSubmit={event => { event.preventDefault(); void create(); }}>
       <label>Title<input name="title" value={draft.title} maxLength={180} required disabled={saving}
         onChange={event => change({ ...draft, title: event.target.value })} /></label>
@@ -126,6 +134,9 @@ export function ReviewStory({ source, session, close, edit, draft, change, creat
       <PreparationRow icon="book" title="Foundation" status={materialStatus(source, 'foundation', session.materialInput('foundation'))}
         label="Review" action={() => edit({ kind: 'foundation' })} />
       <PreparationRow icon="users" title="POV & agency" status={agreementStatus(source)} label="Configure" action={() => edit({ kind: 'partnership' })} />
+      <PreparationRow icon="pencil" title="Narrative style" label="Review"
+        status={options.narrativeStyle === false ? 'Natural in the new story' : narrativeStyleLabel(source.narrativeStyle)}
+        include={source.narrativeStyle ? include('narrativeStyle', 'Include narrative style') : undefined} action={() => setEditingStyle(true)} />
       <PreparationRow icon="pencil" title="Opening" status={`${materialStatus(source, 'opening', session.materialInput('opening'))}${options.opening ? '' : ' · Excluded from the copy'}`}
         label="Review" include={include('opening', 'Include the opening')} action={() => edit({ kind: 'opening-editor' })} />
       <PreparationRow icon="users" title="Coauthor" status={coauthorStatus(source)} label="Configure" action={() => edit({ kind: 'personality' })} />
@@ -153,7 +164,11 @@ export function ReviewStory({ source, session, close, edit, draft, change, creat
           {saving ? 'Creating story…' : 'Create independent story'}
         </button>}
     </footer>
-  </Dialog>;
+  </Dialog>
+    {editingStyle && <NarrativeStyleDialog session={session} source={source} close={() => setEditingStyle(false)}
+      saved={narrativeStyle => change({ ...draft, source: { ...draft.source, narrativeStyle } })}
+      settings={() => { setEditingStyle(false); edit({ kind: 'settings' }); }} />}
+  </>;
 }
 
 export function QuickStorySetup({ source, session, close, edit }: PreparationProps) {

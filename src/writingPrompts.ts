@@ -1,12 +1,13 @@
-export type SystemPromptVersion = '2.1' | '2.2';
-
+export const systemPromptVersions = ['2.1', '2.2', '2.3'] as const;
+export type SystemPromptVersion = typeof systemPromptVersions[number];
 export const defaultSystemPromptVersion: SystemPromptVersion = '2.1';
-export const systemPromptVersions = ['2.1', '2.2'] as const;
-export const systemPromptLabel = (version: SystemPromptVersion) => version === '2.2' ? 'v2.2 (Beta)' : 'v2.1';
+export const narrativeStyleVersion = '2.3';
+export const usesCharacterGuidance = (version?: SystemPromptVersion) => version === '2.2' || version === narrativeStyleVersion;
+export const systemPromptLabel = (version: SystemPromptVersion) => `v${version}${usesCharacterGuidance(version) ? ' (Beta)' : ''}`;
 
 export function resolveSystemPromptVersion(saved: unknown, productDefault = defaultSystemPromptVersion): SystemPromptVersion {
   if (saved === undefined) return productDefault;
-  return saved === '2.2' ? '2.2' : '2.1';
+  return systemPromptVersions.find(version => version === saved) ?? '2.1';
 }
 
 export const savedWritingInstructions = (text?: string) => typeof text === 'string' && text.trim() ? text : undefined;

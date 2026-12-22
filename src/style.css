@@ -1053,3 +1053,11 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
 .situation-choice small { display: block; }
 .situation-choice textarea, .situation-choice select, .situation-choice input { max-width: 100%; }
 .situation-review .actions button, .scene-edit-target { max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
+
+.narrative-style-controls { margin: 0; min-width: 0; }
+.narrative-style-controls legend { font-weight: 650; }
+.narrative-profile { padding-block: 7px; align-items: start; }
+.narrative-profile small { display: block; color: var(--muted); font-weight: 400; }
+.narrative-style-controls details, .narrative-style-controls + details { margin-block: 12px; }
+.narrative-style-controls summary, .narrative-style-controls + details summary { cursor: pointer; }
+.narrative-style-preview { white-space: pre-line; overflow-wrap: anywhere; }

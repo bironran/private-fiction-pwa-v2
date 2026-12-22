@@ -282,3 +282,53 @@ test('instruction review shows a clarification question and diagnostics preserve
   expect(await diagnostics.textContent()).not.toContain(key);
   expect(mock.unhandled).toEqual([]);
 });
+
+for (const theme of ['light', 'dark'] as const) {
+  test(`narrative style saves locally and preserves settings and writing geometry in ${theme}`, async ({ page }) => {
+    const mock = await intercept(page);
+    await page.setViewportSize(theme === 'dark' ? { width: 320, height: 425 } : { width: 1260, height: 830 });
+    await vault(page, theme);
+    const geometry = () => page.locator('.app-header, .mobile-panes, .pane-heading, .reading, .composer').evaluateAll(nodes =>
+      nodes.map(node => { const { y, height } = node.getBoundingClientRect(); return [y, height]; }));
+    const before = await geometry();
+    const panel = await settings(page);
+    await version(page).selectOption('2.3');
+    const edit = panel.getByRole('button', { name: 'Edit narrative style' });
+    await edit.click();
+    const style = page.getByRole('dialog', { name: 'Narrative style', exact: true });
+    await expect(style.getByText('Style applies with v2.3', { exact: false })).toBeVisible();
+    await style.getByRole('checkbox', { name: /^Drama/ }).check();
+    await style.getByRole('checkbox', { name: /^Dialogue/ }).check();
+    await style.getByText('Techniques', { exact: true }).click();
+    const subtext = style.getByRole('combobox', { name: 'Subtext', exact: true });
+    await subtext.selectOption('omit');
+    await style.getByText('Preview guidance', { exact: true }).click();
+    await expect(style.locator('.narrative-style-preview')).not.toContainText('unstated personal stake');
+    await expect(style.getByRole('button', { name: 'Save', exact: true })).toBeInViewport();
+    await page.keyboard.press('Escape');
+    const discard = page.getByRole('dialog', { name: 'Discard narrative style draft?' });
+    await expect(discard.getByRole('button', { name: 'Keep editing' })).toBeFocused();
+    await discard.getByRole('button', { name: 'Keep editing' }).click();
+    await style.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(style).toBeHidden();
+    await expect(edit).toBeFocused();
+    await expect(version(page)).toHaveValue('2.3');
+    expect(mock.requests).toHaveLength(0);
+    await panel.getByRole('button', { name: 'Save settings', exact: true }).click();
+    await expect(panel).toBeHidden();
+    expect(await geometry()).toEqual(before);
+    const reopened = await settings(page);
+    await reopened.getByRole('button', { name: 'Edit narrative style' }).click();
+    await expect(style.getByRole('checkbox', { name: /^Drama/ })).toBeChecked();
+    await style.getByRole('button', { name: 'Clear profiles' }).click();
+    await style.getByText('Techniques', { exact: true }).click();
+    await expect(subtext).toHaveValue('omit');
+    await style.getByRole('button', { name: 'Reset to Natural' }).click();
+    await expect(subtext).toHaveValue('auto');
+    await style.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await discard.getByRole('button', { name: 'Discard draft' }).click();
+    await expect(reopened.getByText('Drama + Dialogue')).toBeVisible();
+    expect(mock.violations).toEqual([]);
+    expect(mock.unhandled).toEqual([]);
+  });
+}
