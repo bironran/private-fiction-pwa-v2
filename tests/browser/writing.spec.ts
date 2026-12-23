@@ -4,7 +4,8 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 const passphrase = 'local synthetic passphrase';
 const syntheticKey = 'synthetic-never-remote-key';
 
-type Call = { task: string; user: Record<string, unknown>; model: string; authorization?: string; parameters: Record<string, unknown> };
+type Call = { task: string; user: Record<string, unknown>; model: string; authorization?: string; parameters: Record<string, unknown>; system?: string };
+const briefQuestion = 'One word only. Is the radio still on the desk?';
 async function fakeProvider(page: Page, brainstormReply = 'We could give the brass key a previous owner.', endpoint = 'https://api.venice.ai/api/v1/chat/completions') {
   const calls: Call[] = [];
   let failNarrative = false;
@@ -27,7 +28,7 @@ async function fakeProvider(page: Page, brainstormReply = 'We could give the bra
     const user = JSON.parse(messages[1].content);
     const task = stream ? 'narrative' : system.startsWith('Interpret the supplied') ? 'memory' : system.startsWith('Extract only') ? 'foundation' :
       system.startsWith('Summarize this') ? 'summary' : system.includes('After writing') ? 'post' : system.includes('Develop the story together') ? 'brainstorm' : 'discuss';
-    calls.push({ task, user, model, authorization, parameters });
+    calls.push({ task, user, model, authorization, parameters, system });
     if (stream) {
       const held = heldNarrative;
       heldNarrative = undefined;
@@ -48,7 +49,7 @@ async function fakeProvider(page: Page, brainstormReply = 'We could give the bra
       : task === 'brainstorm' ? { reply: brainstormReply, ideas: [{ text: 'The brass key once belonged to a pilot.', target: null, type: 'world-background' }] }
         : task === 'summary' ? { text: 'Keep the key as an unresolved possibility.' }
           : task === 'memory' ? { notes: ['Orla folded the map.'] } : task === 'foundation' ? { characters: ['Orla'] }
-            : { reply: 'A quiet arrival would make room for her answer.', ideas: [], changes: [] };
+            : { reply: user.currentAuthor === briefQuestion ? 'Yes.' : 'A quiet arrival would make room for her answer.', ideas: [], changes: [] };
     return route.fulfill({ json: { choices: [{ message: { content: JSON.stringify(content), reasoning_content: 'hidden-synthetic' }, finish_reason: 'stop' }] } });
   });
   return {
@@ -552,6 +553,8 @@ test('a generator can review foundation and opening changes and save an independ
     for (const saved of [existingOpening, foundation, opening]) expect(messages[1].content).not.toContain(saved);
     expect(messages[0].content).toContain('"kind":"opening"');
     expect(messages[0].content).not.toContain('"kind":"next"');
+    expect(messages[0].content).toContain('only to the proposed Opening prose.');
+    expect(messages[0].content).not.toContain('In open exploration,');
     suggestions++;
     const content = JSON.stringify(suggestions === 1 ? { text: reply, changes: [
       { kind: 'foundation', text: foundation }, { kind: 'opening', text: opening },
@@ -561,12 +564,17 @@ test('a generator can review foundation and opening changes and save an independ
     return route.fulfill({ json: { choices: [{ message: { content }, finish_reason: 'stop' }] } });
   });
   await setup(page, 'Scratch story');
+  await page.getByLabel('App menu').click();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('combobox', { name: 'System prompt version' }).selectOption('2.3');
+  await page.getByRole('button', { name: 'Save settings', exact: true }).click();
   await page.getByRole('button', { name: 'Library', exact: true }).click();
   await page.getByRole('button', { name: 'New story generator', exact: true }).click();
   await page.getByLabel('Title', { exact: true }).fill('Island project');
   await page.getByLabel('Existing text').fill(existingOpening);
   await page.getByRole('button', { name: 'Create generator', exact: true }).click();
   await page.getByRole('dialog', { name: 'Prepare your story' }).getByRole('button', { name: 'Continue brainstorming' }).click();
+  expect(fake.calls).toEqual([]);
   await page.getByRole('button', { name: 'Suggest changes to foundation & opening' }).click();
   await expect(page.getByRole('button', { name: 'Use as project opening' })).toBeVisible();
   await page.getByRole('button', { name: 'Memory', exact: true }).click();
@@ -653,21 +661,34 @@ test('story and generator removal requires confirmation and persists across unlo
 test('desktop writes, accepts, combines, recovers and reopens encrypted', async ({ page }) => {
   const fake = await fakeProvider(page);
   await setup(page, 'The salt map');
+  await page.getByLabel('App menu').click();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('combobox', { name: 'System prompt version' }).selectOption('2.3');
+  await page.getByRole('button', { name: 'Save settings', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Settings' })).toBeHidden();
   const story = page.getByLabel('Story draft');
   const partner = page.getByLabel('Writing Coauthor draft');
   const storyArea = page.getByTestId('story-pane');
   const initialGeometry = await geometry(page);
   await story.fill('I unfolded the chart.');
-  await storyArea.getByRole('button', { name: 'Write', exact: true }).last().click();
+  await expect(story).toHaveValue('I unfolded the chart.');
+  const submit = storyArea.locator('.composer-actions').getByRole('button', { name: 'Write', exact: true });
+  await submit.click();
   await expect(page.getByText('The signal flickered once.', { exact: false })).toBeVisible();
   await page.getByRole('button', { name: 'Use now', exact: true }).click();
   await expect(page.getByText('Now · Wait through one silent beat.')).toBeVisible();
   expect(await geometry(page)).toEqual(initialGeometry);
   await story.fill('I waited beside the chart.');
-  await partner.fill('Give the room a moment.');
+  await partner.fill(briefQuestion);
   await partner.press('Control+Enter');
-  await expect(page.getByText('A quiet arrival would make room for her answer.')).toBeVisible();
+  await expect(page.getByText('Yes.', { exact: true })).toBeVisible();
   await expect(story).toHaveValue('I waited beside the chart.');
+  const direct = fake.calls.filter(call => ['discuss', 'narrative', 'post'].includes(call.task));
+  expect(direct.map(call => call.task)).toEqual(['narrative', 'post', 'discuss']);
+  expect(direct[2].system).toContain('Stay with the latest exchange.');
+  expect(direct[2].user.currentAuthor).toBe(briefQuestion);
+  expect(JSON.stringify(direct[2].user)).not.toContain('I waited beside the chart.');
+  await expect(page.getByRole('button', { name: 'What stands out?' })).toHaveCount(0);
   await partner.fill('Keep Orla near the radio.');
   fake.failNext();
   await storyArea.getByRole('button', { name: 'Discuss and write' }).click();
@@ -687,6 +708,9 @@ test('desktop writes, accepts, combines, recovers and reopens encrypted', async 
   const retry = fake.calls.filter(call => call.task === 'narrative').at(-1)!;
   expect(retry.user.currentDiscussion).toBe('Keep Orla near the radio.');
   expect(retry.user.activeIdeas).toEqual(['Wait through one silent beat.']);
+  expect(JSON.stringify(retry.user.recentCreativeDiscussion)).toContain(briefQuestion);
+  expect(fake.calls.filter(call => ['narrative', 'post'].includes(call.task)).every(call =>
+    !call.system?.includes('In open exploration,'))).toBe(true);
   expect(foreground[0].user.currentAuthorContribution).toBe('I unfolded the chart.');
 
   await story.fill('An unsent local line.');
@@ -711,6 +735,7 @@ test('desktop writes, accepts, combines, recovers and reopens encrypted', async 
   await page.getByRole('button', { name: 'Unlock' }).click();
   await expect(story).toHaveValue('An unsent local line.');
   await expect(page.getByText('The signal flickered once.', { exact: false })).toHaveCount(2);
+  await expect(page.getByText('Yes.', { exact: true })).toBeVisible();
 });
 
 test('Brainstorm retains epochs, saves an idea-only answer and shares the accepted summary', async ({ page }, testInfo) => {

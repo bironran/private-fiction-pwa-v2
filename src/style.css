@@ -175,6 +175,7 @@ summary::-webkit-details-marker { display: none; }
 }
 .composer-tools, .composer-actions { display: flex; gap: 5px; align-items: center; min-width: 0; height: 100%; }
 .composer-tools { justify-content: space-between; }
+.composer-tools .planning-starter { flex: none; height: 100%; padding: 0 4px; font-size: .86rem; white-space: nowrap; }
 .composer-tools strong, .mode button, .pov button { font-size: .86rem; }
 .mode { display: flex; flex-shrink: 0; align-items: center; }
 .story .mode button { padding-inline: 7px; }

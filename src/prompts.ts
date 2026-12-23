@@ -1,3 +1,4 @@
+import { conversationCraft } from './conversationCraft';
 import { creativeVocabularyGuidance } from './creativeVocabulary';
 import { situationMarkerPacket } from './situationMarker';
 import type { ClosingEvidence, SceneCheck } from './scenes';
@@ -390,6 +391,11 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
     const currentTask = task === 'post' ? post : task === 'brainstorm'
       ? 'Develop the story together outside the immediate writing flow. Explore alternatives and their consequences. Play out promising premises when invited. workingDiscussion is exploratory Brainstorm history. Re-evaluate older or deleted epochs against the current story. Valid structured ideas save under the app’s local rules. New ideas default to Later. Activation is an author action. Foundation, fact, next-reply and opening changes still need review. Accepted summaries and saved ideas can cross into Writing.'
       : 'Engage directly with the current author’s question or direction. Offer your own perspective where it helps. Honor the scope of the request, including a request for a brief answer. Keep tentative possibilities open.';
+    const craft = version === narrativeStyleVersion &&
+      (task === 'brainstorm' || (task === 'discuss' && source.kind === 'story')) &&
+      current?.kind === 'author' && current.text.trim() && !setup && !current.idea && !extra &&
+      !context?.briefCandidate && !context?.adaptationDiscussion
+      ? conversationCraft(generator ? 'project' : task, source.narrativeStyle) : '';
     const allowsIdeas = !setup && !context?.adaptationDiscussion;
     const opportunity = task === 'post' ? (context?.post ? participationInstructions(context.post) : 'Leave reply empty when conversation would add nothing.')
       : setup ? '' : 'Respond directly to currentAuthor. Use reply for an answer or discussion. If a specific idea fully answers the author, it may stand on its own with an empty reply string.';
@@ -407,7 +413,7 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
       provenance, proposalEnvelope, allowsIdeas ? ideaProposals : '', setup ? '' : changeProposals,
       setup ? '' : generator ? openingProposal : nextProposal, opportunity,
       task === 'post' && current ? 'When a linked retention request needs clarification, set importance to "critical" so the author sees the question.' : '',
-      allowsIdeas ? ideaClassification : '', allowsIdeas ? directorProposals + directorSlot : '',
+      allowsIdeas ? ideaClassification : '', allowsIdeas ? directorProposals + directorSlot : '', craft,
     ].filter(Boolean).join(' ');
     const linked = source.ideas.find(idea => idea.id === current?.idea);
     const ideaData = (idea: Idea) => savedIdea(idea, active, bounded('part of saved idea', idea.text, 2000));
