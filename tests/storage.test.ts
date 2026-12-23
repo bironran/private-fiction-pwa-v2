@@ -1,7 +1,8 @@
 import 'fake-indexeddb/auto';
 import { expect, test, vi } from 'vitest';
-import { id, newSource } from '../src/domain';
-import { LocalDatabase, Repository, sourceKey } from '../src/repository';
+import { emptyDrafts, id, newSource, type Source, type Turn } from '../src/domain';
+import { unlockVault, VaultCipher, type Envelope } from '../src/crypto';
+import { draftKey, LocalDatabase, packAddress, Repository, sourceKey } from '../src/repository';
 import { SaveQueue } from '../src/saveQueue';
 
 test('queue coalesces exact contiguous keys and fences the in-flight batch', async () => {
@@ -172,4 +173,44 @@ test('vault copy preserves orphaned records and never upgrades an incompatible d
   expect(await destination.get('3')).toEqual(orphaned);
   expect(await destination.header()).toBeUndefined();
   destination.db.close();
+});
+
+test('old encrypted rollback checkpoints and superseded reactions are dropped on read and removed on ordinary save', async () => {
+  const password = 'synthetic legacy recovery test';
+  const local = await LocalDatabase.open(id());
+  const original = await Repository.create(local, password);
+  const globals = await original.globals();
+  const source = newSource('Legacy recovery story', 'story', globals.settings);
+  const kept: Turn = { id: id(), version: id(), input: '', prose: 'The retained passage.', mode: 'write', pov: '' };
+  const obsolete: Turn = { ...kept, id: id(), version: id(), prose: 'The old rollback contents.' };
+  const author = { id: id(), kind: 'author' as const, text: 'Keep the independent request.', at: 1 };
+  const reaction = { id: id(), kind: 'partner' as const, text: 'Obsolete full reaction.', at: 2, post: obsolete.version };
+  Object.assign(source, { turns: [kept], writing: [author, reaction] });
+  const head = sourceKey(source.id);
+  const draft = draftKey(source.id);
+  const reference = { id: id(), revision: 1 };
+  const file = packAddress(head, reference);
+  const header = (await local.header())!;
+  const cipher = new VaultCipher(header.vault, await unlockVault(password, header));
+  const recovery = { ...emptyDrafts(), writing: 'Unsent draft.', partial: 'Partial generation.', alternate: [obsolete] };
+  await local.commit([[head, await cipher.seal(head, 1, { packs: [reference] })],
+    [file, await cipher.seal(file, 1, { full: source })], [draft, await cipher.seal(draft, 1, recovery)]], []);
+  original.clear();
+  const repo = await Repository.unlock(local, password);
+  try {
+    expect((await repo.source(source.id)).writing).toEqual([author]);
+    expect(await repo.drafts(source.id)).toMatchObject({ writing: 'Unsent draft.', partial: 'Partial generation.' });
+    expect((await repo.drafts(source.id)).alternate).toBeUndefined();
+    await repo.update(head, [{ apply: value => ({ ...value as Source, title: 'Ordinary title edit' }) }]);
+    await repo.update(draft, [{ apply: value => value }]);
+    const snapshot = (await repo.snapshot(head))!;
+    const latest = snapshot.packs.at(-1)!;
+    const address = packAddress(head, latest);
+    const pack = await cipher.open(await local.get<Envelope>(address) as Envelope, address);
+    expect(pack).toMatchObject({ patch: { arrays: { writing: { remove: [reaction.id], put: [] } } } });
+    const checkpoint = await cipher.open(await local.get<Envelope>(draft) as Envelope, draft);
+    expect(checkpoint).not.toHaveProperty('alternate');
+    expect(checkpoint).toMatchObject({ writing: 'Unsent draft.', partial: 'Partial generation.' });
+    expect(await local.get(file)).toBeDefined();
+  } finally { cipher.clear(); repo.clear(); local.db.close(); }
 });

@@ -21,6 +21,11 @@ export type BackgroundCoverage = ReturnType<typeof coverageFor> & {
 };
 export type BackgroundPacket = { messages: Prompt; omitted: string[]; background?: BackgroundCoverage };
 
+export function currentBriefCandidate(source: Source, candidate?: BriefCandidate) {
+  return source.background?.length && candidate && candidate.previous === source.backgroundBrief?.revision &&
+    same(candidate.basis, backgroundBasis(source)) ? candidate : undefined;
+}
+
 export function creativeBackground(task: Task, source: Source, system: string, data: Record<string, unknown>, candidate?: BriefCandidate, budget = fallbackBackgroundInputBudget,
   countWire = false):
   { system: string; data: Record<string, unknown>; background?: BackgroundCoverage; omissions?: string[] } {
@@ -47,8 +52,9 @@ export function creativeBackground(task: Task, source: Source, system: string, d
     title: section.title, text: section.text,
     references: section.references.map(ref => toAnchor(anchorLabels, ref)).filter(Boolean),
   });
-  const review = task === 'brainstorm' && candidate && same(candidate.basis, backgroundBasis(source)) && candidate.previous === accepted?.revision
-    ? { status: 'Unaccepted candidate for discussion only.', sections: candidate.sections.map(({ title, text }) => ({ title, text })) } : undefined;
+  const attached = task === 'brainstorm' ? currentBriefCandidate(source, candidate) : undefined;
+  const review = attached
+    ? { status: 'Unaccepted candidate for discussion only.', sections: attached.sections.map(({ title, text }) => ({ title, text })) } : undefined;
   const discussion = task === 'brainstorm' || task === 'discuss';
   system += ` ${readingGuide} ${voices}`;
   if (adapted) system += ` ${distilledAuthority}`;

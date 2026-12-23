@@ -527,8 +527,7 @@ test('the planning starter preserves drafts and retries one visible author messa
     expect(await session.askWhatStandsOut('stale')).toBeFalsy();
     session.discussBackground('synthetic-brief-candidate');
     session.draft('brainstorm', '');
-    expect(session.planningStarter).toBeUndefined();
-    expect(await session.askWhatStandsOut(scope)).toBeFalsy();
+    expect(session.planningStarter).toBe(text);
     session.leaveBackground();
     expect(sent).toHaveLength(0);
     const first = session.askWhatStandsOut(scope);

@@ -372,3 +372,40 @@ for (const kind of ['generator', 'story'] as const) {
     await expect(pane.getByRole('button', { name: 'Accept memory change' })).toHaveCount(0);
   });
 }
+
+test('Story Builder offers Retry and discussion rollback on a setup reply', async ({ page }) => {
+  const setupPackets: string[] = [];
+  await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/u, async route => {
+    if (!route.request().url().startsWith('https://api.venice.ai/api/v1/chat/completions')) return route.abort();
+    const { messages } = route.request().postDataJSON();
+    const setup = messages[0].content.includes('For this setup request');
+    if (setup) setupPackets.push(messages[1].content);
+    const number = setupPackets.length;
+    const response = setup ? { reply: 'Setup reply ' + number, changes: [
+      { kind: 'foundation', text: 'A fresh charter ' + number }, { kind: 'opening', text: 'A fresh scene ' + number },
+    ] } : { reply: 'A later planning exchange.' };
+    return route.fulfill({ json: { choices: [{ message: { content: JSON.stringify(response) }, finish_reason: 'stop' }] } });
+  });
+  await vault(page, true);
+  await create(page, 'The test generator', 'generator');
+  await dialog(page, 'Prepare your story').getByRole('button', { name: 'Suggest foundation & opening', exact: true }).click();
+  const conversation = page.getByRole('region', { name: 'Brainstorm Coauthor' });
+  const first = conversation.locator('.message').filter({ hasText: 'Setup reply 1' });
+  await expect(first).toBeVisible();
+  await conversation.getByRole('textbox', { name: 'Brainstorm draft' }).fill('Later request for a different direction.');
+  await conversation.getByRole('button', { name: 'Discuss', exact: true }).click();
+  await expect(conversation.getByText('A later planning exchange.')).toBeVisible();
+  await first.getByRole('button', { name: 'Reply actions' }).click();
+  await conversation.getByRole('group', { name: 'Reply actions' }).getByRole('button', { name: 'Retry', exact: true }).click();
+  const fresh = conversation.locator('.message').filter({ hasText: 'Setup reply 2' });
+  await expect(fresh.getByText('A fresh scene 2')).toBeVisible();
+  expect(setupPackets).toHaveLength(2);
+  expect(setupPackets[1]).not.toMatch(/Setup reply 1|Later request/);
+  await fresh.getByRole('button', { name: 'Reply actions' }).click();
+  await conversation.getByRole('group', { name: 'Reply actions' }).getByRole('button', { name: 'Rollback to here' }).click();
+  const confirm = dialog(page, 'Rollback to here');
+  await expect(confirm).toContainText('Remove 2 later messages from Story Builder discussion.');
+  await confirm.getByRole('button', { name: 'Remove messages' }).click();
+  await expect(conversation.getByText('A later planning exchange.')).toHaveCount(0);
+  await expect(fresh).toBeVisible();
+});

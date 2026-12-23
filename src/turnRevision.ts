@@ -85,7 +85,7 @@ export function removeLatest(source: Source, removal: RemovedTurn): Source {
   };
 }
 
-function restoreRows<T extends { id: string }>(current: T[], order: string[], removed: T[]) {
+export function restoreRows<T extends { id: string }>(current: T[], order: string[], removed: T[]) {
   const rows = new Map(removed.map(row => [row.id, row]));
   const known = new Set(order);
   const existing = new Set(current.map(row => row.id));

@@ -10,14 +10,14 @@ import { backgroundBasis, backgroundPassages, backgroundProposalCurrent, newBack
   reviseCorrections, type BackgroundPart, type BackgroundProposal, type BriefBasis,
   type BriefCandidate, type BriefSection } from './background';
 import { applyCharacterImport, characterImportParts, characterImportStale, importPlanProblem, type CharacterImportPlan } from './characterCardPlan';
-import { analysisBatch, studyBackground, type BackgroundPacket } from './backgroundPrompts';
+import { analysisBatch, currentBriefCandidate, studyBackground, type BackgroundPacket } from './backgroundPrompts';
 import { DriveFiles } from './driveFiles';
 import { authorizeDrive, driveAccessToken, driveClientId, driveConfigured, driveOAuthReady, DrivePopupError, loadDriveOAuth, type DrivePrompt } from './driveOAuth';
 import type { DriveSync, DriveConflict, Refresh } from './driveSync';
 import type { Stream } from './syncState';
 import { syncFailure, type SyncContext } from './syncDiagnostics';
 import {
-  anchorOf, authoredOpening, characterBackground, compatibleBatches, coveredMemory, currentSummaryRevision, eligibleVersions, emptyDerived, emptyDrafts, foundationFields, generatedReply, id, latest, limitedContinuity, memoryForPrompt, memoryPartOffset, memoryParts, protectedVersion, summaryDiscussion, newSource, oneTurnDirection, proposalIdeaDuration, remapSourceIds, replaceUnique, same, storyIdRemapper, uniqueTitle, viewpoints,
+  anchorOf, authoredOpening, characterBackground, compatibleBatches, coveredMemory, currentSummaryRevision, eligibleVersions, emptyDerived, emptyDrafts, foundationFields, generatedReply, id, latest, limitedContinuity, memoryForPrompt, memoryPartOffset, memoryParts, protectedVersion, retainedConversation, summaryDiscussion, newSource, oneTurnDirection, proposalIdeaDuration, remapSourceIds, replaceUnique, same, storyIdRemapper, uniqueTitle, viewpoints,
   type Activity, type Batch, type ComposerSlot, type Model, type MemoryChange, type Derived, type Drafts, type Entry, type Globals, type Idea, type IdeaDuration, type IdeaState, type Message, type Proposal, type Receipt, type RemovedTurn, type RevisionAction, type RevisionCapture, type Settings, type Source, type Task, type Turn, type Workspace,
 } from './domain';
 import { Diagnostics, type GuidanceTrace, type ObservationStatus, type ProposalIssue, type Trace, type SceneTrace } from './diagnostics';
@@ -36,7 +36,7 @@ import { activityKey, activityRebuildLimit, derivedKey, draftKey, globalsKey, so
 import { SaveQueue } from './saveQueue';
 import { sameReviewedGeneratorMaterial, type StoryCopySelection } from './preparationState';
 import type { PortableStory } from './transfer';
-import { preserveTurnDiscussion, previewRemoval, removeLatest, restoreLatest, sameRemoval, turnDiscussion } from './turnRevision';
+import { preserveTurnDiscussion, previewRemoval, removeLatest, restoreLatest, restoreRows, sameRemoval, turnDiscussion } from './turnRevision';
 import { adaptationBasis, analysisKey, candidatePacket, corpusAnchorPosition, corpusDocumentKeys, corpusRecordKeys, corpusRecipe,
   evidenceRecordKeys, extractionPacket, matchingSurvey, planAdaptation, prepareCollection, rangeLabel, reductionPacket, reviewAdaptation, sameAdaptationIntent, stageInputLimit, surveyPacket, validateAdaptationIntent,
   type AdaptationOptions, type AdaptationPacket, type AdaptationPlan, type AdaptationReview, type AdaptationStep, type CorpusManifest,
@@ -46,9 +46,15 @@ type Retry = NonNullable<Drafts['retry']>;
 type MaterialField = 'foundation' | 'opening';
 type CapturedConnection = { model: Model; key: string; custom?: CustomDispatch };
 type AdaptationDiscussion = { coverage: string; sections: { title: string; text: string }[] };
+type CandidateDiscussion =
+  | { kind: 'brief'; scope: string; id: string }
+  | { kind: 'adaptation'; scope: string; id: string; attachment: AdaptationDiscussion };
+type DiscussionInput = { candidate: CandidateDiscussion; brief?: BriefCandidate } | { reference: SceneReference };
+type RolledBackPassages = { turns: Turn[]; prefix: string[]; released: string[]; writing: Message[]; order: string[]; receipts: Receipt[] };
+type DiscussionRollback = { scope: string; workspace: Workspace; reply: Message; removed: Message[] };
 type PreparationDispatch = { stage: string; kind: AdaptationStep['kind']; fits: (messages: Prompt) => boolean; reserve: (messages: Prompt) => Promise<void> };
-type Call = { started: number; traces: Trace[]; custom?: boolean; controller: AbortController; scope: string; name: Task; valid: () => boolean; anchor?: string;
-  systemPromptVersion: SystemPromptVersion; adaptationDiscussion?: AdaptationDiscussion };
+type Call = { started: number; traces: Trace[]; custom?: boolean; controller: AbortController; scope: string; name: Task; valid: () => boolean; anchor?: string; replyRetry?: boolean;
+  systemPromptVersion: SystemPromptVersion; adaptationDiscussion?: AdaptationDiscussion; briefDiscussion?: BriefCandidate };
 type State = {
   continuityWarning?: string;
   staleForwardDraft?: { write?: string; instruct?: string };
@@ -106,7 +112,8 @@ type Observation = { scope: string; version: string; text: string; trace: string
 const samePostAuthority = (left: Source, right: Source) => left.id === right.id && left.foundation === right.foundation &&
   same(left.background, right.background) && left.backgroundBrief?.revision === right.backgroundBrief?.revision &&
   same(left.partnership, right.partnership) && same(left.facts, right.facts) && same(left.ideas, right.ideas) && same(left.directions, right.directions);
-function replyFor(object: Record<string, unknown>, key: string, stage: Task, state: Source, author: Message | undefined, prompt: Prompt, trace: Trace, waiting: Set<string> = new Set()): Reply {
+function replyFor(object: Record<string, unknown>, key: string, stage: Task, state: Source, author: Message | undefined, prompt: Prompt, trace: Trace,
+  waiting: Set<string> = new Set(), replacement = false): Reply {
   const reply = object.reply === undefined ? object.text : object.reply;
   const issues: ValidationIssue[] = [];
   const expected = 'Return a reply string of at most 24,000 characters.';
@@ -167,7 +174,8 @@ function replyFor(object: Record<string, unknown>, key: string, stage: Task, sta
   for (const [index, entry] of changes.entries()) {
     if (reservedDirector(entry?.kind) || reservedDirector(entry?.role)) proposalIssues.push({ path: 'changes', index, code: 'misplaced Director' });
   }
-  if (typeof reply === 'string' && !reply.trim() && stage !== 'post' && !proposals.some(proposal => proposal.kind === 'idea' && proposal.state !== 'done')) {
+  if (typeof reply === 'string' && !reply.trim() && stage !== 'post' && (!replacement || projectSetup) &&
+      !proposals.some(proposal => proposal.kind === 'idea' && proposal.state !== 'done')) {
     issues.unshift({ field: 'reply', problem: 'Reply is blank.',
       expected: projectSetup ? 'Return a nonempty reply for project setup.' : 'Return a nonempty reply or a valid creative idea that answers the author.' });
   }
@@ -273,8 +281,11 @@ export class Session {
   private editAttempts: EditAttempt[] = [];
   private editRetry?: { operation: string; epoch: number };
   private admittingEdit?: { epoch: number; scope: string; turn: Turn; attempt: EditAttempt };
-  private discussingCandidate?: string;
-  private discussingAdaptation?: { id: string; attachment: AdaptationDiscussion };
+  private pendingCandidateDiscussion?: CandidateDiscussion;
+  private discussionInputs = new Map<string, DiscussionInput>();
+  private rolledBack = new Map<string, RolledBackPassages>();
+  private earlierReactions = new Map<string, Message[]>();
+  private rollingBackDiscussion = false;
   private backgroundIntent = 0;
   private readonly customAuthorization: CustomAuthorization;
   private customActivity = new AbortController();
@@ -431,6 +442,7 @@ export class Session {
   getSnapshot = () => this.state;
   subscribe = (listen: () => void) => { this.listeners.add(listen); return () => this.listeners.delete(listen); };
   busy(task: Task) { return task === 'situation-marker' ? this.markers.size > 0 : this.calls.has(task); }
+  get retryingReaction() { return this.calls.get('post')?.replyRetry === true; }
   get rebuilding() {
     const scope = this.state.source?.id;
     return Boolean(scope && (this.startingRebuild === scope || this.state.activity.memoryRebuilds?.[scope] || this.state.derived.rebuilding));
@@ -473,6 +485,7 @@ export class Session {
     const previous = this.state.source;
     const previousCustom = this.state.globals.settings.custom;
     this.state = { ...this.state, ...patch };
+    if (this.pendingCandidateDiscussion && !this.validCandidateDiscussion(this.pendingCandidateDiscussion)) this.pendingCandidateDiscussion = undefined;
     if (patch.globals) {
       const next = patch.globals.settings.custom;
       providerSecrets(patch.globals.settings).forEach(secret => this.secrets.add(secret));
@@ -580,13 +593,18 @@ export class Session {
     if (immediate) this.checkpoint();
     return saved;
   }
-  private saveSource(apply: (value: Source) => Source, options: { guard?: () => boolean; immediate?: boolean; scope?: string } = {}) {
+  private saveSource(apply: (value: Source) => Source, options: { guard?: () => boolean; immediate?: boolean; scope?: string; rememberReactions?: boolean } = {}) {
     const active = options.scope ?? this.state.source?.id;
     if (!active) return Promise.reject(new Error('Open a story first'));
     const selected = this.pendingViewpoints.get(active);
     let included = false;
+    let earlier: Message[] = [];
     return this.queueChange<Source>(sourceKey(active), value => {
       let next = apply(value);
+      if (options.rememberReactions !== false && next.turns !== value.turns) {
+        const retained = new Set(next.turns.map(turn => turn.version));
+        earlier = next.writing.filter(message => message.post && !retained.has(message.post));
+      } else earlier = [];
       if (next.turns !== value.turns && next.turns.length < value.turns.length) {
         // Returning to an older head must not make a stored check fresh again.
         next = { ...next, ideas: next.ideas.map(idea => {
@@ -598,6 +616,11 @@ export class Session {
       included = selected !== undefined && !same(next, value) && (!selected || viewpoints(next).includes(selected));
       return included ? { ...next, partnership: { ...next.partnership, selectedViewpoint: selected } } : next;
     }, options.guard, options.immediate ?? true).then(() => {
+      if (earlier.length && !this.closing) {
+        const incoming = new Set(earlier.map(message => message.id));
+        this.earlierReactions.set(active, [...(this.earlierReactions.get(active) ?? []).filter(message => !incoming.has(message.id)), ...earlier]);
+        this.emit();
+      }
       if (included && this.state.source?.id === active && this.state.source.partnership.selectedViewpoint === selected &&
           this.pendingViewpoints.get(active) === selected) this.pendingViewpoints.delete(active);
     });
@@ -622,12 +645,12 @@ export class Session {
     const scope = this.state.source?.id;
     if (!scope || this.readOnly) return Promise.resolve();
     this.patchDraft(patch);
-    const { retry, partial, revisionRetry, revisionPartial, alternate, removed, retiredDraftStamps } = this.state.drafts;
+    const { retry, partial, revisionRetry, revisionPartial, removed, retiredDraftStamps } = this.state.drafts;
     const fold = this.diagnostics.beginFold(scope);
     let folded: Drafts['usageStats'];
     return this.queueChange<Drafts>(draftKey(scope), saved => {
       const next = {
-        ...saved, retry, partial, revisionRetry, revisionPartial, alternate, removed, retiredDraftStamps,
+        ...saved, retry, partial, revisionRetry, revisionPartial, removed, retiredDraftStamps,
         ...(patch.story === '' && { story: '' }),
         ...(patch.writing === '' && { writing: '' }),
         ...(patch.brainstorm === '' && { brainstorm: '' }),
@@ -1124,7 +1147,7 @@ export class Session {
     const entry = this.state.globals.entries.find(item => item.id === target.id && !item.deleted && !item.archived);
     if (!entry || this.state.driveConflicts[sourceKey(entry.id)] || !await this.repo.local.get(sourceKey(entry.id)).catch(() => undefined)) return;
     const drafts = await this.repo.drafts(entry.id).catch(() => undefined);
-    if (!drafts || drafts.retry || drafts.revisionRetry || drafts.removed || drafts.alternate || intent !== this.navigationIntent ||
+    if (!drafts || drafts.retry || drafts.revisionRetry || drafts.removed || intent !== this.navigationIntent ||
         this.state.source || this.navigating || this.closing) return;
     await this.open(entry, true);
     if (this.navigationIntent === intent + 1 && this.snapshot.source?.id === entry.id) return entry.kind === 'project' ? 'brainstorm' :
@@ -2021,16 +2044,29 @@ export class Session {
     this.pauseAdaptation();
     this.cancelBackground();
     this.discardAdaptationPlan();
-    this.discussingCandidate = undefined;
-    this.discussingAdaptation = undefined;
+    this.pendingCandidateDiscussion = undefined;
+  }
+
+  private validCandidateDiscussion(selection: CandidateDiscussion) {
+    const { source, driveConflicts } = this.state;
+    if (!source || source.id !== selection.scope || driveConflicts[sourceKey(source.id)]) return false;
+    if (selection.kind === 'brief') {
+      const candidate = this.state.backgroundCandidate;
+      return candidate?.id === selection.id && Boolean(currentBriefCandidate(source, candidate));
+    }
+    const candidate = this.state.sourceCollection?.manifest.candidate;
+    return candidate?.id === selection.id && same(candidate.basis, adaptationBasis(source)) &&
+      sameAdaptationIntent(candidate.options, this.state.adaptationDraft);
   }
 
   discussBackground(candidate?: string) {
-    this.discussingAdaptation = undefined;
-    this.discussingCandidate = candidate;
+    const scope = this.state.source?.id;
+    const selection = candidate && scope ? { kind: 'brief' as const, id: candidate, scope } : undefined;
+    if (selection && !this.validCandidateDiscussion(selection)) return;
+    this.pendingCandidateDiscussion = selection;
     if (!this.state.drafts.brainstorm.trim()) {
       this.draft('brainstorm', candidate ? 'I’d like to discuss the background brief candidate.' : 'I’d like to discuss the background brief.');
-    }
+    } else this.emit();
   }
 
   private async saveBackground(scope: string, apply: (source: Source) => Source, current = () => true) {
@@ -2389,11 +2425,11 @@ export class Session {
       remaining -= title.length + excerpt.length;
       return [{ title, text: excerpt }];
     });
-    this.discussingCandidate = undefined;
-    this.discussingAdaptation = { id: candidateId, attachment: {
+    this.pendingCandidateDiscussion = { kind: 'adaptation', scope: this.state.source.id, id: candidateId, attachment: {
       coverage: `${candidate.coverage.count} of ${candidate.coverage.total} passages · excerpts`, sections,
     } };
     if (!this.state.drafts.brainstorm.trim()) this.draft('brainstorm', 'I’d like to discuss the distilled background candidate.');
+    else this.emit();
   }
 
   async acceptAdaptation(scope: string, candidateId: string, review: AdaptationReview) {
@@ -2485,7 +2521,7 @@ export class Session {
 
   get backgroundCandidateCurrent() {
     const { source, backgroundCandidate: candidate } = this.state;
-    return !!source && !!candidate && candidate.previous === source.backgroundBrief?.revision && same(candidate.basis, backgroundBasis(source)) &&
+    return !!source && !!currentBriefCandidate(source, candidate) &&
       !this.state.driveConflicts[sourceKey(source.id)];
   }
 
@@ -2497,7 +2533,6 @@ export class Session {
 
   rejectBackground(candidate: string) {
     if (this.state.backgroundCandidate?.id === candidate) {
-      if (this.discussingCandidate === candidate) this.discussingCandidate = undefined;
       this.emit({ backgroundCandidate: undefined });
     }
   }
@@ -2840,12 +2875,11 @@ export class Session {
     const { model, key, custom } = captured ?? this.captureConnection(task);
     call.custom = Boolean(custom);
     const redact = (text: string) => this.diagnostics.redact(text, [...this.providerSecrets, key]);
-    const candidate = this.state.backgroundCandidate;
     const context = { ...participation, model, backgroundBudget: backgroundInputBudget(model, task),
       systemPromptVersion: call.systemPromptVersion,
       ...(task === 'discuss' || task === 'brainstorm' ? { currentViewpoint: this.selectedViewpoint(source),
-        briefCandidate: this.discussingCandidate === candidate?.id ? candidate : undefined,
-        adaptationDiscussion: call.adaptationDiscussion } : {}),
+        briefCandidate: call.briefDiscussion,
+        adaptationDiscussion: call.adaptationDiscussion, retrySetup: call.replyRetry } : {}),
     };
     if (task === 'instruction-analysis') throw new Error('Instruction reviews use their own request path.');
     const prepared: ReturnType<typeof packet> = background ?? packet(task, source, this.state.derived, input, current, extra, context);
@@ -3026,7 +3060,7 @@ export class Session {
 
   async sendNarrative(retry = false) {
     const source = this.state.source;
-    if (!source || source.kind !== 'story' || this.readOnly || this.navigating || this.busy('narrative')) return;
+    if (!source || source.kind !== 'story' || this.readOnly || this.navigating || this.rollingBackDiscussion || this.retryingReaction || this.busy('narrative')) return;
     const drafts = this.state.drafts;
     if ((drafts.revising && source.turns.length) || this.state.staleForwardDraft) return;
     const available = drafts.retry;
@@ -3042,13 +3076,14 @@ export class Session {
     const combined = useRetry ? available.combined ?? '' : drafts.writing.trim();
     const input = useRetry ? available : { operation: id(), input: drafts.story.trim(), mode: drafts.mode, pov, after,
       draftStamp: drafts.draftStamps?.[drafts.mode], combinedDraftStamp: combined ? drafts.draftStamps?.writing : undefined };
-    await this.runNarrative(source, input, combined, Boolean(useRetry));
+    const retired = input.discussion && source.discussionRetirements?.messages.includes(input.discussion);
+    await this.runNarrative(source, retired ? { ...input, discussion: undefined, combined: undefined } : input, retired ? '' : combined, Boolean(useRetry));
   }
 
   async sendRevision(action: RevisionAction) {
     const { source, drafts } = this.state;
     const turn = latest(source?.turns ?? []);
-    if (!source || source.kind !== 'story' || !turn || !generatedReply(turn) || this.readOnly || this.navigating || this.busy('narrative')) return;
+    if (!source || source.kind !== 'story' || !turn || !generatedReply(turn) || this.readOnly || this.navigating || this.rollingBackDiscussion || this.retryingReaction || this.busy('narrative')) return;
     const draft = drafts.revision;
     if (draft?.text.trim() && !sameTarget(draft, turn)) {
       this.error(new Error('Review the saved instructions before using them on this version.'));
@@ -3542,7 +3577,8 @@ export class Session {
   }
 
   postStatus(turn: Turn) {
-    if (this.terminalPost === turn.version || this.state.source?.writing.some(message => message.post === turn.version)) return 'admitted';
+    if (this.terminalPost === turn.version || this.state.source?.discussionRetirements?.posts.includes(turn.version) ||
+        this.state.source?.writing.some(message => message.post === turn.version)) return 'admitted';
     const source = this.state.source;
     const index = source?.turns.findIndex(item => item.version === turn.version) ?? -1;
     if (index >= 0 && this.state.derived.postReceipts?.some(item =>
@@ -3592,10 +3628,186 @@ export class Session {
     return { ...result, [workspace]: [...timeline, ...marker, { ...message, anchor }] };
   }
 
+  private replyActionBlocked(workspace: Workspace) {
+    return this.readOnly || this.closed || this.closing || this.navigating || this.rollingBackDiscussion ||
+      this.state.source && Boolean(this.state.driveConflicts[sourceKey(this.state.source.id)]) ||
+      (workspace === 'writing' ? this.busy('discuss') || this.busy('narrative') || this.busy('post') : this.busy('brainstorm') || this.busy('summary'));
+  }
+
+  private replyRequest(source: Source, workspace: Workspace, reply: Message) {
+    const turnIndex = reply.post ? source.turns.findIndex(turn => turn.version === reply.post) : -1;
+    const turn = source.turns[turnIndex];
+    const authorId = reply.post ? turn?.discussion : reply.replyTo;
+    const author = authorId ? byId(source[workspace], authorId) : undefined;
+    const input = author && this.discussionInputs.get(author.id);
+    const reason = reply.post && !turn ? 'The original passage is no longer retained.'
+      : (!reply.post || authorId) && author?.kind !== 'author' ? 'The original author request is unavailable.'
+      : author?.idea && !byId(source.ideas, author.idea) ? 'The original linked idea is unavailable.'
+      : !this.discussionInputCurrent(author, input) ? 'The original discussion attachment is no longer available.'
+      : undefined;
+    const task = reply.post ? 'post' : workspace === 'writing' ? 'discuss' : 'brainstorm';
+    return { author, turnIndex, task, input, reason } as const;
+  }
+
+  retryReplyProblem(scope: string, workspace: Workspace, reply: Message) {
+    const source = this.state.source;
+    if (!source || source.id !== scope || reply.kind !== 'partner' || !same(byId(source[workspace], reply.id), reply)) {
+      return reply.post ? 'The original passage is no longer retained.' : 'This reply has changed.';
+    }
+    return this.replyRequest(source, workspace, reply).reason ??
+      (this.replyActionBlocked(workspace) ? 'Retry is unavailable while this discussion is busy or read-only.' : undefined);
+  }
+
+  private retryProposals(proposals: Proposal[], source: Source) {
+    const normalize = (value: string) => value.trim().replace(/\s+/gu, ' ').toLowerCase();
+    const known = new Set<string>();
+    const key = (kind: Proposal['kind'], value: string) => kind + '/' + normalize(value);
+    for (const idea of source.ideas) known.add(key('idea', idea.text));
+    for (const fact of source.facts) known.add(key('fact', fact.text));
+    for (const direction of source.directions) known.add(key('next', direction.text));
+    for (const part of source.background ?? []) known.add(key('background-supplement', part.text));
+    for (const receipt of source.receipts) {
+      known.add(key(receipt.proposal.kind, receipt.proposal.text));
+      if (receipt.text) known.add(key(receipt.proposal.kind, receipt.text));
+    }
+    for (const message of [...source.writing, ...source.brainstorm]) {
+      for (const proposal of message.proposals ?? []) known.add(key(proposal.kind, proposal.text));
+    }
+    return proposals.filter(proposal => {
+      const signature = key(proposal.kind, proposal.text);
+      if (known.has(signature)) return false;
+      known.add(signature);
+      return true;
+    });
+  }
+
+  async retryReply(scope: string, workspace: Workspace, reply: Message) {
+    const problem = this.retryReplyProblem(scope, workspace, reply);
+    if (problem) { this.error(new Error(problem)); return false; }
+    const source = this.state.source!;
+    const { task } = this.replyRequest(source, workspace, reply);
+    const chain = id();
+    let current: Source | undefined;
+    const call = this.start(task, scope, () => !this.closing && !this.state.driveConflicts[sourceKey(scope)] &&
+      (!current || this.state.source === current), reply.post);
+    call.replyRetry = true;
+    let trace: Trace | undefined;
+    this.dismiss();
+    try {
+      await this.settled();
+      if (!call.valid()) return false;
+      current = this.state.source!;
+      if (!same(byId(current[workspace], reply.id), reply)) throw new Error('This reply changed. Open its actions again.');
+      const { author, turnIndex, input, reason } = this.replyRequest(current, workspace, reply);
+      if (reason) throw new Error(reason);
+      const conversation = current[workspace];
+      const boundary = conversation.findIndex(message => message.id === (reply.post ? reply.id : author!.id));
+      const before = conversation.filter((message, index) => index < boundary || message.kind === 'summary');
+      // Keep live decisions and use only the conversational prefix. A Post
+      // also needs the retained story through its exact passage.
+      const promptSource: Source = { ...current, [workspace]: before,
+        ...(workspace === 'brainstorm' && { writing: current.writing.filter(message => message.kind === 'summary' || message.at < author!.at) }),
+        ...(turnIndex >= 0 && { turns: current.turns.slice(0, turnIndex + 1) }) };
+      const gate = task === 'post' ? postGate(promptSource, Date.now(), author) : undefined;
+      if (gate) gate.solicitation = { ...gate.solicitation, conversation: true };
+      const setup = current.kind === 'project' && author?.text === projectSuggestionRequest;
+      const basis = proposalBasis(promptSource, this.state.derived);
+      const extra = this.attachDiscussionInput(call, input);
+      const { value: decoded, trace: accepted } = await this.invokeStructured(call, chain, promptSource, (response, key, messages, trace) => {
+        const decoded = replyFor(call.adaptationDiscussion ? { ...response, ideas: [], changes: [] } : response,
+          key, task, current!, author, messages, trace, undefined, true);
+        const proposals = this.retryProposals(decoded.proposals, current!);
+        if (setup && (!proposals.some(item => item.kind === 'foundation') || !proposals.some(item => item.kind === 'opening'))) {
+          throw new ResponseValidationError('Coauthor did not supply a fresh setup pair', [
+            { field: 'changes', problem: 'A fresh Foundation and Opening pair is missing.', expected: 'Return both proposals with fresh wording.' },
+          ]);
+        }
+        if (!decoded.text.trim() && !proposals.length) throw new ResponseValidationError('Coauthor returned no new reply', [
+          { field: 'reply', problem: 'There is no reply text or new proposal.', expected: 'Return a useful reply or a new proposal.' },
+        ]);
+        return { ...decoded, proposals };
+      }, author, extra, gate);
+      trace = accepted;
+      trace.timingNormalization = decoded.timingNormalization;
+      if (trace.post && gate) {
+        trace.post.reply = routeReply(decoded.text, decoded.importance, gate);
+        trace.post.ideas = decoded.ideaTypes;
+        if (decoded.importance !== undefined) trace.returnedImportance = this.diagnostics.clean(JSON.stringify(decoded.importance), this.providerSecrets);
+      }
+      const applied = reply.proposals?.filter(proposal => byId(current!.receipts, proposal.id)) ?? [];
+      const proposals = decoded.proposals.map(proposal => proposal.kind === 'idea' && relativeTiming(proposal.timing) ? { ...proposal, basis } : proposal);
+      // The portable proposal envelope allows at most four cards per reply.
+      // Older receipts remain independently authoritative if all slots are used.
+      const replacement: Message = { ...reply, text: decoded.text, proposals: [...applied.slice(0, 4 - proposals.length), ...proposals],
+        operation: chain, revision: chain };
+      await this.saveSource(value => {
+        if (!same(value, current)) throw new DOMException('Operation superseded', 'AbortError');
+        let next = value;
+        if (workspace === 'brainstorm') for (const idea of proposals) {
+          if (idea.kind !== 'idea' || idea.role || idea.target || idea.state === 'done' ||
+              proposalPresentation(idea, next, this.state.derived).command.action === 'review') continue;
+          try { next = this.receipt(next, idea, 'accepted', 'later', undefined, latest(current!.turns)?.version); }
+          catch { /* An ineligible idea remains available for review. */ }
+        }
+        return { ...next, [workspace]: replaceItem(next[workspace], replacement) };
+      }, { scope, guard: () => call.valid() && this.discussionInputCurrent(author, input) });
+      trace.outcome = 'admitted';
+      trace.after = 'replacement saved';
+      return true;
+    } catch (error) {
+      if (trace) this.recordReplyFailure(trace, call.valid(), true, error);
+      if (call.valid()) this.error(error, chain);
+      return false;
+    } finally { this.finish(call); this.schedule(); }
+  }
+
+  discussionRollback(scope: string, workspace: Workspace, reply: Message): DiscussionRollback | undefined {
+    const source = this.state.source;
+    if (!source || source.id !== scope || reply.kind !== 'partner' || this.replyActionBlocked(workspace)) return;
+    const index = source[workspace].findIndex(message => message.id === reply.id && same(message, reply));
+    if (index < 0) return;
+    const removed = source[workspace].slice(index + 1).filter(message => message.kind === 'partner' || message.kind === 'author');
+    if (removed.length) return { scope, workspace, reply, removed };
+  }
+
+  async rollbackDiscussion(preview: DiscussionRollback) {
+    const { scope, workspace, reply, removed } = preview;
+    if (!same(this.discussionRollback(scope, workspace, reply)?.removed, removed)) {
+      this.error(new Error('This discussion changed. Open Rollback to here again.'));
+      return false;
+    }
+    this.rollingBackDiscussion = true;
+    this.emit();
+    const guard = () => !this.closing && !this.navigating && this.state.source?.id === scope &&
+      !this.state.driveConflicts[sourceKey(scope)];
+    let retiredPosts: string[] = [];
+    try {
+      await this.saveSource(source => {
+        const timeline = source[workspace];
+        const index = timeline.findIndex(message => message.id === reply.id && same(message, reply));
+        const later = timeline.slice(index + 1);
+        if (index < 0 || !same(later.filter(row => row.kind === 'author' || row.kind === 'partner'), removed)) {
+          throw new Error('This discussion changed. Open Rollback to here again.');
+        }
+        const epochs = later.filter((row, index) => row.kind === 'epoch' &&
+          !later.slice(index + 1).some(next => next.kind === 'summary' && same(next.anchor, row.anchor)));
+        const messages = [...removed, ...epochs].map(item => item.id);
+        const retired = new Set(messages);
+        retiredPosts = [...removed.flatMap(item => item.post ? [item.post] : []),
+          ...(workspace === 'writing' ? source.turns.flatMap(turn => turn.discussion && retired.has(turn.discussion) ? [turn.version] : []) : [])];
+        return retainedConversation(source, { messages, posts: [...new Set(retiredPosts)] });
+      }, { scope, guard });
+      if (this.observation?.scope === scope && retiredPosts.includes(this.observation.version)) this.clearObservation('expired');
+      for (const message of removed) this.discussionInputs.delete(message.id);
+      return true;
+    } catch (error) { this.error(error); return false; }
+    finally { this.rollingBackDiscussion = false; this.emit(); this.schedule(); }
+  }
+
   async discuss(workspace: Workspace, linkedIdea?: string, retryMessage?: Message, linkedText?: string, reference?: SceneReference, signal?: AbortSignal) {
     const source = this.state.source;
     const text = retryMessage?.text ?? linkedText ?? this.state.drafts[workspace].trim();
-    if (!source || this.readOnly || this.navigating) return;
+    if (!source || this.readOnly || this.navigating || this.rollingBackDiscussion || workspace === 'writing' && this.retryingReaction) return;
     const task = workspace === 'writing' ? 'discuss' : 'brainstorm';
     if (!text || this.busy(task) || signal?.aborted) return;
     if (workspace === 'brainstorm') {
@@ -3612,19 +3824,25 @@ export class Session {
     if (!matches()) return false;
     const generation = this.draftVersions[workspace];
     const draftStamp = this.state.drafts.draftStamps?.[workspace];
-    const author: Message = retryMessage ?? { id: id(), kind: 'author', text, at: Date.now(), idea: linkedIdea, operation: id() };
+    if (retryMessage && (!same(byId(source[workspace], retryMessage.id), retryMessage) ||
+        source[workspace].some(message => message.replyTo === retryMessage.id) ||
+        source.turns.some(turn => turn.discussion === retryMessage.id))) return false;
+    const pending = workspace === 'brainstorm' && !retryMessage && !linkedText && !linkedIdea ? this.pendingCandidateDiscussion : undefined;
+    const selection = pending && this.validCandidateDiscussion(pending) ? pending : undefined;
+    const author: Message = retryMessage ?? { id: id(), kind: 'author', text, at: Date.now(), idea: linkedIdea, operation: id(),
+      ...(selection ? { discussionSource: selection.kind } : reference ? { discussionSource: 'scene' } : {}) };
+    const special: DiscussionInput | undefined = retryMessage ? this.discussionInputs.get(author.id) : selection
+      ? { candidate: selection, brief: selection.kind === 'brief' ? this.state.backgroundCandidate : undefined }
+      : reference ? { reference } : undefined;
+    if (!this.discussionInputCurrent(author, special)) {
+      this.error(new Error('The original discussion attachment is no longer available.'), author.operation);
+      return false;
+    }
     const version = latest(source.turns)?.version;
     const call = this.start(task, scope, () => latest(this.state.source?.turns ?? [])?.version === version && matches());
     const abort = () => { if (this.calls.get(task) === call) this.cancel(task); };
     signal?.addEventListener('abort', abort, { once: true });
-    if (workspace === 'brainstorm' && !retryMessage && !linkedText && !linkedIdea && this.discussingAdaptation) {
-      const candidate = this.state.sourceCollection?.manifest.candidate;
-      if (candidate?.id === this.discussingAdaptation.id && same(candidate.basis, adaptationBasis(source)) &&
-          sameAdaptationIntent(candidate.options, this.state.adaptationDraft)) {
-        call.adaptationDiscussion = this.discussingAdaptation.attachment;
-      }
-      this.discussingAdaptation = undefined;
-    }
+    if (pending) this.pendingCandidateDiscussion = undefined;
     let trace: Trace | undefined;
     let validated = false;
     this.dismiss();
@@ -3632,10 +3850,14 @@ export class Session {
       await this.settled();
       if (!call.valid()) return false;
       if (!retryMessage) {
+        if (!this.discussionInputCurrent(author, special)) throw new Error('The discussion attachment changed. Select the current material to discuss it.');
         await this.saveSource(value => this.applyAuthorMessage(value, author, workspace), { guard: call.valid });
+        if (special) this.discussionInputs.set(author.id, special);
         if (!linkedText && this.draftVersions[workspace] === generation) await this.checkpointRecovery({ [workspace]: '', ...this.retireDraft(workspace, draftStamp) });
       }
       if (!call.valid()) return;
+      if (!this.discussionInputCurrent(author, special)) throw new Error('The original discussion attachment is no longer available.');
+      const extra = this.attachDiscussionInput(call, special);
       const current = this.state.source!;
       const basis = proposalBasis(current, this.state.derived);
       const writingSetup = task === 'brainstorm' && current.kind === 'project' && author.text === projectSuggestionRequest;
@@ -3643,7 +3865,7 @@ export class Session {
       const promptSource = captureStyle ? { ...current, narrativeStyle: source.narrativeStyle } : current;
       const { value: decoded, trace: accepted } = await this.invokeStructured(call, author.operation ?? author.id, promptSource,
         (response, key, prompt, trace) => replyFor(call.adaptationDiscussion ? { ...response, ideas: [], changes: [] } : response, key, task, current, author, prompt, trace), author,
-        reference ? { title: reference.title, ...sceneExcerpt(reference) } : undefined);
+        extra);
       trace = accepted;
       trace.timingNormalization = decoded.timingNormalization;
       validated = true;
@@ -3663,7 +3885,7 @@ export class Session {
         const message: Message = { id: id(), kind: 'partner', text: decoded.text, proposals, at: Date.now(),
           anchor: anchorOf(current), operation: author.operation, replyTo: author.id };
         return { ...next, [workspace]: [...next[workspace], message] };
-      }, { guard: call.valid });
+      }, { guard: () => call.valid() && this.discussionInputCurrent(author, special) });
       trace.outcome = 'admitted';
       trace.after = 'discussion saved';
       return true;
@@ -3680,7 +3902,7 @@ export class Session {
 
   get planningStarter() {
     if (this.systemPromptVersion !== narrativeStyleVersion || !this.state.source || this.state.drafts.brainstorm ||
-      this.discussingCandidate || this.discussingAdaptation) return;
+      this.pendingCandidateDiscussion && this.validCandidateDiscussion(this.pendingCandidateDiscussion)) return;
     return 'Find something in this story worth developing. Show me one way it could matter.';
   }
 
@@ -3693,6 +3915,24 @@ export class Session {
 
   suggestProject() {
     if (this.state.source?.kind === 'project') return this.discuss('brainstorm', undefined, undefined, projectSuggestionRequest);
+  }
+
+  private discussionInputCurrent(author?: Message, input?: DiscussionInput) {
+    if (!author?.discussionSource) return true;
+    if (!input) return false;
+    if ('candidate' in input) return this.validCandidateDiscussion(input.candidate) &&
+      (input.candidate.kind !== 'brief' || this.state.backgroundCandidate === input.brief);
+    const { source, derived } = this.state;
+    const reference = source && resolveScenes(source, derived).find(input.reference.id);
+    return Boolean(reference && same(reference.position, input.reference.position) &&
+      same(reference.end, input.reference.end) && same(reference.spans, input.reference.spans));
+  }
+
+  private attachDiscussionInput(call: Call, input?: DiscussionInput) {
+    if (input && 'candidate' in input) {
+      call.briefDiscussion = input.brief;
+      if (input.candidate.kind === 'adaptation') call.adaptationDiscussion = input.candidate.attachment;
+    } else if (input) return { title: input.reference.title, ...sceneExcerpt(input.reference) };
   }
 
   private recordReplyFailure(trace: Trace, current: boolean, validated: boolean, error: unknown) {
@@ -4157,20 +4397,43 @@ export class Session {
   async rollback(version: string) {
     const source = this.state.source;
     const index = source?.turns.findIndex(turn => turn.version === version) ?? -1;
-    if (!source || index < 0 || index === source.turns.length - 1) return;
+    if (!source || this.readOnly || this.navigating || this.closing || index < 0 || index === source.turns.length - 1) return;
+    this.navigating = true;
     this.cancelAll();
+    const guard = () => !this.closing && this.state.source?.id === source.id;
+    let recovery: RolledBackPassages | undefined;
     try {
       await this.settled();
-      const removed = source.turns.slice(index + 1);
-      await this.checkpointRecovery({ alternate: removed, removed: undefined });
       await this.saveSource(value => {
         if (!same(value.turns, source.turns)) throw new Error('The timeline changed before rollback');
         const turns = value.turns.slice(0, index + 1);
         const surviving = new Set(turns.map(turn => turn.version));
+        const writing = value.writing.filter(message => message.post && !surviving.has(message.post));
+        const proposals = new Set(writing.flatMap(message => message.proposals?.map(proposal => proposal.id) ?? []));
+        recovery = { turns: value.turns.slice(index + 1), prefix: turns.map(turn => turn.version),
+          released: value.released.filter(item => !surviving.has(item)), writing, order: value.writing.map(message => message.id),
+          receipts: value.receipts.filter(receipt => proposals.has(receipt.id)) };
         return { ...value, turns, released: value.released.filter(item => surviving.has(item)) };
-      });
-      this.schedule();
+      }, { scope: source.id, guard });
+      if (recovery && guard()) {
+        this.rolledBack.set(source.id, recovery);
+        if (this.state.drafts.removed) await this.checkpointRecovery({ removed: undefined });
+        else this.emit();
+      }
     } catch (error) { this.error(error); }
+    finally { this.navigating = false; this.resumeDriveRefresh(); this.schedule(); }
+  }
+
+  get rolledBackPassages() {
+    const scope = this.state.source?.id;
+    return scope ? this.rolledBack.get(scope)?.turns : undefined;
+  }
+
+  earlierWritingReactions(source: Source) {
+    const retained = new Set(source.turns.map(turn => turn.version));
+    const removed = this.removedTurnRecovery?.turn;
+    return (this.earlierReactions.get(source.id) ?? []).filter(message => !retained.has(message.post!) &&
+      (!removed || message.turnId !== removed.id));
   }
 
   get removedTurnRecovery() {
@@ -4183,8 +4446,8 @@ export class Session {
     const { source, drafts } = this.state;
     const removal = source && previewRemoval(source);
     if (source && removal) return {
-      storyId: source.id, removal, alternate: drafts.alternate, removed: drafts.removed,
-      replacesRecovery: Boolean(drafts.alternate?.length || this.removedTurnRecovery),
+      storyId: source.id, removal, alternate: this.rolledBackPassages, removed: drafts.removed,
+      replacesRecovery: Boolean(this.rolledBackPassages?.length || this.removedTurnRecovery),
     };
   }
 
@@ -4205,8 +4468,9 @@ export class Session {
       recovery = current.removal;
       // The checkpoint precedes the source transaction. While the turn is
       // still live, the reading pane suppresses this recovery record.
-      await this.checkpointRecovery({ removed: recovery, alternate: undefined });
-      await this.saveSource(value => removeLatest(value, current.removal), { scope: storyId, guard });
+      await this.checkpointRecovery({ removed: recovery });
+      await this.saveSource(value => removeLatest(value, current.removal), { scope: storyId, guard, rememberReactions: false });
+      this.rolledBack.delete(storyId);
       const drafts = {
         ...(!recovery.prefix.length && { revising: undefined }),
         ...forgetRemovedCaptures(this.state.drafts, recovery),
@@ -4215,7 +4479,7 @@ export class Session {
       return true;
     } catch (error) {
       if (recovery && guard() && this.state.drafts.removed === recovery) {
-        await this.checkpointRecovery({ removed, alternate }).catch(() => {});
+        await this.checkpointRecovery({ removed }).catch(() => {});
       }
       this.error(error);
       return false;
@@ -4249,14 +4513,20 @@ export class Session {
   }
 
   async restore() {
-    const turns = this.state.drafts.alternate;
-    if (!turns?.length) return;
+    const scope = this.state.source?.id;
+    const recovery = scope && this.rolledBack.get(scope);
+    if (!recovery || !scope || this.readOnly || this.navigating || this.closing) return;
+    const guard = () => !this.closing && this.state.source?.id === scope && this.rolledBack.get(scope) === recovery;
     try {
       await this.saveSource(source => {
-        if (source.turns.some(turn => turns.some(old => old.id === turn.id))) throw new Error('The saved alternate overlaps the current story. Copy the recovery text instead.');
-        return { ...source, turns: [...source.turns, ...turns] };
-      });
-      await this.checkpointRecovery({ alternate: undefined });
+        if (!same(source.turns.map(turn => turn.version), recovery.prefix)) throw new Error('The timeline changed after rollback. Copy the recovery text instead.');
+        const changed = new Set(recovery.receipts.filter(receipt => !same(byId(source.receipts, receipt.id), receipt)).map(receipt => receipt.id));
+        const writing = restoreRows(source.writing, recovery.order, recovery.writing.map(message => changed.size && message.proposals
+          ? { ...message, proposals: message.proposals.filter(proposal => !changed.has(proposal.id)) } : message));
+        return { ...source, writing, turns: [...source.turns, ...recovery.turns], released: [...source.released, ...recovery.released] };
+      }, { scope, guard });
+      this.rolledBack.delete(scope);
+      this.emit();
       this.schedule();
     } catch (error) { this.error(error); }
   }
@@ -4290,7 +4560,10 @@ export class Session {
     this.diagnostics.clear();
     this.pauseAdaptation();
     this.discardAdaptationPlan();
-    this.discussingAdaptation = undefined;
+    this.pendingCandidateDiscussion = undefined;
+    this.discussionInputs.clear();
+    this.rolledBack.clear();
+    this.earlierReactions.clear();
     this.cancelAll();
     if (typeof window !== 'undefined') {
       window.removeEventListener('online', this.updateSyncNetwork);

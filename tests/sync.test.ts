@@ -838,3 +838,41 @@ test('Filing and scene authority travel independently across two encrypted profi
     await session.lock(); left.close(); right.close(); a.local.db.close(); b.local.db.close();
   }
 });
+
+test('discussion deletion wins over a stale synced replacement and keeps the linked passage and accepted changes', async () => {
+  const { a, b, left, right, selected, stream } = await paired();
+  const author = new Session(a, await a.globals(), await a.read<Activity>('3'), async () => '{"reply":""}');
+  const keep = { id: id(), kind: 'partner' as const, at: 1, text: 'This reply stays.' };
+  const removed = { id: id(), kind: 'author' as const, at: 2, text: 'Combined request to retire.' };
+  const turn = { ...selected.turns[0], discussion: removed.id };
+  const reaction = { id: id(), kind: 'partner' as const, at: 3, text: 'Retire this reaction.', post: turn.version };
+  try {
+    await author.open((await a.globals()).entries.find(entry => entry.id === selected.id));
+    await author.changeSource(source => ({ ...source, turns: [turn], writing: [keep, removed, reaction],
+      facts: [{ id: id(), text: 'A durable correction.' }] }));
+    expect(await left.flush()).toEqual([]);
+    expect((await right.refresh(stream)).changed).toBe(true);
+    // The other device replaces the reaction from the common version before
+    // it sees the author's deletion, and also changes an independent field.
+    await b.update(stream, [{ apply: value => ({ ...value as Source, title: 'Page at low tide',
+      writing: [keep, removed, { ...reaction, text: 'An obsolete replacement.' }] }) }]);
+    const preview = author.discussionRollback(selected.id, 'writing', keep)!;
+    expect(await author.rollbackDiscussion(preview)).toBe(true);
+    expect(await left.flush()).toEqual([]);
+    expect(await right.flush()).toEqual([]);
+    expect((await right.refresh(stream)).conflict).toBeUndefined();
+    expect(await right.flush()).toEqual([]);
+    expect((await left.refresh(stream)).changed).toBe(true);
+    for (const repo of [a, b]) {
+      const source = await repo.source(selected.id);
+      expect(source.writing).toEqual([keep]);
+      expect(source.turns).toEqual([turn]);
+      expect(source.facts[0].text).toBe('A durable correction.');
+      expect(source.title).toBe('Page at low tide');
+      expect(source.discussionRetirements?.posts).toEqual([turn.version]);
+    }
+  } finally {
+    await author.lock();
+    left.close(); right.close(); b.clear(); a.local.db.close(); b.local.db.close();
+  }
+});

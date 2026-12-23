@@ -295,8 +295,8 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
     if (focus) requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('[aria-label="Brainstorm draft"]')?.focus());
   }
   function discussBackground(candidate?: string) {
-    session.discussBackground(candidate);
     goToDiscussion();
+    session.discussBackground(candidate);
   }
   function suggestProject() {
     goToDiscussion(false);

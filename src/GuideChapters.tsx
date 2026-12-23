@@ -37,6 +37,8 @@ export function GuideChapter({ chapter, existingMaterial }: { chapter: number; e
     case 1: return <>
       <p>Coauthor is your creative partner. Discuss the unfolding story, explore alternatives, ask for feedback or steer what happens next.</p>
       <p><strong>Coauthor discussion is noncanonical, but it influences the story.</strong> You can discuss motives, possibilities and what should happen next. The narrative and explicitly accepted story details establish what is true.</p>
+      <p>Open a Coauthor reply’s <strong>···</strong> menu to retry it in place or roll the discussion back to that reply. Retry uses the original question or retained passage. Rollback removes later messages in that conversation and keeps the story, accepted summaries and saved changes. The menu also opens Diagnostics when the request is still available.</p>
+      <p><strong>Earlier reaction</strong> and <strong>Recover rolled-back passages</strong> are available until you lock or reload. Restoring rolled-back passages also restores applicable reactions. <strong>Recover removed turn</strong> remains available on this device.</p>
       <div className="card guide-example">
         <p><strong>You</strong><br />I want this scene to feel tense, but without an actual confrontation yet.</p>
         <p><strong>Coauthor</strong><br />Perhaps Mara notices a second cup of coffee, still warm. That creates tension without revealing too much.</p>
@@ -92,9 +94,11 @@ export function GuideChapter({ chapter, existingMaterial }: { chapter: number; e
         <figcaption>Both use shared saved Ideas and Memory.</figcaption>
       </figure>
       <p>With v2.3 (Beta), try an ordinary conversation in Story Builder or Brainstorm. Coauthor can pick up a detail from your premise or recent story and show where it could lead. Natural works from the start. Your Narrative style choices can also shape the suggestion.</p>
+      <p>In <strong>Narrative style → Preview guidance</strong>, see what your choices add to prose and conversation. A profile can change either one even when its other suggestions are already covered.</p>
       <p>When the planning draft is empty, <strong>What stands out?</strong> sends one question to Coauthor. You can skip it, type your own request or ask for a different direction. A passing thought can stay in the conversation.</p>
       <p>Ordinary ideas created in Brainstorm save automatically for <strong>Later</strong> with their usable timing and review before activation. Ambiguous timing and Director suggestions await review. You can edit or activate saved ideas at any time.</p>
       <p>Choose <strong>Summarize</strong>, review the draft, then choose <strong>Accept summary</strong> to bring the planning discussion into Writing. Writing uses the summaries you accept, and saved ideas already follow their usual visibility rules. The summary carries a plan into Writing while the narrative establishes events.</p>
+      <p>Open <strong>···</strong> on a planning or setup reply to retry it, roll the discussion back to that point or inspect Diagnostics. In Diagnostics, choose <strong>Select</strong> to copy multiple requests, then use <strong>Copy redacted</strong> or <strong>Copy with content</strong>. The content option immediately copies private prompts and replies.</p>
     </>;
     case 4: return <>
       <h4>Foundation</h4>

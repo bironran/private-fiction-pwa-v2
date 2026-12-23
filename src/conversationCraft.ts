@@ -1,4 +1,4 @@
-import { effectiveNarrativeStyle, supportsNarrativeStyle, type NarrativeStyle, type narrativeTechniques } from './narrativeStyle';
+import { effectiveNarrativeStyle, narrativeStyleGuidance, supportsNarrativeStyle, type NarrativeStyle, type narrativeTechniques } from './narrativeStyle';
 
 // Situations worth exploring in conversation. Leave sentence-level choices to the writer.
 const angles: Partial<Record<(typeof narrativeTechniques)[number]['id'], string>> = {
@@ -49,4 +49,11 @@ export function conversationCraft(surface: keyof typeof focus, style?: Narrative
     focus[surface], inspiration(style),
     'Keep passing thoughts in reply. Respect ownership and refusals. Offer first. Ask one question only if it would change the suggestion. Let a complete answer stand.',
   ].filter(Boolean).join(' ');
+}
+
+export function compareStyleGuidance(current?: NarrativeStyle, alternate?: NarrativeStyle) {
+  return {
+    prose: narrativeStyleGuidance(current) !== narrativeStyleGuidance(alternate),
+    conversation: conversationCraft('discuss', current) !== conversationCraft('discuss', alternate),
+  };
 }
