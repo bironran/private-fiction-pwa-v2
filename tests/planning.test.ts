@@ -1,13 +1,14 @@
 import 'fake-indexeddb/auto';
 import { expect, test, vi } from 'vitest';
 import { currentSummaryRevision, emptyDerived, id, initialGlobals, newSource, type Activity, type Message } from '../src/domain';
-import { requestTokens } from '../src/background';
+import { newBackgroundPart, requestTokens } from '../src/background';
 import { packet } from '../src/prompts';
-import { proposalReference, replaceDocument, uncoveredPlanning } from '../src/planning';
+import { priorDraftMask, proposalReference, replaceDocument, uncoveredPlanning } from '../src/planning';
 import { activityKey, LocalDatabase, Repository, sourceKey } from '../src/repository';
 import { Session } from '../src/session';
+import { discussionSummary } from '../src/preparationState';
 import { copyPortableStory, decodeTransfer, encodeTransfer } from '../src/transfer';
-import { wire, type Completion } from '../src/provider';
+import { backgroundInputBudget, wire, type Completion } from '../src/provider';
 
 const row = (kind: Message['kind'], text: string, replyTo?: string): Message => ({ id: id(), kind, text, replyTo, at: Date.now() });
 const note = 'The spare key is in the blue teapot. Take it out before Mum comes.';
@@ -217,6 +218,7 @@ test('an earlier range fills only its selected missing span and keeps later corr
   expect(earlierSpan.end).toBe(span.start);
   expect(earlierSpan.start).toBeLessThan(span.start!);
   expect(earlier.messages[1].content).toContain(latest.text);
+  expect(earlier.planning!.coverage.direct.some(span => span.message === latest.id)).toBe(false);
   const supplied = JSON.parse(earlier.messages[1].content).discussion[0].text as string;
   expect(/^[\uDC00-\uDFFF]/u.test(supplied)).toBe(false);
 });
@@ -238,5 +240,253 @@ test('an incomplete setup retry cannot replace the previous pair or save its opt
     expect(await session.retryReply(session.snapshot.source!.id, 'brainstorm', pair)).toBe(false);
     expect(session.snapshot.source!.brainstorm.at(-1)).toEqual(pair);
     expect(session.snapshot.source!.facts).toEqual([]);
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test('Background pressure preserves complete author facts and one complete accepted summary', () => {
+  const source = newSource('North gate', 'story', initialGlobals().settings);
+  const background = 'A very long history on the bay. '.repeat(25000);
+  const facts = Array.from({ length: 36 }, (_, index) => index === 0
+    ? 'Silas alone thinks the north gate is safe. Mara saw the order to close it and knows it is barred.'
+    : 'At crossing ' + index + ' the conductor has to send the porter a signed manifest when all the passengers have gone through the turnstile.');
+  const summary = row('summary', 'Decisions for the morning trip. ' + 'The porter is to be warned about their arrival. '.repeat(24));
+  source.background = [newBackgroundPart('Bay history', background, 'paste')];
+  source.facts = facts.map(text => ({ id: id(), text }));
+  source.brainstorm = [summary];
+  source.writing = [summary];
+  const author = row('author', 'How can they get in?');
+  const setupAuthor = { ...author, planning: { kind: 'setup', scope: 'both' } as const };
+  for (const task of ['narrative', 'discuss', 'brainstorm', 'post', 'summary', 'setup'] as const) {
+    const stage = task === 'setup' ? 'brainstorm' : task;
+    const scoped = task === 'setup' ? { ...source, kind: 'project' as const } : source;
+    const budget = backgroundInputBudget(model, stage);
+    const built = packet(stage, scoped, emptyDerived(), { mode: 'write', input: 'They look for a way in.', operation: 'probe', pov: '' },
+      task === 'setup' ? setupAuthor : stage === 'narrative' || stage === 'summary' ? undefined : author, undefined,
+      { model, systemPromptVersion: '2.3', backgroundBudget: budget });
+    const body = wire(model, stage, built.messages);
+    const data = JSON.parse(body.messages[1].content);
+    expect(data.corrections, task).toEqual(facts);
+    expect(data.acceptedSummaries?.map((entry: { text: string }) => entry.text), task).toEqual([summary.text]);
+    if (stage !== 'summary') expect(built.background?.supplied, task).toBeGreaterThanOrEqual(2);
+    expect(requestTokens(JSON.stringify(body)), task).toBeLessThanOrEqual(budget);
+  }
+});
+
+test('tight packets account for escaping and report whole fact omissions', () => {
+  const source = newSource('Tight packet', 'story', initialGlobals().settings);
+  const common = 'Mara sees the blue signal.';
+  const long = String.raw`"quoted" \\ "next"`.repeat(1200);
+  source.facts = [{ id: id(), text: common }, { id: id(), text: long }];
+  const settings = { model, systemPromptVersion: '2.3' as const, backgroundBudget: 4400 };
+  const input = { mode: 'write' as const, input: 'A keeper says, “Go.”', operation: 'probe', pov: '' };
+  const tight = packet('narrative', source, emptyDerived(), input, undefined, undefined, settings);
+  expect(JSON.parse(tight.messages[1].content).corrections).toEqual([common]);
+  expect(tight.omitted).toContain('1 author facts beyond the request budget');
+  expect(requestTokens(JSON.stringify(wire(model, 'narrative', tight.messages)))).toBeLessThanOrEqual(settings.backgroundBudget);
+  expect(() => packet('narrative', source, emptyDerived(), { ...input, input: long }, undefined, undefined, settings))
+    .toThrow(/exceeds the model’s context budget/);
+});
+
+test('a stale remembered detail can be cited again, saved once and carried without a summary', async () => {
+  const fact = 'Only Mara knows the bell is cracked.';
+  let carried: string[] = [];
+  const { local, repo, session } = await generator(async ({ task, messages }) => {
+    const data = JSON.parse(messages[1].content);
+    if (task === 'summary') return JSON.stringify({ text: 'Mara has private knowledge.',
+      rememberedDetails: [{ text: fact, from: [data.discussion.find((item: { text: string }) => item.text === fact).alias] }] });
+    if (task === 'discuss') { carried = data.corrections; return '{"reply":"Keep that private."}'; }
+    if (task !== 'brainstorm') return '{"characters":[]}';
+    return data.currentAuthor === fact ? JSON.stringify({ reply: 'A private fact.',
+      rememberedDetails: [{ text: fact, from: ['a0'] }] }) : '{"reply":"Let’s discuss the tram."}';
+  });
+  try {
+    expect(await session.discuss('brainstorm', undefined, undefined, fact)).toBe(true);
+    const old = session.snapshot.source!.brainstorm.at(-1)!;
+    expect(await session.discuss('brainstorm', undefined, undefined, 'How often does the tram run?')).toBe(true);
+    expect(session.detailReviewCurrent(old.id, old.detailReview!)).toBe(false);
+    expect(await session.saveDetailReview(old.id, old.detailReview!, old.detailReview!.rows)).toBe(false);
+    await session.summarize();
+    const fresh = session.snapshot.derived.summary!;
+    expect(fresh.detailReview?.rows.map(row => row.text)).toEqual([fact]);
+    expect(await session.saveDetailReview(fresh.id, fresh.detailReview!, fresh.detailReview!.rows)).toBe(true);
+    expect(await session.saveDetailReview(fresh.id, fresh.detailReview!, fresh.detailReview!.rows)).toBe(true);
+    const stored = await repo.source(session.snapshot.source!.id);
+    expect(stored.facts.map(row => row.text)).toEqual([fact]);
+    expect(stored.receipts.filter(row => row.proposal.text === fact)).toHaveLength(1);
+    expect(await session.copy('Ferry story', 'story', undefined, { ideas: false, opening: false, summaries: false }, stored)).toBe(true);
+    expect(await session.discuss('writing', undefined, undefined, 'Who knows about the bell?')).toBe(true);
+    expect(carried).toEqual([fact]);
+  } finally { await session.lock(); local.db.close(); }
+});
+
+const earlierTicket = 'At twelve minutes to three, Mara held a paper ticket between her two fingers until the bell had finished ringing and the clerk folded his ledger like a wing.';
+const ticketExcerpt = 'a paper ticket between her two fingers until the bell had finished ringing';
+
+test('fresh setup removes distinctive interior excerpts from ordinary criticism and accepted summaries', () => {
+  const source = newSource('Ticket plan', 'project', initialGlobals().settings);
+  const author = { ...row('author', 'Suggest story foundations and opening.'), planning: { kind: 'setup', scope: 'both' } as const };
+  const draft: Message = { ...row('partner', 'Here are two versions.', author.id),
+    proposals: [{ kind: 'opening' as const, id: id(), before: '', text: earlierTicket, whole: true }] };
+  const quotation = ticketExcerpt.replace('until the', '\n until   the');
+  const feedback = row('author', 'Keep the public meeting. “' + quotation + '” Move it outside.');
+  const summary = row('summary', 'Nobody boards. ' + ticketExcerpt + ' Keep her motive open.');
+  source.brainstorm = [author, draft, feedback, summary];
+  source.writing = [summary];
+  const request = { ...author, id: id() };
+  const built = packet('brainstorm', source, emptyDerived(), undefined, request);
+  const data = JSON.parse(built.messages[1].content);
+  expect(data.workingDiscussion[0].text).toContain('Keep the public meeting.');
+  expect(data.workingDiscussion[0].text).not.toContain(quotation);
+  expect(data.acceptedSummaries[0].text).toContain('Keep her motive open.');
+  expect(data.acceptedSummaries[0].text).not.toContain(ticketExcerpt);
+  expect(priorDraftMask(source)('Mara: ' + quotation + ' No one boards.')).not.toContain(quotation);
+  expect(built.omitted).toContain('prior draft wording in discussion or summary');
+  const manual = { ...source, opening: earlierTicket, brainstorm: [feedback, summary, request] };
+  const manualPacket = packet('brainstorm', manual, emptyDerived(), undefined, request);
+  expect(JSON.parse(manualPacket.messages[1].content).workingDiscussion[0].text).not.toContain(quotation);
+  source.brainstorm = [author, feedback, summary];
+  source.receipts = [{ id: id(), selection: 'rejected', proposal: draft.proposals![0],
+    document: { before: '', after: 'A different draft begins. ' + earlierTicket.replace(ticketExcerpt,
+      'the polished ticket between her nervous fingers as the bell rang its final call') } }];
+  const fromReceipt = priorDraftMask(source);
+  expect(fromReceipt('She disliked the polished ticket between her nervous fingers as the bell rang its final call.')).toContain('omitted');
+  expect(fromReceipt('Mara held a ticket. It belongs to the keeper.')).toBe('Mara held a ticket. It belongs to the keeper.');
+});
+
+test('directed regeneration rejects the originating unchanged Opening for both attempts', async () => {
+  const noon = 'At noon, the inspector was still selling tickets on the last ferry to the islands.';
+  const midnight = 'At midnight, Mara waited alone on the quay, listening to ropes slap against the pilings.';
+  const sent: Record<string, unknown>[] = [];
+  let repeat = true;
+  const { local, session } = await generator(async ({ task, messages }) => {
+    if (task !== 'brainstorm') return '{"characters":[]}';
+    const data = JSON.parse(messages[1].content);
+    if (!data.authorReviewedDirections) return JSON.stringify({ reply: 'At noon.', changes: [
+      { kind: 'foundation', text: oldFoundation }, { kind: 'opening', text: noon },
+    ] });
+    sent.push(data);
+    return JSON.stringify({ reply: 'A different framing.', changes: [
+      ...(data.currentAuthor === 'Regenerate foundation and opening.' ? [{ kind: 'foundation', text: 'A new charter for the ferry.' }] : []),
+      { kind: 'opening', text: repeat ? noon : midnight },
+    ] });
+  });
+  try {
+    expect(await session.suggestProject()).toBe(true);
+    const original = session.snapshot.source!.brainstorm.at(-1)!;
+    const ref = proposalReference(original, original.proposals![1]);
+    expect(await session.suggestProject('opening', ref, 'Set the encounter at midnight.')).toBe(false);
+    expect(sent).toHaveLength(2);
+    expect(sent[1].validationFeedback).toBeTruthy();
+    expect(JSON.stringify(sent)).not.toContain(noon);
+    expect(session.snapshot.source!.brainstorm.find(row => row.id === original.id)).toEqual(original);
+    expect(session.snapshot.source!.opening).toBe('');
+    expect(await session.suggestProject('both', ref, 'Set the encounter at midnight.')).toBe(false);
+    expect(session.snapshot.source!.foundation).toBe('');
+    expect(session.snapshot.source!.brainstorm.filter(row => row.proposals?.length)).toEqual([original]);
+    repeat = false;
+    expect(await session.suggestProject('opening', ref, 'Set the encounter at midnight.', 'At midnight')).toBe(true);
+    expect(session.snapshot.source!.brainstorm.at(-1)?.proposals?.[0].text).toBe(midnight);
+    expect(sent.at(-1)?.keepTheseExactWords).toBe('At midnight');
+    expect(await session.decide(original.proposals![0], 'accepted')).toBe(true);
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test('retrying an unanswered attached request uses its original prefix and preserves newer directions', async () => {
+  const firstRequest = 'Reveal his name before he takes the money.';
+  const reversal = 'Actually, never reveal the captain’s name.';
+  const sent: Record<string, unknown>[] = [];
+  let fail = true;
+  let hold = false;
+  let respond: ((text: string) => void) | undefined;
+  const complete: Completion = async ({ task, messages }) => {
+    if (task !== 'brainstorm') return '{"characters":[]}';
+    const data = JSON.parse(messages[1].content);
+    sent.push(data);
+    if (data.currentAuthor === 'Suggest story foundations and opening.') return JSON.stringify({ reply: 'At noon.', changes: [
+      { kind: 'foundation', text: oldFoundation }, { kind: 'opening', text: oldOpening },
+    ] });
+    if (data.currentAuthor === firstRequest && fail) throw new Error('Synthetic transport failure');
+    if (data.currentAuthor === firstRequest && hold) return new Promise<string>(resolve => { respond = resolve; });
+    return JSON.stringify({ reply: 'A point for review.',
+      ...(data.attachedProposal && { directions: data.currentAuthor === reversal ? reversal : 'Reveal the name only after payment.' }) });
+  };
+  const { local, session } = await generator(complete);
+  let active = session;
+  try {
+    await session.suggestProject();
+    const pair = session.snapshot.source!.brainstorm.at(-1)!;
+    const ref = proposalReference(pair, pair.proposals![1]);
+    session.discussProposal(ref);
+    session.editRewriteDirections(ref, 'Keep the ticket price unclear.', '');
+    session.editProposalDiscussion(firstRequest);
+    expect(await session.discuss('brainstorm')).toBe(false);
+    const original = session.snapshot.source!.brainstorm.find(row => row.text === firstRequest)!;
+    session.editProposalDiscussion(reversal);
+    expect(await session.discuss('brainstorm')).toBe(true);
+    session.detachProposal();
+    await session.discuss('brainstorm', undefined, undefined, 'Unrelated tram schedule');
+    const scope = session.snapshot.source!.id;
+    await session.lock();
+    const unlocked = await Repository.unlock(local, 'synthetic setup only');
+    active = new Session(unlocked, await unlocked.globals(), await unlocked.read<Activity>(activityKey), complete);
+    await active.open(active.snapshot.globals.entries.find(entry => entry.id === scope));
+    active.draft('brainstorm', 'Unsubmitted ordinary draft');
+    active.editRewriteDirections(ref, 'Newer manual directions.', '');
+    fail = false;
+    hold = true;
+    const cancelled = active.discuss('brainstorm', undefined, original);
+    await vi.waitFor(() => expect(respond).toBeDefined());
+    active.cancel('brainstorm');
+    respond!('{"reply":"Arrived after cancellation."}');
+    expect(await cancelled).toBe(false);
+    expect(active.snapshot.source!.brainstorm.some(row => row.replyTo === original.id)).toBe(false);
+    hold = false;
+    expect(await active.discuss('brainstorm', undefined, original)).toBe(true);
+    const retried = sent.at(-1)!;
+    expect(retried.currentAuthor).toBe(firstRequest);
+    expect(retried.attachedProposal).toMatchObject({ text: oldOpening, currentDirections: 'Keep the ticket price unclear.' });
+    expect(JSON.stringify(retried)).not.toMatch(/never reveal|Unrelated tram|Unsubmitted ordinary draft|Newer manual/);
+    expect(active.directionsFor(ref).directions).toBe('Newer manual directions.');
+    expect(active.snapshot.drafts.brainstorm).toBe('Unsubmitted ordinary draft');
+    expect(active.snapshot.source!.brainstorm.filter(row => row.text === firstRequest)).toHaveLength(1);
+    const portable = await decodeTransfer(new Blob([encodeTransfer({ source: active.snapshot.source! })]));
+    expect(portable[0].brainstorm.find(row => row.text === firstRequest)?.planning).toMatchObject({
+      kind: 'proposal-discussion', directions: 'Keep the ticket price unclear.',
+    });
+    expect(await active.rollbackDiscussion(active.discussionRollback(scope, 'brainstorm', pair)!)).toBe(true);
+    expect(await active.discuss('brainstorm', undefined, original)).toBe(false);
+    expect(active.directionsFor(ref).directions).toBe('Newer manual directions.');
+  } finally { await active.lock(); local.db.close(); }
+});
+
+test('replacing a reply in place leaves an accepted snapshot but opens a summary coverage gap', async () => {
+  let route = 'Take the green ferry.';
+  const sent: Record<string, unknown>[] = [];
+  const { local, session } = await generator(async ({ task, messages }) => {
+    if (task === 'summary') {
+      sent.push(JSON.parse(messages[1].content));
+      return JSON.stringify({ text: route });
+    }
+    return task === 'brainstorm' ? JSON.stringify({ reply: route }) : '{"characters":[]}';
+  });
+  try {
+    await session.discuss('brainstorm', undefined, undefined, 'How should we cross?');
+    const original = session.snapshot.source!.brainstorm.at(-1)!;
+    await session.summarize();
+    expect(await session.acceptSummary()).toBe(true);
+    const accepted = session.snapshot.source!.writing[0];
+    route = 'Take the blue tram.';
+    expect(await session.retryReply(session.snapshot.source!.id, 'brainstorm', original)).toBe(true);
+    const status = () => discussionSummary(session.snapshot.source!, session.snapshot.derived, false, false);
+    expect(status().warning).toBeTruthy();
+    expect(status().canSummarize).toBe(true);
+    expect(status().uncovered.map(row => row.text)).toEqual([route]);
+    expect(session.snapshot.source!.writing[0]).toEqual(accepted);
+    await session.summarize();
+    expect(sent.at(-1)?.discussion).toEqual(expect.arrayContaining([expect.objectContaining({ text: route })]));
+    expect(await session.acceptSummary()).toBe(true);
+    expect(status().warning).toBeUndefined();
+    expect(status().canSummarize).toBe(false);
+    expect(session.snapshot.source!.writing[0]).toEqual(accepted);
   } finally { await session.lock(); local.db.close(); }
 });

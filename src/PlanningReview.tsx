@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { detailKey, priorDraftMask, resolveProposal, type DetailReview, type ProposalReference } from './planning';
+import { detailKey, priorDraftMask, resolveProposal, sameSpan, type DetailReview, type ProposalReference } from './planning';
 import type { Source } from './domain';
 import type { Session } from './session';
 import { Dialog } from './ui';
@@ -35,7 +35,7 @@ export function RememberedDetails({ session, source, owner, review, summary }: {
     [row.id, { text: row.text, selected: checked && selectable.includes(row), wordingApproved: row.wordingApproved, compared: row.compared }])));
   return <>
     {(rows.length > 0 || review.partial) && <details className="card remembered-review" open={rows.length < 5 || undefined}>
-      <summary>Remembered details · {saved} saved · {open} to review</summary>
+      <summary>Remembered details · {saved} saved · {current ? `${open} to review` : `${open} from earlier review`}</summary>
       {!current && open > 0 && <p role="status">Earlier review · Update before saving</p>}
       {review.partial && <p role="status">Some suggested details could not be reviewed. See the response diagnostics.</p>}
       {!!selectable.length && <div className="actions">
@@ -85,8 +85,9 @@ export function RememberedDetails({ session, source, owner, review, summary }: {
               const message = source.brainstorm.find(message => message.id === ref.message);
               const value = message?.text.slice(ref.start, ref.end);
               const position = value?.indexOf(row.text) ?? -1;
-              return <blockquote key={ref.message}>{message ? <><small>{message.kind === 'author' ? 'You' : 'Coauthor'}</small>
-                <p>{position < 0 ? value : value!.slice(Math.max(0, position - 100), position + row.text.length + 100)}</p></> : 'Source message unavailable'}</blockquote>;
+              return <blockquote key={ref.message}>{message && sameSpan(ref, message) ? <><small>{message.kind === 'author' ? 'You' : 'Coauthor'}</small>
+                <p>{position < 0 ? value : value!.slice(Math.max(0, position - 100), position + row.text.length + 100)}</p></> :
+                message ? 'Source message changed' : 'Source message unavailable'}</blockquote>;
             })}</details>}
           </>}
         </li>)}
@@ -109,7 +110,7 @@ export function RewriteDirections({ source, session, origin, close }: {
   const proposal = resolveProposal(source, origin)?.proposal;
   const { directions, keepWords } = session.directionsFor(origin);
   if (!proposal) return <Dialog title="Proposal unavailable" close={close}><p>The earlier version changed or was removed.</p></Dialog>;
-  const unsafe = priorDraftMask(source)(directions) !== directions;
+  const unsafe = priorDraftMask(source, origin)(directions) !== directions;
   const disabled = session.readOnly || session.busy('brainstorm') || !directions.trim() || unsafe;
   const generate = (scope: typeof proposal.kind | 'both') => {
     close();

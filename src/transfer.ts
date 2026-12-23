@@ -69,7 +69,7 @@ const planning = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('ordinary') }),
   z.object({ kind: z.literal('setup'), scope: z.enum(['foundation', 'opening', 'both']), origin: discourseRef.optional(),
     directions: z.string().max(2000).optional(), keepWords: z.string().max(240).optional() }),
-  z.object({ kind: z.literal('proposal-discussion'), origin: discourseRef }),
+  z.object({ kind: z.literal('proposal-discussion'), origin: discourseRef, directions: z.string().max(2000).optional() }),
 ]);
 const discussionSpan = z.object({ message: tag, revision: tag.optional(), witness: tag,
   start: z.number().int().nonnegative().optional(), end: z.number().int().nonnegative().optional() });

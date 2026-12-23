@@ -1,4 +1,4 @@
-import { anchorText, latest, replaceUnique, type Fact, type Message, type Proposal, type Source } from './domain';
+import { anchorText, currentSummaryRevision, latest, replaceUnique, type Derived, type Fact, type Message, type Proposal, type Source } from './domain';
 import { requestTokens } from './background';
 
 export const projectSuggestionRequest = 'Suggest story foundations and opening.';
@@ -7,7 +7,7 @@ export type ProposalReference = { message: string; revision?: string; proposal: 
 export type PlanningAction =
   | { kind: 'ordinary' }
   | { kind: 'setup'; scope: SetupScope; origin?: ProposalReference; directions?: string; keepWords?: string }
-  | { kind: 'proposal-discussion'; origin: ProposalReference };
+  | { kind: 'proposal-discussion'; origin: ProposalReference; directions?: string };
 export type DiscussionSpan = { message: string; revision?: string; witness: string; start?: number; end?: number };
 export type ReviewRange = { first: string; last: string; start?: number; end?: number };
 export type Coverage = { direct: DiscussionSpan[]; via: string[]; missing: number; copied?: true };
@@ -41,6 +41,20 @@ export function resolveProposal(source: Pick<Source, 'brainstorm'>, ref: Proposa
   const message = source.brainstorm.find(row => row.id === ref.message && row.revision === ref.revision);
   const proposal = message?.proposals?.find(item => item.id === ref.proposal);
   if (message && proposal && (proposal.kind === 'foundation' || proposal.kind === 'opening')) return { message, proposal };
+}
+
+function setupProposals(source: Source) {
+  return [...source.brainstorm.flatMap(row => row.proposals ?? []), ...source.receipts.map(receipt => receipt.proposal)]
+    .filter((proposal): proposal is Extract<Proposal, { kind: 'opening' | 'foundation' }> =>
+      proposal.kind === 'opening' || proposal.kind === 'foundation');
+}
+
+export function priorSetupDocuments(source: Source, field: 'foundation' | 'opening') {
+  return new Set([source[field],
+    ...setupProposals(source).filter(item => item.kind === field && (item.whole || field === 'opening')).flatMap(item => [item.text, item.before]),
+    ...source.receipts.filter(receipt => receipt.proposal.kind === field)
+      .flatMap(receipt => receipt.document ? [receipt.document.before, receipt.document.after] :
+        receipt.text && (field === 'opening' || 'whole' in receipt.proposal && receipt.proposal.whole) ? [receipt.text] : [])].map(detailKey));
 }
 
 export function replaceDocument(value: string, proposal: Extract<Proposal, { kind: 'foundation' | 'opening' }>, edited = proposal.text) {
@@ -86,7 +100,9 @@ function spansByMessage(spans: DiscussionSpan[]) {
 }
 
 function firstUncovered(message: Message, spans: DiscussionSpan[]) {
-  const matched = spans.filter(span => sameSpan(span, message)).sort((left, right) => (left.start ?? 0) - (right.start ?? 0));
+  const matched = spans.filter(span => sameSpan(span, message) &&
+    (span.start ?? 0) >= 0 && (span.end ?? message.text.length) <= message.text.length &&
+    (span.start ?? 0) < (span.end ?? message.text.length)).sort((left, right) => (left.start ?? 0) - (right.start ?? 0));
   let cursor = 0;
   for (const span of matched) {
     if ((span.start ?? 0) > cursor) return { start: cursor, end: span.start! };
@@ -118,27 +134,71 @@ export function coverageLabel(coverage: Coverage | undefined) {
   return coverage.via.length ? `Earlier accepted summary plus ${count} reviewed messages` : `Reviewed ${count} messages`;
 }
 
-export function priorDraftMask(source: Source) {
+export function priorDraftMask(source: Source, origin?: ProposalReference) {
   const documents = [source.foundation, source.opening];
-  for (const item of [...source.brainstorm.flatMap(row => row.proposals ?? []), ...source.receipts.map(receipt => receipt.proposal)]) {
-    if (item.kind === 'opening' || item.kind === 'foundation') documents.push(item.text, item.before);
+  const attached = origin && resolveProposal(source, origin);
+  if (attached) documents.push(attached.proposal.text, attached.proposal.before);
+  for (const receipt of source.receipts.toReversed()) {
+    if (receipt.proposal.kind === 'opening' || receipt.proposal.kind === 'foundation') {
+      documents.push(receipt.text ?? '', receipt.document?.after ?? '', receipt.document?.before ?? '');
+    }
   }
-  const matches = new Set(documents.flatMap(document => document.split(/(?<=[.!?])\s+|\n+/u))
+  for (const item of setupProposals(source).reverse()) documents.push(item.text, item.before);
+  const word = /[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu;
+  const words = (text: string) => [...text.matchAll(word)];
+  const window = 9;
+  const windows = new Set<string>();
+  const key = (tokens: RegExpMatchArray[], start: number) =>
+    tokens.slice(start, start + window).map(token => token[0]).join(' ');
+  let indexed = 0;
+  // Index complete bounded documents so an excerpt can begin anywhere in a sentence.
+  const samples = [...new Set(documents.filter(Boolean))];
+  for (const document of samples) {
+    if (indexed + document.length > 500_000) continue;
+    indexed += document.length;
+    const tokens = words(document);
+    for (let index = 0; index + window <= tokens.length; index++) {
+      const value = key(tokens, index);
+      if (value.length >= 44) windows.add(value);
+    }
+  }
+  const matches = new Set(samples.slice(0, 32).flatMap(document => document.split(/(?<=[.!?])\s+|\n+/u))
     .flatMap(text => [text, text.replace(/^[^:]{1,32}:\s+/u, '')])
-    .map(text => text.trim().replace(/\s+/gu, ' ')).filter(text => text.length >= 28));
+    .map(text => text.trim().replace(/\s+/gu, ' ')).filter(text => text.length >= 28 && text.length <= 512));
   const patterns = [...matches].sort((left, right) => right.length - left.length).slice(0, 512)
     .map(text => text.split(' ').map(word => word.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('\\s+'));
   const pattern = patterns.length ? new RegExp(patterns.join('|'), 'gu') : undefined;
-  return (text: string) => pattern ? text.replace(pattern, '[Earlier draft wording omitted]') : text;
+  const marker = '[Earlier draft wording omitted]';
+  return (text: string) => {
+    const tokens = windows.size ? words(text) : [];
+    const matches: { start: number; end: number }[] = [];
+    for (let index = 0; index + window <= tokens.length; index++) {
+      if (!windows.has(key(tokens, index))) continue;
+      const start = tokens[index].index!;
+      const last = tokens[index + window - 1];
+      const end = last.index! + last[0].length;
+      const previous = matches.at(-1);
+      if (previous && start < previous.end) previous.end = end;
+      else matches.push({ start, end });
+    }
+    if (pattern) for (const match of text.matchAll(pattern)) matches.push({ start: match.index!, end: match.index! + match[0].length });
+    let cursor = 0;
+    let result = '';
+    for (const { start, end } of matches.sort((left, right) => left.start - right.start)) {
+      if (start >= cursor) result += text.slice(cursor, start) + marker;
+      cursor = Math.max(cursor, end);
+    }
+    return result + text.slice(cursor);
+  };
 }
 
-type WireRow = { speaker: Message['kind']; text: string; anchor?: string; historical?: boolean; alias?: string; span?: string };
+type WireRow = { speaker: Message['kind']; text: string; anchor?: string; historical?: boolean; alias?: string; span?: string; context?: string };
 type Selection = {
   source: Source; task: 'brainstorm' | 'summary' | 'narrative' | 'discuss' | 'post'; current?: Message;
-  setup?: boolean; mask: (text: string, message: Message) => string; range?: ReviewRange; cite: boolean; facts: Fact[]; budget: number;
+  mask: (text: string, message: Message) => string; range?: ReviewRange; cite: boolean; facts: Fact[]; budget: number;
 };
 
-export function selectPlanning({ source, task, current, setup, mask, range, cite, facts, budget }: Selection) {
+export function selectPlanning({ source, task, current, mask, range, cite, facts, budget }: Selection) {
   const labels = new Map<string, DiscussionSpan>();
   const comparisons = new Map<string, string>();
   const coverage: Coverage = { direct: [], via: [], missing: 0 };
@@ -179,11 +239,11 @@ export function selectPlanning({ source, task, current, setup, mask, range, cite
   });
   const selected = new Set<number>();
   const chosenRows: { index: number; wire: WireRow }[] = [];
-  const include = (item: typeof candidates[number], span = item.span, wire = item.wire) => {
+  const include = (item: typeof candidates[number], span = item.span, wire = item.wire, review = true) => {
     chosenRows.push({ index: item.index, wire });
     selected.add(item.index);
     if (wire.alias) labels.set(wire.alias, span);
-    if (item.message.kind === 'author' || item.message.kind === 'partner') coverage.direct.push(span);
+    if (review && (item.message.kind === 'author' || item.message.kind === 'partner')) coverage.direct.push(span);
   };
   const includeTail = (item: typeof candidates[number]) => {
     if (remaining <= 300 || item.wire.text !== item.message.text.slice(item.span.start, item.span.end)) return;
@@ -193,10 +253,10 @@ export function selectPlanning({ source, task, current, setup, mask, range, cite
     const wire = { ...item.wire, text: item.message.text.slice(start, end), span: `Characters ${start + 1}–${end} of ${item.message.text.length}` };
     if (start < end && take(wire)) include(item, { ...item.span, start, end }, wire);
   };
-  // In ordinary planning the last question and answer are a single reference unit.
+  // Keep the last exchange together when possible. Current author input is already in the packet.
   const lastTalk = candidates.findLastIndex(({ message }) => message.kind === 'author' || message.kind === 'partner');
   const lastAuthor = candidates.findLastIndex(({ message }, index) => index <= lastTalk && message.kind === 'author');
-  if (task === 'brainstorm' && !setup && lastTalk >= 0) {
+  if (task === 'brainstorm' && lastTalk >= 0) {
     const recent = candidates.slice(lastAuthor < 0 ? lastTalk : lastAuthor, lastTalk + 1);
     if (take(recent.map(item => item.wire))) recent.forEach(item => include(item));
     else {
@@ -206,16 +266,20 @@ export function selectPlanning({ source, task, current, setup, mask, range, cite
       }
     }
   }
-  const corrections: string[] = [];
   const detailFacts: Record<string, string> = {};
-  for (const [index, fact] of [...facts.entries()].reverse()) {
+  const selectedFacts = new Set<number>();
+  const orderedFacts = [...facts.entries()].reverse();
+  const suppresses = ([, fact]: [number, Fact]) => Boolean(fact.suppresses || fact.suppressesId);
+  for (const [index, fact] of [...orderedFacts.filter(suppresses), ...orderedFacts.filter(entry => !suppresses(entry))]) {
     const alias = `f${index + 1}`;
     if (!take(cite ? { [alias]: fact.text } : fact.text)) continue;
+    selectedFacts.add(index);
     if (cite) {
       comparisons.set(alias, fact.id);
       detailFacts[alias] = fact.text;
-    } else corrections.unshift(fact.text);
+    }
   }
+  const corrections = facts.filter((_, index) => selectedFacts.has(index)).map(fact => fact.text);
   const selectedSummaries = summaries.toReversed().flatMap(message => {
     const wire = row(message);
     if (!take(wire)) return [];
@@ -223,46 +287,59 @@ export function selectPlanning({ source, task, current, setup, mask, range, cite
     return [wire];
   }).reverse();
 
-  const earlierSpans = summaries.filter(summary => coverage.via.includes(summary.id)).flatMap(summary => summary.coverage?.direct ?? []);
-  const reviewed = spansByMessage(earlierSpans);
-  const direct = candidates.filter(({ index }) => index >= first && index <= last);
-  const remainder = direct.filter(({ index }) => !selected.has(index));
-  if (take(remainder.map(item => item.wire))) remainder.forEach(item => include(item));
-  else for (let index = direct.length - 1; index >= 0; index--) {
-    const item = direct[index];
-    if (selected.has(item.index) || (!range && !firstUncovered(item.message, reviewed.get(item.message.id) ?? []))) continue;
-    const previous = direct[index - 1];
-    if (previous && item.message.replyTo === previous.message.id && !selected.has(previous.index) &&
-      firstUncovered(previous.message, reviewed.get(previous.message.id) ?? [])) {
-      if (take([previous.wire, item.wire])) {
-        include(previous);
-        include(item);
-      } else if (index === direct.length - 1) {
-        includeTail(item);
-      }
-      index--;
-    } else if (take(item.wire)) include(item);
-    else if (index === direct.length - 1) includeTail(item);
-  }
-  // Earlier range reviews still give later decisions precedence when they fit.
-  if (range) for (const item of candidates.slice(last + 1).reverse()) if (take(item.wire)) include(item);
-  const supplied = spansByMessage([...earlierSpans, ...coverage.direct]);
-  coverage.missing = candidates.filter(({ message }) => (message.kind === 'author' || message.kind === 'partner') &&
-    firstUncovered(message, supplied.get(message.id) ?? [])).length;
-  const order = new Map(candidates.map(({ message, index }) => [message.id, index]));
-  coverage.direct.sort((left, right) => order.get(left.message)! - order.get(right.message)!);
-  if (cite && current) labels.set('a0', discussionSpan(source.brainstorm.find(row => row.id === current.id) ?? current));
-  return {
+  const result = () => ({
     coverage, aliases: labels, facts: comparisons,
     rows: chosenRows.sort((left, right) => left.index - right.index).map(item => item.wire),
     acceptedSummaries: selectedSummaries, corrections: cite ? Object.fromEntries(Object.entries(detailFacts).sort(([left], [right]) => Number(left.slice(1)) - Number(right.slice(1)))) : corrections,
-    missingFacts: facts.length - (cite ? comparisons.size : corrections.length),
+    missingFacts: facts.length - selectedFacts.size,
     missingSummaries: summaries.length - selectedSummaries.length,
+  });
+  const finish = (available: number) => {
+    remaining = available;
+    const earlierSpans = summaries.filter(summary => coverage.via.includes(summary.id)).flatMap(summary => summary.coverage?.direct ?? []);
+    const reviewed = spansByMessage(earlierSpans);
+    const direct = candidates.filter(({ index }) => index >= first && index <= last);
+    const remainder = direct.filter(({ index }) => !selected.has(index));
+    if (take(remainder.map(item => item.wire))) remainder.forEach(item => include(item));
+    else for (let index = direct.length - 1; index >= 0; index--) {
+      const item = direct[index];
+      if (selected.has(item.index) || (!range && !firstUncovered(item.message, reviewed.get(item.message.id) ?? []))) continue;
+      const previous = direct[index - 1];
+      if (previous && item.message.replyTo === previous.message.id && !selected.has(previous.index) &&
+        firstUncovered(previous.message, reviewed.get(previous.message.id) ?? [])) {
+        if (take([previous.wire, item.wire])) {
+          include(previous);
+          include(item);
+        } else if (index === direct.length - 1) {
+          includeTail(item);
+        }
+        index--;
+      } else if (take(item.wire)) include(item);
+      else if (index === direct.length - 1) includeTail(item);
+    }
+    // Earlier range reviews still give later decisions precedence when they fit.
+    if (range) for (const item of candidates.slice(last + 1).reverse()) {
+      const wire = { ...item.wire, context: 'Later discussion for corrections only' };
+      if (take(wire)) include(item, item.span, wire, false);
+    }
+    const supplied = spansByMessage([...earlierSpans, ...coverage.direct]);
+    coverage.missing = candidates.filter(({ message }) => (message.kind === 'author' || message.kind === 'partner') &&
+      firstUncovered(message, supplied.get(message.id) ?? [])).length;
+    const order = new Map(candidates.map(({ message, index }) => [message.id, index]));
+    coverage.direct.sort((left, right) => order.get(left.message)! - order.get(right.message)!);
+    if (cite && current) labels.set('a0', discussionSpan(source.brainstorm.find(row => row.id === current.id) ?? current));
+    return result();
   };
+  return { priority: result(), finish };
+}
+
+export function detailReviewMatches(source: Source, derived: Derived, owner: string, review: DetailReview) {
+  const message = source.brainstorm.find(row => row.id === owner);
+  return currentSummaryRevision(source, derived, owner, message?.planning?.kind === 'setup') === review.basis;
 }
 
 export function decodeDetails(value: unknown, projection: PlanningProjection | undefined, generation: string,
-  source: Source, issue: (index: number | undefined, reason: string) => void, replacing?: string): Detail[] {
+  source: Source, derived: Derived, issue: (index: number | undefined, reason: string) => void, replacing?: string): Detail[] {
   if (value === undefined || !projection?.aliases.size) return [];
   if (!Array.isArray(value)) {
     issue(undefined, 'Expected a list of detail rows');
@@ -272,12 +349,21 @@ export function decodeDetails(value: unknown, projection: PlanningProjection | u
   const result: Detail[] = [];
   const seen = new Set(source.facts.filter(fact => !fact.legacy).map(fact => detailKey(fact.text)));
   const decided = new Set(source.receipts.map(receipt => receipt.id));
-  for (const reply of source.brainstorm) if (reply.id !== replacing) {
+  for (const receipt of source.receipts) {
+    if (receipt.selection !== 'accepted' || receipt.proposal.kind !== 'fact' ||
+        !source.facts.some(fact => fact.id === receipt.object)) continue;
+    seen.add(detailKey(receipt.proposal.text));
+    if (receipt.text) seen.add(detailKey(receipt.text));
+  }
+  for (const reply of [...source.brainstorm, ...source.writing]) if (reply.id !== replacing &&
+      (!reply.post || source.turns.some(turn => turn.version === reply.post))) {
     for (const proposal of reply.proposals ?? []) {
       if (proposal.kind === 'fact' && !decided.has(proposal.id)) seen.add(detailKey(proposal.text));
     }
-    for (const item of reply.detailReview?.rows ?? []) {
-      if (!decided.has(item.id)) seen.add(detailKey(item.text));
+    if (reply.detailReview?.rows.some(item => !decided.has(item.id)) && detailReviewMatches(source, derived, reply.id, reply.detailReview)) {
+      for (const item of reply.detailReview.rows) {
+        if (!decided.has(item.id) && item.from.every(ref => source.brainstorm.some(row => sameSpan(ref, row)))) seen.add(detailKey(item.text));
+      }
     }
   }
   for (const [index, item] of value.slice(0, 16).entries()) {
@@ -294,7 +380,8 @@ export function decodeDetails(value: unknown, projection: PlanningProjection | u
     if (seen.has(key)) continue;
     const dismissed = source.receipts.some(receipt => receipt.selection === 'rejected' && receipt.reviewFrom &&
       detailKey(receipt.proposal.text) === key && receipt.reviewFrom.length === refs.length &&
-      refs.every(span => receipt.reviewFrom?.some(ref => ref.message === span.message && ref.witness === span.witness)));
+      refs.every(span => receipt.reviewFrom?.some(ref => ref.message === span.message && ref.revision === span.revision &&
+        ref.witness === span.witness && ref.start === span.start && ref.end === span.end)));
     if (dismissed) continue;
     seen.add(key);
     const wordingCheck = verbatim === true && !refs.some(ref => source.brainstorm.find(message => message.id === ref.message)

@@ -1,3 +1,4 @@
+import { discussionSpan } from '../src/planning';
 import { admitSceneCuts, pendingSceneGroups, resolveScenes, sceneReviewBasis } from '../src/scenes';
 import { ideaTimingStatus } from '../src/ideaTiming';
 import 'fake-indexeddb/auto';
@@ -67,12 +68,16 @@ test('generator summary status follows accepted chronology and ignores empty rep
   const proposal: Message = { id: 'control', kind: 'partner', at: 4, text: '' };
   expect(discussionSummary({ ...source, brainstorm: [epoch, proposal] }, derived, false, false))
     .toMatchObject({ count: 0, canSummarize: false, label: 'Nothing to summarize yet' });
-  const accepted: Message = { id: 'saved', kind: 'summary', at: 2, text: 'Earlier accepted context.', revision: 'accepted snapshot shape' };
   const first: Message = { id: 'first', kind: 'author', at: 1, text: 'Save this possibility.' };
+  const accepted: Message = { id: 'saved', kind: 'summary', at: 2, text: 'Earlier accepted context.', revision: 'accepted snapshot shape',
+    coverage: { direct: [discussionSpan(first)], via: [], missing: 0 } };
   source.writing = [accepted];
   source.brainstorm = [first, accepted, epoch, proposal];
   expect(discussionSummary(source, derived, false, false))
     .toMatchObject({ count: 1, canSummarize: false, label: 'Discussion summarized · Accepted', warning: undefined });
+  const legacy = { ...accepted, coverage: undefined };
+  expect(discussionSummary({ ...source, writing: [legacy], brainstorm: [first, legacy] }, derived, false, false))
+    .toMatchObject({ count: 1, canSummarize: true, label: 'Earlier summary · coverage unknown', warning: 'Earlier summary coverage is unknown. Some discussion may not transfer.' });
   derived.summary = { id: 'pending', revision: currentSummaryRevision(source, derived), text: 'Candidate', anchor: { version: null, ordinal: 0, preview: '' } };
   source.brainstorm.push({ id: 'new', kind: 'author', at: 5, text: 'Choose a different opening.' });
   expect(discussionSummary(source, derived, false, false)).toMatchObject({

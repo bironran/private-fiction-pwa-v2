@@ -27,9 +27,13 @@ export function currentBriefCandidate(source: Source, candidate?: BriefCandidate
 }
 
 export function creativeBackground(task: Task, source: Source, system: string, data: Record<string, unknown>, candidate?: BriefCandidate, budget = fallbackBackgroundInputBudget,
-  countWire = false, allowReferenceChanges = true):
+  countWire = false, allowReferenceChanges = true, planning?: {
+    size: (system: string, data: Record<string, unknown>) => number;
+    select: (available: number) => Record<string, unknown>;
+  }):
   { system: string; data: Record<string, unknown>; background?: BackgroundCoverage; omissions?: string[] } {
   const inputSize = (system: string, data: object) => {
+    if (planning) return planning.size(system, data as Record<string, unknown>);
     const user = JSON.stringify(data);
     return countWire ? requestTokens(JSON.stringify([{ role: 'system', content: system }, { role: 'user', content: user }]))
       : requestTokens(system) + requestTokens(user);
@@ -37,10 +41,11 @@ export function creativeBackground(task: Task, source: Source, system: string, d
   const adapted = adaptedStory(source);
   if (!source.background?.length) {
     const rules = adapted ? `${system} ${distilledAuthority}` : system;
-    if (countWire && inputSize(rules, data) + 80 > budget) {
+    const available = budget - inputSize(rules, data) - 80;
+    if (countWire && available < 0) {
       throw new Error('This request exceeds the context budget. Shorten the current input or supplied instructions, or choose a model with more context.');
     }
-    return { system: rules, data };
+    return { system: rules, data: planning ? { ...data, ...planning.select(available) } : data };
   }
   const { parts, references } = readingMaterial(source);
   const anchorLabels = referenceLabels(references);
@@ -75,10 +80,13 @@ export function creativeBackground(task: Task, source: Source, system: string, d
     authorCorrections: corrections,
     sections: [] as ReturnType<typeof sectionData>[],
   } : undefined;
-  const base = { ...data, ...(brief && { backgroundBrief: brief }) };
+  const base = { ...data, ...(brief && { backgroundBrief: brief }), ...(review && { backgroundBriefCandidate: review }) };
   const baseCost = inputSize(system, base) + 768;
-  if (baseCost > budget) throw new Error('This request exceeds the app’s background context budget before source is included. Shorten the current input or reduce other supplied material.');
-  let remaining = budget - baseCost;
+  if (baseCost > budget) throw new Error(review ?
+    'The brief candidate and current discussion exceed the context budget. Edit the candidate into shorter sections or discuss an excerpt.' :
+    'This request exceeds the app’s background context budget before source is included. Shorten the current input or reduce other supplied material.');
+  if (planning) Object.assign(base, planning.select(budget - baseCost));
+  let remaining = budget - inputSize(system, base) - 768;
   let keptSections = 0;
   if (brief && accepted) for (const section of usable) {
     const item = sectionData(section, accepted.sections.indexOf(section));
@@ -87,12 +95,6 @@ export function creativeBackground(task: Task, source: Source, system: string, d
     brief.sections.push(item);
     remaining -= cost;
     keptSections++;
-  }
-  if (review) {
-    const cost = requestTokens(JSON.stringify(review)) + 25;
-    if (cost > remaining) throw new Error('The brief candidate and current discussion exceed the context budget. Edit the candidate into shorter sections or discuss an excerpt.');
-    Object.assign(base, { backgroundBriefCandidate: review });
-    remaining -= cost;
   }
   let selected = clipReading(parts, remaining)[0] ?? [];
   let background = sourceBlock(parts, selected);

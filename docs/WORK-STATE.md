@@ -1,6 +1,6 @@
 # Engineering status
 
-- Brainstorm can review grouped remembered details independently of setup or summary. Requests budget complete discussion and facts with visible omissions. Generator setup supports proposal feedback, independent rewrites and whole-document comparisons. Foundation and Opening use one guarded editor and encrypted device draft recovery. Creating a story copies reviewed saved material.
+- Planning requests reserve room for author facts, recent context and accepted snapshots before selecting optional Background passages. A stale remembered-detail review can be offered again with current citations. Fresh setup and scoped rewrites exclude distinctive excerpts from earlier drafts and reject an unchanged whole document. Reply retries use the original exchange and proposal revision. Replacing a covered reply can reopen a summary gap without modifying the accepted snapshot. Foundation and Opening still use guarded saved-text editors, and creation copies reviewed material independently.
 - Story and library JSON format 4, encrypted backup format 7, and protected author-stream head format 3 preserve planning authority. Earlier portable formats remain readable. Direct beta-to-main copy requires compatible storage contracts.
 
 - Profile overlap and preview use the actual prose and conversational renderers. Stale background attachments stop blocking ordinary planning. The planning starter uses its ordinary request path.
