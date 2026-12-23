@@ -387,7 +387,8 @@ test('Story Builder offers Retry and discussion rollback on a setup reply', asyn
     ];
     const content = !setup ? JSON.stringify({ reply: 'A later planning exchange.' }) :
       number === 1 ? JSON.stringify({ reply: 'Setup reply 1', changes }) : changes.map(change => JSON.stringify(change)).join(',');
-    return route.fulfill({ json: { choices: [{ message: { content }, finish_reason: 'stop' }] } });
+    const finish_reason = setup && (number === 2 || number === 3) ? 'length' : 'stop';
+    return route.fulfill({ json: { choices: [{ message: { content }, finish_reason }] } });
   });
   await vault(page, true);
   await create(page, 'The test generator', 'generator');
@@ -400,17 +401,24 @@ test('Story Builder offers Retry and discussion rollback on a setup reply', asyn
   await expect(conversation.getByText('A later planning exchange.')).toBeVisible();
   await first.getByRole('button', { name: 'Reply actions' }).click();
   await conversation.getByRole('group', { name: 'Reply actions' }).getByRole('button', { name: 'Retry', exact: true }).click();
-  const fresh = conversation.locator('.message').filter({ hasText: 'A fresh charter 2' });
-  await expect(fresh.getByText('A fresh scene 2')).toBeVisible();
-  expect(setupPackets).toHaveLength(2);
-  expect(setupPackets[1]).not.toMatch(/Setup reply 1|Later request/);
+  await expect(page.getByRole('alert')).toContainText('Provider response was incomplete');
+  await expect(first.getByText('A fresh charter 1')).toBeVisible();
+  await expect(first.getByText('A fresh scene 1')).toBeVisible();
+  await first.getByRole('button', { name: 'Reply actions' }).click();
+  await conversation.getByRole('group', { name: 'Reply actions' }).getByRole('button', { name: 'Retry', exact: true }).click();
+  const fresh = conversation.locator('.message').filter({ hasText: 'A fresh charter 4' });
+  await expect(fresh.getByText('A fresh scene 4')).toBeVisible();
+  expect(setupPackets).toHaveLength(4);
+  for (const packet of setupPackets.slice(1)) expect(packet).not.toMatch(/Setup reply 1|Later request/);
   await fresh.getByRole('button', { name: 'Reply actions' }).click();
   await conversation.getByRole('group', { name: 'Reply actions' }).getByRole('button', { name: 'Rollback to here' }).click();
   const confirm = dialog(page, 'Rollback to here');
   await expect(confirm).toContainText('Remove 2 later messages from Story Builder discussion.');
   await confirm.getByRole('button', { name: 'Remove messages' }).click();
   await expect(conversation.getByText('A later planning exchange.')).toHaveCount(0);
-  await expect(fresh).toBeVisible();
+  await fresh.getByRole('button', { name: 'Use as project opening' }).click();
+  await expect(fresh.getByText('Memory change accepted')).toBeVisible();
+  await expect(fresh.getByRole('button', { name: 'Accept memory change' })).toBeEnabled();
 });
 
 test('generator recovery keeps saved text visible and requires consent to copy it while editing', async ({ page }) => {

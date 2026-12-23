@@ -145,6 +145,11 @@ type Observation = { scope: string; version: string; text: string; trace: string
 const samePostAuthority = (left: Source, right: Source) => left.id === right.id && left.foundation === right.foundation &&
   same(left.background, right.background) && left.backgroundBrief?.revision === right.backgroundBrief?.revision &&
   same(left.partnership, right.partnership) && same(left.facts, right.facts) && same(left.ideas, right.ideas) && same(left.directions, right.directions);
+const changeTargetFields = new Map<unknown, readonly string[]>([
+  ['foundation', ['before']],
+  ['background-brief', ['target', 'before', 'references']],
+  ['background-replace', ['target', 'before']],
+]);
 function replyFor(object: Record<string, unknown>, key: string, stage: Task, state: Source, author: Message | undefined, prompt: Prompt, trace: Trace,
   waiting: Set<string> = new Set(), replacement = false, planning?: PlanningProjection, derived = emptyDerived(), replacing?: string): Reply {
   const reply = object.reply === undefined ? object.text : object.reply;
@@ -231,8 +236,8 @@ function replyFor(object: Record<string, unknown>, key: string, stage: Task, sta
   for (const entry of changes) {
     if (reservedDirector(entry?.kind) || reservedDirector(entry?.role)) continue;
     if (pair) {
-      const fields = projectSetup ? ['kind', 'text'] : ['kind', 'text', 'before', 'target', 'references'];
-      if (Object.keys(entry).some(field => !fields.includes(field))) continue;
+      const targetFields = projectSetup ? [] : changeTargetFields.get(entry.kind) ?? [];
+      if (Object.keys(entry).some(field => field !== 'kind' && field !== 'text' && !targetFields.includes(field))) continue;
     }
     const text = plain(entry?.text, 16_000);
     if (!text) continue;
@@ -3143,7 +3148,9 @@ export class Session {
         if (verify && !verify(attempt.response)) throw new ResponseValidationError('Formatting repair changed the original content', [
           { field: 'response', problem: 'Formatting repair changed the original content or could not preserve it.', expected: 'Return a fresh complete response to the original task.' },
         ]);
-        const value = decode(decodeObject(attempt.response, { allowChangePair }), attempt.trace.id, messages, attempt.trace, planning);
+        // Require a complete pair from the task response or a fresh second chance.
+        const value = decode(decodeObject(attempt.response, { allowChangePair: allowChangePair && !verify }),
+          attempt.trace.id, messages, attempt.trace, planning);
         return { value, trace: attempt.trace };
       } catch (error) {
         this.recordReplyFailure(attempt.trace, call.valid(), false, error);
@@ -3907,6 +3914,11 @@ export class Session {
           key, task, current!, author, messages, trace, undefined, true, planning, this.state.derived, reply.id);
         const withBasis = decoded.proposals.map(proposal => proposal.kind === 'idea' && relativeTiming(proposal.timing) ? { ...proposal, basis } : proposal);
         const proposals = setup ? withBasis : this.retryProposals(withBasis, current!, reply);
+        if (bareChangePair in response && proposals.length !== decoded.proposals.length) {
+          throw new ResponseValidationError('Coauthor returned a change pair with a repeated proposal', [
+            { field: 'changes', problem: 'A change is already present in the story or discussion.', expected: 'Return two new reviewable changes or a useful reply.' },
+          ]);
+        }
         if (!decoded.text.trim() && !proposals.length) throw new ResponseValidationError('Coauthor returned no new reply', [
           { field: 'reply', problem: 'There is no reply text or new proposal.', expected: 'Return a useful reply or a new proposal.' },
         ]);
