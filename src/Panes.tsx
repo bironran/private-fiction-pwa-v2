@@ -723,7 +723,8 @@ export function ConversationPane({ session, source, active, open, workspace, jum
       <div className={generator ? 'composer-actions generator-composer-actions' : 'composer-actions'}>
         {generatorSummary ? <div className="generator-summary-action">
           {!attached && generatorSummary.canSummarize && <button type="button" className="preparation-link"
-            disabled={session.readOnly || session.busy(task)} onClick={() => void session.summarize()}>Summarize</button>}
+            title={generatorSummary.warning} disabled={session.readOnly || session.busy(task)} onClick={() => void session.summarize()}>
+            {generatorSummary.earlier ? 'Update summary' : 'Summarize'}</button>}
           {!attached && !generatorSummary.canSummarize && generatorSummary.accepted.length > 0 && generatorSummary.uncovered.length > 0 &&
             <button type="button" className="preparation-link" onClick={() => open({ kind: 'discussion-summary' })}>Review omitted discussion</button>}
         </div> : canSummarize && summaryRecommended && !busySummary ? <span id="summary-recommendation" className="summary-hint">Summary recommended</span>

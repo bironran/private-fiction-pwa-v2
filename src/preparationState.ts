@@ -1,4 +1,4 @@
-import { eligiblePlanning, uncoveredPlanning } from './planning';
+import { acceptedPlanning, eligiblePlanning, uncoveredPlanning } from './planning';
 import { currentSummaryRevision, defaultParticipation, same, storyVoices, type Derived, type Settings, type Source } from './domain';
 
 export const storySetupRevision = 1;
@@ -8,23 +8,29 @@ export const meaningfulDiscussion = (message: Source['brainstorm'][number]) =>
   (message.kind === 'author' || message.kind === 'partner' || message.kind === 'imported') && Boolean(message.text.trim());
 
 export function discussionSummary(source: Source, derived: Derived, busy: boolean, failed: boolean) {
-  const accepted = source.writing.filter(message => message.kind === 'summary');
+  const accepted = acceptedPlanning(source);
   const ids = new Set(accepted.map(message => message.id));
   const anchor = source.brainstorm.findLastIndex(message => ids.has(message.id));
   const count = eligiblePlanning(source).filter(meaningfulDiscussion).length;
   const uncovered = uncoveredPlanning(source).filter(meaningfulDiscussion);
-  const newer = anchor < 0 ? count > 0 : uncovered.some(row => source.brainstorm.indexOf(row) > anchor);
+  const isNewer = (row: Source['brainstorm'][number]) => anchor >= 0
+    ? source.brainstorm.indexOf(row) > anchor : row.at > (accepted.at(-1)?.at ?? -Infinity);
+  const newer = uncovered.some(isNewer);
+  const earlier = uncovered.some(row => !isNewer(row));
+  const unknown = earlier && accepted.length > 0 && accepted.every(row => !row.coverage);
   const candidate = derived.summary && !ids.has(derived.summary.id) ? derived.summary : undefined;
   const current = !!candidate && candidate.revision === currentSummaryRevision(source, derived, candidate.id);
-  const canSummarize = count > 0 && !busy && !current && (newer || !!candidate || failed);
-  const warning = !newer && uncovered.length && accepted.some(row => row.coverage?.missing) ? 'Earlier discussion falls outside the accepted coverage.' : newer ? !accepted.length ? 'Discussion details may not transfer.' :
-    anchor === -1 ? 'Some discussion may fall outside the accepted summaries.' :
-      'Newer discussion details may not transfer.' : undefined;
+  const canSummarize = count > 0 && !busy && !current && (uncovered.length > 0 || !!candidate || failed);
+  const warning = uncovered.length === 0 ? undefined : !accepted.length ? 'Discussion details may not transfer.' :
+    unknown ? 'Earlier summary coverage is unknown. Some discussion may not transfer.' :
+    earlier && newer ? 'Earlier and newer discussion falls outside the accepted coverage.' :
+      earlier ? 'Earlier discussion falls outside the accepted coverage.' : 'Newer discussion details may not transfer.';
   const label = busy ? 'Summarizing…' : failed ? 'Summary unavailable · retry' :
     current ? 'Summary awaiting review' : candidate ? 'Earlier candidate · update before accepting' :
-      newer ? !accepted.length ? 'Discussion not summarized' : anchor === -1 ? 'Earlier accepted summary' : 'New discussion since summary' :
+      uncovered.length ? !accepted.length ? 'Discussion not summarized' : unknown ? 'Earlier summary · coverage unknown' :
+        earlier ? 'Discussion coverage incomplete' : 'New discussion since summary' :
         accepted.length ? 'Discussion summarized · Accepted' : 'Nothing to summarize yet';
-  return { accepted, count, candidate, current, canSummarize, warning, label, uncovered };
+  return { accepted, count, candidate, current, canSummarize, warning, label, uncovered, earlier };
 }
 
 export type StoryCopySelection = { ideas: boolean; summaries: boolean; opening: boolean; background?: boolean; narrativeStyle?: boolean };

@@ -119,13 +119,10 @@ export function ReviewStory({ source, session, close, edit: drill, draft, change
   const { options } = draft;
   const local = session.savedVersionAcknowledgment(options);
   const needsAcknowledgment = local && local.token !== draft.acknowledgment;
-  const reviewedGroups = [
-    ...source.brainstorm.flatMap(row => row.detailReview?.rows ?? []),
-    ...(!source.brainstorm.some(row => row.id === session.snapshot.derived.summary?.id)
-      ? session.snapshot.derived.summary?.detailReview?.rows ?? [] : []),
-  ];
-  const pendingDetails = reviewedGroups.filter(row => !source.receipts.some(receipt => receipt.id === row.id)).length;
   const summary = discussionSummary(source, session.snapshot.derived, session.busy('summary'), !!session.snapshot.summaryFailed);
+  const pendingDetails = [...source.brainstorm, ...(summary.candidate ? [summary.candidate] : [])].reduce((count, row) =>
+    count + (row.detailReview && session.detailReviewCurrent(row.id, row.detailReview) ?
+      row.detailReview.rows.filter(item => !source.receipts.some(receipt => receipt.id === item.id)).length : 0), 0);
   const conflict = !!session.snapshot.driveConflicts[`2.1/${source.id}`];
   const changed = !sameReviewedGeneratorMaterial(source, draft.source, options);
   const include = (field: keyof StoryCopySelection, label: string, disabled = false) => ({

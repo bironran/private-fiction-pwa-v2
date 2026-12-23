@@ -124,7 +124,10 @@ test('each wire task defines the supplied material and retains its authority bou
   source.opening = 'The clock struck twice.';
   author.text = projectSuggestionRequest;
   const project = request('brainstorm');
-  expect(project.system).toMatch(/complete documents in changes: foundation and opening.*no ideas/);
+  const shape = project.system.match(/Response shape: (\{.*?\})\. Escape prose/u)?.[1];
+  expect(JSON.parse(shape!)).toMatchObject({ reply: expect.any(String),
+    changes: [{ kind: 'foundation', text: expect.any(String) }, { kind: 'opening', text: expect.any(String) }] });
+  expect(project.system).toContain('Omit before and ideas');
   expect(project.system).not.toContain('An explicit request to remember');
   expect(project.user).not.toHaveProperty('foundation');
   expect(project.user).not.toHaveProperty('openingDraft');
@@ -332,7 +335,7 @@ test.each(systemPromptVersions)('Director %s teaches the same explicit review ro
   const project = newSource('Generator', 'project', settings);
   const setup = packet('brainstorm', project, emptyDerived(), undefined, { ...author, text: projectSuggestionRequest }, undefined, { systemPromptVersion: version });
   expect(setup.messages[0].content).not.toContain('"role":"director"');
-  expect(setup.messages[0].content).toContain('Return no ideas');
+  expect(setup.messages[0].content).toContain('Omit before and ideas');
   expect(packet('brainstorm', project, emptyDerived(), undefined, author, undefined, { systemPromptVersion: version }).messages[0].content).toContain('"role":"director"');
 });
 
@@ -397,7 +400,7 @@ test('request previews keep their ordinary task and Memory retains its position 
     const task = workspace === 'writing' ? 'discuss' : workspace ?? 'narrative';
     const draft = task === 'narrative' ? { ...input, input: '', pov: '' } : undefined;
     const ordinary = packet(task, source, emptyDerived(), draft, undefined, undefined, { currentViewpoint: '', model: settings.model });
-    expect(preview).toMatchObject({ task, omitted: [], estimatedTokens: requestTokens(JSON.stringify(ordinary.messages)) });
+    expect(preview).toMatchObject({ task, omitted: [], estimatedTokens: requestTokens(JSON.stringify(wire(settings.model, task, ordinary.messages))) });
   }
   const withCheck = packet('memory', source, emptyDerived(), undefined, undefined, extra);
   const normal = packet('memory', source, emptyDerived(), undefined, undefined, { exchanges: extra.exchanges });

@@ -358,7 +358,7 @@ test('production routes selectively restore and retain competing stories through
   await new Promise(resolve => setTimeout(resolve, 0));
   expect(reopened.syncDiagnostics.events()).toEqual([]);
   const restart = await DriveSync.open(reopened, new DriveFiles(() => 'fixture-a', server.fetch), false);
-  expect(reopened.syncDiagnostics.stream(stream)).toMatchObject({ status: 'Uncertain', uncertain: 1 });
+  await vi.waitFor(() => expect(reopened.syncDiagnostics.stream(stream)).toMatchObject({ status: 'Uncertain', uncertain: 1 }));
   expect(await restart.flush()).toEqual([]);
   expect(server.events.filter(item => item.method === 'POST' && item.file === receipt?.file)).toHaveLength(1);
   expect(reopened.syncDiagnostics.events()).toEqual(expect.arrayContaining([

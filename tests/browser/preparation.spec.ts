@@ -454,7 +454,8 @@ test('generator recovery keeps saved text visible and requires consent to copy i
 });
 
 test('proposal discussion keeps an ordinary draft and rewrites only the opening', async ({ page }) => {
-  const draftOpening = 'The inspector saluted Mara and called her by name at the ferry gate.';
+  const excerpt = 'a paper ticket between her two fingers until the bell had finished ringing';
+  const draftOpening = 'At twelve minutes to three, Mara held ' + excerpt + ' and the clerk folded his ledger like a wing.';
   const newOpening = 'He held out his ticket and asked Mara where she might find herself.';
   const requests: Record<string, unknown>[] = [];
   await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/u, async route => {
@@ -465,7 +466,7 @@ test('proposal discussion keeps an ordinary draft and rewrites only the opening'
     }
     const data = JSON.parse(messages[1].content);
     requests.push(data);
-    const response = data.attachedProposal ? { reply: 'He can ask her to help find herself.', directions: 'Mara alone recognizes him. Leave his purpose open.' } :
+    const response = data.attachedProposal ? { reply: 'He can ask her to help find herself.', directions: 'Reuse “' + excerpt + '” in the new scene.' } :
       data.authorReviewedDirections ? { reply: 'A new opening.', changes: [{ kind: 'opening', text: newOpening }] } :
         { reply: 'An initial pair.', changes: [{ kind: 'foundation', text: 'Mara is on duty at the ferry gate.' }, { kind: 'opening', text: draftOpening }] };
     return route.fulfill({ json: { choices: [{ message: { content: JSON.stringify(response) }, finish_reason: 'stop' }] } });
@@ -487,14 +488,21 @@ test('proposal discussion keeps an ordinary draft and rewrites only the opening'
   await expect(pane.getByText('He can ask her to help find herself.')).toBeVisible();
   await pane.getByRole('button', { name: 'Edit directions' }).click();
   const directions = dialog(page, 'Directions for a new opening');
+  await expect(directions.getByRole('alert')).toHaveText(/Describe the creative change in new words/);
+  await expect(directions.getByRole('button', { name: 'Regenerate opening' })).toBeDisabled();
+  await expect(directions.getByRole('textbox', { name: 'Keep these exact words' })).toHaveValue('');
   await directions.getByRole('textbox', { name: 'Directions', exact: true }).fill('Mara recognizes him. He stays courteous. His purpose is open.');
+  await directions.getByRole('textbox', { name: 'Keep these exact words' }).fill('paper ticket');
   await directions.getByRole('button', { name: 'Regenerate opening' }).click();
   await expect(pane.getByText(newOpening)).toBeVisible();
   await pane.getByRole('button', { name: 'Remove proposal attachment' }).click();
   await expect(input).toHaveValue('An independent ordinary draft.');
   expect(requests[1].attachedProposal).toMatchObject({ text: draftOpening });
-  expect(JSON.stringify(requests[2])).not.toMatch(/saluted Mara|Why does he recognize|An independent ordinary draft/);
+  expect(JSON.stringify(requests[2])).not.toMatch(/between her two fingers|Why does he recognize|An independent ordinary draft/);
+  expect(requests[2].keepTheseExactWords).toBe('paper ticket');
   expect(requests[2].authorReviewedDirections).toContain('He stays courteous.');
+  await pane.getByRole('button', { name: 'Edit directions' }).click();
+  await expect(directions.getByRole('textbox', { name: 'Keep these exact words' })).toHaveValue('');
 });
 
 test('remembered detail review saves only checked wording and copies it without the summary', async ({ page }) => {
@@ -547,4 +555,64 @@ test('remembered detail review saves only checked wording and copies it without 
   await expect(remembered).toHaveValue(note);
   await expect(pane.getByText('The inspection time is still provisional.')).toHaveCount(0);
   expect(requests).toEqual(['brainstorm', 'brainstorm', 'summary']);
+});
+
+test('summary coverage warns after reply replacement and can be refreshed after unlock', async ({ page }) => {
+  let replacement = false;
+  let refreshedDiscussion: { text: string }[] = [];
+  await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/u, async route => {
+    if (!route.request().url().startsWith('https://api.venice.ai/api/v1/chat/completions')) return route.abort();
+    const { messages } = route.request().postDataJSON();
+    const data = JSON.parse(messages[1].content);
+    const summary = messages[0].content.startsWith('Summarize this');
+    if (summary && replacement) refreshedDiscussion = data.discussion;
+    const routeText = replacement ? 'Take the blue tram.' : 'Take the green ferry.';
+    const reply = summary ? { text: routeText } : { reply: routeText };
+    return route.fulfill({ json: { choices: [{ message: { content: JSON.stringify(reply) }, finish_reason: 'stop' }] } });
+  });
+  await page.setViewportSize({ width: 320, height: 680 });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await vault(page, true);
+  await create(page, 'Ways across', 'generator');
+  await dialog(page, 'Prepare your story').getByRole('button', { name: 'Continue brainstorming' }).click();
+  const pane = page.getByRole('region', { name: 'Brainstorm Coauthor' });
+  await pane.getByLabel('Brainstorm draft').fill('How should the group cross?');
+  await button(page, 'Discuss').click();
+  await expect(pane.getByText('Take the green ferry.', { exact: true })).toBeVisible();
+  await button(page, 'Summarize').click();
+  await expect(pane.getByLabel('Review Brainstorm summary')).toHaveValue('Take the green ferry.');
+  await button(page, 'Accept summary').click();
+  await expect(button(page, 'Update summary')).toHaveCount(0);
+  const fixed = await geometry(page);
+  replacement = true;
+  await pane.getByRole('button', { name: 'Reply actions' }).click();
+  await pane.getByRole('group', { name: 'Reply actions' }).getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(pane.getByText('Take the blue tram.', { exact: true })).toBeVisible();
+  await expect(button(page, 'Update summary')).toBeEnabled();
+  expect(await geometry(page)).toEqual(fixed);
+  await page.reload();
+  await page.getByLabel('Vault passphrase').fill(password);
+  await button(page, 'Unlock').click();
+  await expect(button(page, 'Update summary')).toBeVisible();
+
+  await page.getByLabel('App menu').click();
+  await button(page, 'Prepare story…').click();
+  const preparation = dialog(page, 'Prepare your story');
+  await expect(preparation.getByText('Discussion coverage incomplete')).toBeVisible();
+  await preparation.getByRole('button', { name: 'Review & create story' }).click();
+  const review = dialog(page, 'Review & create story');
+  await expect(review.getByRole('button', { name: 'Create independent story' })).toBeEnabled();
+  await expect(review.getByText(/Earlier discussion falls outside the accepted coverage/)).toBeVisible();
+  await review.getByRole('button', { name: 'Discussion summary' }).click();
+  const summary = dialog(page, 'Discussion summary');
+  await summary.getByText('Accepted summary 1').click();
+  await expect(summary.getByText('Take the green ferry.', { exact: true })).toBeVisible();
+  await summary.getByRole('button', { name: 'Review omitted discussion' }).click();
+  await expect(summary.getByText('1 messages in this range')).toBeVisible();
+  await summary.getByRole('button', { name: 'Summarize this range' }).click();
+  await expect(summary.getByLabel('Review Brainstorm summary')).toHaveValue('Take the blue tram.');
+  await expect(refreshedDiscussion).toEqual([expect.objectContaining({ text: 'Take the blue tram.' })]);
+  await summary.getByRole('button', { name: 'Accept summary' }).click();
+  await expect(review.getByText(/Earlier discussion falls outside the accepted coverage/)).toHaveCount(0);
+  await expect(review.getByText('2 accepted summaries')).toBeVisible();
 });

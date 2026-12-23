@@ -1,4 +1,4 @@
-import { actionFor, decodeDetails, detailKey, priorDraftMask, replaceDocument, resolveProposal, sameSpan, setupFields,
+import { actionFor, decodeDetails, detailKey, detailReviewMatches, priorDraftMask, priorSetupDocuments, replaceDocument, resolveProposal, sameSpan, setupFields,
   type DetailReview, type PlanningAction, type PlanningProjection, type ProposalReference, type ReviewRange, type SetupScope } from './planning';
 import { markerTimingEvidence, situationMarkerPacket } from './situationMarker';
 import { previewRequest } from './requestPreview';
@@ -56,7 +56,7 @@ type RolledBackPassages = { turns: Turn[]; prefix: string[]; released: string[];
 type DiscussionRollback = { scope: string; workspace: Workspace; reply: Message; removed: Message[] };
 type PreparationDispatch = { stage: string; kind: AdaptationStep['kind']; fits: (messages: Prompt) => boolean; reserve: (messages: Prompt) => Promise<void> };
 type Call = { started: number; traces: Trace[]; custom?: boolean; controller: AbortController; scope: string; name: Task; valid: () => boolean; anchor?: string; replyRetry?: boolean;
-  systemPromptVersion: SystemPromptVersion; adaptationDiscussion?: AdaptationDiscussion; briefDiscussion?: BriefCandidate; planningSource?: Source; summaryRange?: ReviewRange; rewriteDirections?: string };
+  systemPromptVersion: SystemPromptVersion; adaptationDiscussion?: AdaptationDiscussion; briefDiscussion?: BriefCandidate; planningSource?: Source; summaryRange?: ReviewRange };
 type State = {
   continuityWarning?: string;
   staleForwardDraft?: { write?: string; instruct?: string };
@@ -224,6 +224,9 @@ function replyFor(object: Record<string, unknown>, key: string, stage: Task, sta
   if (issues.length || typeof reply !== 'string') throw new ResponseValidationError('Coauthor returned an invalid proposal envelope', issues);
   const reading = prompt && (stage === 'brainstorm' || stage === 'discuss') && state.background?.length
     ? JSON.parse(prompt[1].content) : undefined;
+  const setupDocuments = projectSetup ? new Map(setupFields(action.scope).map(field => [field, priorSetupDocuments(state, field)])) : undefined;
+  const originatingDocument = projectSetup && action.origin && resolveProposal(state, action.origin)?.proposal;
+  if (originatingDocument) setupDocuments?.get(originatingDocument.kind)?.add(detailKey(originatingDocument.text));
   for (const entry of changes) {
     if (reservedDirector(entry?.kind) || reservedDirector(entry?.role)) continue;
     const text = plain(entry?.text, 16_000);
@@ -233,7 +236,8 @@ function replyFor(object: Record<string, unknown>, key: string, stage: Task, sta
     const before = exactBefore;
     if (projectSetup) {
       const field = entry.kind === 'foundation' ? 'foundation' : entry.kind === 'opening' ? 'opening' : undefined;
-      if (field && text !== state[field]) proposals.push({ id: proposalId, kind: field, before: state[field], text, whole: true });
+      const earlier = field && setupDocuments?.get(field);
+      if (field && earlier && !earlier.has(detailKey(text))) proposals.push({ id: proposalId, kind: field, before: state[field], text, whole: true });
     } else if (entry.kind === 'foundation' && before !== undefined && replaceUnique(state.foundation, before, text) !== undefined) {
       proposals.push({ id: proposalId, kind: 'foundation', before, text });
     } else if (entry.kind === 'opening' && stage === 'brainstorm' && state.kind === 'project') {
@@ -271,7 +275,7 @@ function replyFor(object: Record<string, unknown>, key: string, stage: Task, sta
     }
   }
   const detailIssues: NonNullable<Trace['detailIssues']> = [];
-  const rows = decodeDetails(object.rememberedDetails, planning, key, state, (index, reason) => detailIssues.push({ index, reason }), replacing)
+  const rows = decodeDetails(object.rememberedDetails, planning, key, state, derived, (index, reason) => detailIssues.push({ index, reason }), replacing)
     .filter(row => !proposals.some(proposal => proposal.kind === 'fact' && detailKey(proposal.text) === detailKey(row.text)));
   if (detailIssues.length) trace.detailIssues = detailIssues;
   const detailReview = rows.length || detailIssues.length ? {
@@ -3022,19 +3026,21 @@ export class Session {
       systemPromptVersion: call.systemPromptVersion,
       ...(task === 'discuss' || task === 'brainstorm' ? { currentViewpoint: this.selectedViewpoint(source),
         briefCandidate: call.briefDiscussion,
-        adaptationDiscussion: call.adaptationDiscussion, planningSource: call.planningSource,
-        rewriteDirections: call.rewriteDirections } : {}),
+        adaptationDiscussion: call.adaptationDiscussion, planningSource: call.planningSource } : {}),
       summaryRange: call.summaryRange,
     };
     if (task === 'instruction-analysis') throw new Error('Instruction reviews use their own request path.');
     const prepared: ReturnType<typeof packet> = background ?? packet(task, source, this.state.derived, input, current, extra, context);
+    const redactPrompt = (prompt: Prompt) => prompt.map(message => ({ ...message, content: redact(message.content) }));
+    const fits = (messages: Prompt) => !('planning' in prepared && prepared.planning) ||
+      requestTokens(JSON.stringify(wire(model, task, messages))) <= context.backgroundBudget;
     const privateEdit = participation?.revision?.action === 'edit' && Boolean(participation.revision.earlierAttempts?.length);
     const before = { turns: source.turns.length, derivedBatches: compatibleBatches(source, this.state.derived).length, founded: Boolean(source.foundation) };
     const dispatch = async (attempt?: Trace['attempt'], prompt: Prompt = prepared.messages, onText?: (text: string) => void, onDispatch?: () => void) => {
       if (!call.valid()) throw new Error('Operation superseded');
       custom?.check(custom.endpoint, key);
-      const messages = prompt.map(message => ({ ...message, content: redact(message.content) }));
-      if ('planning' in prepared && prepared.planning && requestTokens(JSON.stringify(wire(model, task, messages))) > context.backgroundBudget) {
+      const messages = redactPrompt(prompt);
+      if (!fits(messages)) {
         throw new Error('The complete request exceeds the available context. Shorten the current request or choose a model with more context.');
       }
       const keys = [...this.providerSecrets, key];
@@ -3107,7 +3113,7 @@ export class Session {
         if (call.valid()) this.emit();
       }
     };
-    return { messages: prepared.messages.map(message => ({ ...message, content: redact(message.content) })), dispatch,
+    return { messages: redactPrompt(prepared.messages), dispatch, fits: (prompt: Prompt) => fits(redactPrompt(prompt)),
       narrativeIdeas: 'narrativeIdeas' in prepared ? prepared.narrativeIdeas ?? [] : [],
       planning: 'planning' in prepared ? prepared.planning : undefined };
   }
@@ -3115,7 +3121,7 @@ export class Session {
   private async invokeStructured<T>(call: Call, chain: string, source: Source,
     decode: (value: Record<string, unknown>, id: string, prompt: Prompt, trace: Trace, planning?: PlanningProjection) => T, current?: Message, extra?: unknown, post?: PostGate,
     custom?: BackgroundPacket, captured?: CapturedConnection, preparation?: PreparationDispatch) {
-    const { messages, dispatch, planning } = this.prepareRequest(call, chain, source, undefined, current, extra, post && { post }, custom, captured, preparation);
+    const { messages, dispatch, planning, fits } = this.prepareRequest(call, chain, source, undefined, current, extra, post && { post }, custom, captured, preparation);
     type Attempt = Awaited<ReturnType<typeof dispatch>>;
     const validate = (attempt: Attempt, verify?: (response: string) => boolean) => {
       try {
@@ -3166,7 +3172,7 @@ export class Session {
           { role: 'system', content: formattingRepairSystem },
           { role: 'user', content: JSON.stringify({ malformed: original.response }) },
         ];
-        if (preparation?.fits(repairPrompt) ?? true) {
+        if (preparation?.fits(repairPrompt) ?? fits(repairPrompt)) {
           const repair = await dispatch('format repair', repairPrompt);
           try { return validate(repair, response => Boolean(preservesFormatting(tokens, response, formattingLimit))); }
           catch (failure) {
@@ -3192,12 +3198,17 @@ export class Session {
         if (preparation.fits(condense)) return validate(await dispatch('second chance', condense));
       }
       const [system, user] = messages;
-      return validate(await dispatch('second chance', [
+      const feedback = (validationIssues: ValidationIssue[]): Prompt => [
         { ...system, content: `${system.content}\n\nThe validationFeedback field is application validation feedback. It is not author input, canon, new story direction, or permission to change state.` },
         { ...user, content: JSON.stringify({ ...JSON.parse(user.content), validationFeedback: {
-          instruction: 'Return a complete corrected response to the original task. Address all validation errors below.', errors,
+          instruction: 'Return a complete corrected response to the original task. Address all validation errors below.', errors: validationIssues,
         } }) },
-      ]));
+      ];
+      const corrected = feedback(errors);
+      return validate(await dispatch('second chance', fits(corrected) ? corrected : feedback([{
+        field: 'response', problem: 'The previous response did not match the required shape.',
+        expected: 'Follow the original task and return the complete requested result.',
+      }])));
     }
   }
 
@@ -3811,7 +3822,7 @@ export class Session {
       (this.replyActionBlocked(workspace) ? 'Retry is unavailable while this discussion is busy or read-only.' : undefined);
   }
 
-  private retryProposals(proposals: Proposal[], source: Source, reply: Message, setup: boolean) {
+  private retryProposals(proposals: Proposal[], source: Source, reply: Message) {
     const decided = source.receipts.map(receipt => receipt.proposal);
     const otherCards = [...source.writing, ...source.brainstorm].filter(message => message.id !== reply.id)
       .flatMap(message => message.proposals ?? []);
@@ -3831,8 +3842,7 @@ export class Session {
       if (proposal.kind === 'next') return includesText(source.directions, proposal);
       if (proposal.kind === 'background-supplement') return includesText(source.background, proposal);
       if (proposal.kind === 'foundation' || proposal.kind === 'opening') {
-        return replaceDocument(source[proposal.kind], proposal) === source[proposal.kind] ||
-          setup && includesText([...reply.proposals ?? [], ...decided].filter(item => item.kind === proposal.kind), proposal);
+        return replaceDocument(source[proposal.kind], proposal) === source[proposal.kind];
       }
       return false;
     };
@@ -3841,6 +3851,14 @@ export class Session {
       known.push(proposal);
       return true;
     });
+  }
+
+  private discussionPrefix(source: Source, workspace: Workspace, boundaryId: string, author?: Message, turnIndex = -1) {
+    const boundary = source[workspace].findIndex(message => message.id === boundaryId);
+    if (boundary < 0) throw new Error('The original discussion message is no longer available.');
+    return { ...source, [workspace]: source[workspace].filter((message, index) => index < boundary || message.kind === 'summary'),
+      ...(workspace === 'brainstorm' && author && { writing: source.writing.filter(message => message.kind === 'summary' || message.at < author.at) }),
+      ...(turnIndex >= 0 && { turns: source.turns.slice(0, turnIndex + 1) }) };
   }
 
   async retryReply(scope: string, workspace: Workspace, reply: Message) {
@@ -3862,14 +3880,9 @@ export class Session {
       if (!same(byId(current[workspace], reply.id), reply)) throw new Error('This reply changed. Open its actions again.');
       const { author, turnIndex, input, reason } = this.replyRequest(current, workspace, reply);
       if (reason) throw new Error(reason);
-      const conversation = current[workspace];
-      const boundary = conversation.findIndex(message => message.id === (reply.post ? reply.id : author!.id));
-      const before = conversation.filter((message, index) => index < boundary || message.kind === 'summary');
       // Keep live decisions and use only the conversational prefix. A Post
       // also needs the retained story through its exact passage.
-      const promptSource: Source = { ...current, [workspace]: before,
-        ...(workspace === 'brainstorm' && { writing: current.writing.filter(message => message.kind === 'summary' || message.at < author!.at) }),
-        ...(turnIndex >= 0 && { turns: current.turns.slice(0, turnIndex + 1) }) };
+      const promptSource = this.discussionPrefix(current, workspace, reply.post ? reply.id : author!.id, author, turnIndex);
       const gate = task === 'post' ? postGate(promptSource, Date.now(), author) : undefined;
       if (gate) gate.solicitation = { ...gate.solicitation, conversation: true };
       const action = actionFor(current, author);
@@ -3881,12 +3894,7 @@ export class Session {
         const decoded = replyFor(call.adaptationDiscussion ? { ...response, ideas: [], changes: [] } : response,
           key, task, current!, author, messages, trace, undefined, true, planning, this.state.derived, reply.id);
         const withBasis = decoded.proposals.map(proposal => proposal.kind === 'idea' && relativeTiming(proposal.timing) ? { ...proposal, basis } : proposal);
-        const proposals = this.retryProposals(withBasis, current!, reply, setup);
-        if (action?.kind === 'setup' && proposals.length !== setupFields(action.scope).length) {
-          throw new ResponseValidationError('Coauthor did not supply a fresh setup pair', [
-            { field: 'changes', problem: 'A requested document repeats earlier wording.', expected: 'Return each requested document with fresh wording.' },
-          ]);
-        }
+        const proposals = setup ? withBasis : this.retryProposals(withBasis, current!, reply);
         if (!decoded.text.trim() && !proposals.length) throw new ResponseValidationError('Coauthor returned no new reply', [
           { field: 'reply', problem: 'There is no reply text or new proposal.', expected: 'Return a useful reply or a new proposal.' },
         ]);
@@ -4018,9 +4026,15 @@ export class Session {
     if (retryMessage && (!same(byId(source[workspace], retryMessage.id), retryMessage) ||
         source[workspace].some(message => message.replyTo === retryMessage.id) ||
         source.turns.some(turn => turn.discussion === retryMessage.id))) return false;
+    if (retryMessage?.idea && !byId(source.ideas, retryMessage.idea)) {
+      this.error(new Error('The original linked idea is unavailable.'), retryMessage.operation);
+      return false;
+    }
     const pending = workspace === 'brainstorm' && !retryMessage && !linkedText && !linkedIdea ? this.pendingCandidateDiscussion : undefined;
     const selection = !activeProposal && pending && this.validCandidateDiscussion(pending) ? pending : undefined;
-    const intent = planningAction ?? (activeProposal ? { kind: 'proposal-discussion' as const, origin: activeProposal.ref } :
+    const intent = planningAction ?? (activeProposal ? {
+      kind: 'proposal-discussion' as const, origin: activeProposal.ref, directions: this.directionsFor(activeProposal.ref).directions,
+    } :
       workspace === 'brainstorm' && text === projectSuggestionRequest ? { kind: 'ordinary' as const } : undefined);
     const author: Message = retryMessage ?? { id: id(), kind: 'author', text, at: Date.now(), idea: linkedIdea, operation: id(), planning: intent,
       ...(selection ? { discussionSource: selection.kind } : reference ? { discussionSource: 'scene' } : {}) };
@@ -4037,9 +4051,11 @@ export class Session {
     const origin = action && action.kind !== 'ordinary' ? action.origin : undefined;
     const attachment = origin && resolveProposal(initialSource, origin)?.proposal;
     const receipt = attachment && byId(initialSource.receipts, attachment.id);
+    let retrySource: Source | undefined;
     const call = this.start(task, scope, () => {
       const value = this.state.source!;
-      if (latest(value.turns)?.version !== version || !matches() || this.state.driveConflicts[sourceKey(scope)]) return false;
+      if (retrySource && value !== retrySource || latest(value.turns)?.version !== version || !matches() ||
+          this.state.driveConflicts[sourceKey(scope)]) return false;
       if (origin) {
         return Boolean(attachment && same(resolveProposal(value, origin)?.proposal, attachment) &&
           same(byId(value.receipts, attachment.id), receipt) && (!activeProposal || this.proposalDiscussion?.ref === activeProposal.ref));
@@ -4047,7 +4063,8 @@ export class Session {
       return true;
     });
     const startingDirectionEdit = activeProposal && this.directionEdits.get(activeProposal.ref.proposal);
-    call.rewriteDirections = activeProposal && this.directionsFor(activeProposal.ref).directions;
+    const submittedDirections = action?.kind === 'setup' && action.origin && action.keepWords
+      ? this.directionEdits.get(action.origin.proposal) : undefined;
     const abort = () => { if (this.calls.get(task) === call) this.cancel(task); };
     signal?.addEventListener('abort', abort, { once: true });
     if (pending) this.pendingCandidateDiscussion = undefined;
@@ -4061,6 +4078,11 @@ export class Session {
         if (!this.discussionInputCurrent(author, special)) throw new Error('The discussion attachment changed. Select the current material to discuss it.');
         await this.saveSource(value => this.applyAuthorMessage(value, author, workspace), { guard: call.valid });
         if (special) this.discussionInputs.set(author.id, special);
+        if (action?.kind === 'setup' && action.origin && submittedDirections && submittedDirections.keepWords.trim() === action.keepWords &&
+            this.directionEdits.get(action.origin.proposal) === submittedDirections) {
+          this.directionEdits.set(action.origin.proposal, { ...submittedDirections, keepWords: '' });
+          this.emit();
+        }
         if (activeProposal && this.pendingProposalDiscussion === activeProposal) {
           this.pendingProposalDiscussion = { ...activeProposal, input: '' };
           this.emit();
@@ -4071,10 +4093,14 @@ export class Session {
       if (!this.discussionInputCurrent(author, special)) throw new Error('The original discussion attachment is no longer available.');
       const extra = this.attachDiscussionInput(call, special);
       const current = this.state.source!;
-      const basis = proposalBasis(current, this.state.derived);
+      const savedAuthor = byId(current[workspace], author.id);
+      if (!savedAuthor || retryMessage && (!same(savedAuthor, author) || current[workspace].some(row => row.replyTo === author.id))) return false;
+      if (retryMessage) call.planningSource = retrySource = current;
+      const prefix = retryMessage ? this.discussionPrefix(current, workspace, author.id, author) : current;
+      const basis = proposalBasis(prefix, this.state.derived);
       const writingSetup = action?.kind === 'setup';
       const captureStyle = writingSetup || call.systemPromptVersion === narrativeStyleVersion;
-      const promptSource = captureStyle ? { ...current, narrativeStyle: source.narrativeStyle } : current;
+      const promptSource = captureStyle ? { ...prefix, narrativeStyle: source.narrativeStyle } : prefix;
       const { value: decoded, trace: accepted } = await this.invokeStructured(call, author.operation ?? author.id, promptSource,
         (response, key, prompt, trace, projection) => replyFor(call.adaptationDiscussion ? { ...response, ideas: [], changes: [] } : response,
           key, task, current, author, prompt, trace, undefined, false, projection, this.state.derived), author,
@@ -4084,7 +4110,9 @@ export class Session {
       validated = true;
       const proposals = decoded.proposals.map(proposal => proposal.kind === 'idea' && relativeTiming(proposal.timing) ? { ...proposal, basis } : proposal);
       await this.saveSource(value => {
-        if (!byId(value[workspace], author.id) || value[workspace].some(message => message.replyTo === author.id)) return value;
+        if (!same(byId(value[workspace], author.id), savedAuthor) || value[workspace].some(message => message.replyTo === author.id)) {
+          throw new DOMException('Operation superseded', 'AbortError');
+        }
         if ((writingSetup || decoded.detailReview) && currentSummaryRevision(value, this.state.derived, undefined, writingSetup) !==
             currentSummaryRevision(current, this.state.derived, undefined, writingSetup)) throw new Error('Planning changed. Retry using the current material.');
         if (writingSetup && setupFields(action.scope).some(field => value[field] !== current[field])) {
@@ -4102,9 +4130,13 @@ export class Session {
         }
         const message: Message = { id: id(), kind: 'partner', text: decoded.text, proposals, at: Date.now(),
           anchor: anchorOf(current), operation: author.operation, replyTo: author.id,
-          planning: action?.kind === 'setup' ? { kind: 'setup', scope: action.scope, origin: action.origin } : action,
+          planning: action?.kind === 'setup' ? { kind: 'setup', scope: action.scope, origin: action.origin } :
+            action?.kind === 'proposal-discussion' ? { kind: action.kind, origin: action.origin } : action,
           detailReview: decoded.detailReview, rewriteDirections: decoded.rewriteDirections };
-        return { ...next, [workspace]: [...next[workspace], message] };
+        const conversation = [...next[workspace]];
+        const index = retryMessage ? conversation.findIndex(row => row.id === author.id) + 1 : conversation.length;
+        conversation.splice(index, 0, message);
+        return { ...next, [workspace]: conversation };
       }, { guard: () => call.valid() && this.discussionInputCurrent(author, special) });
       trace.outcome = 'admitted';
       trace.after = 'discussion saved';
@@ -4146,7 +4178,7 @@ export class Session {
         this.error(new Error('Review the original proposal and enter directions for this attempt.'));
         return;
       }
-      if (priorDraftMask(source)(directions) !== directions) {
+      if (priorDraftMask(source, origin)(directions) !== directions) {
         this.error(new Error('Rewrite the directions without draft passages, or put the exact words to retain in their separate field.'));
         return;
       }
@@ -4260,7 +4292,8 @@ export class Session {
           { field: 'text', problem: 'Summary text is missing, blank, or too long.', expected: 'Return a nonempty text string of at most 12,000 characters.' },
         ]);
         const detailIssues: NonNullable<Trace['detailIssues']> = [];
-        const rows = decodeDetails(response.rememberedDetails, projection, key, current, (index, reason) => detailIssues.push({ index, reason }));
+        const rows = decodeDetails(response.rememberedDetails, projection, key, current, this.state.derived,
+          (index, reason) => detailIssues.push({ index, reason }));
         if (detailIssues.length) trace.detailIssues = detailIssues;
         const detailReview = rows.length || detailIssues.length
           ? { rows, basis: revision, partial: detailIssues.length ? true as const : undefined } : undefined;
@@ -4291,8 +4324,7 @@ export class Session {
   detailReviewCurrent(owner: string, review: DetailReview) {
     const { source, derived } = this.state;
     if (!source) return false;
-    const message = byId(source.brainstorm, owner);
-    return currentSummaryRevision(source, derived, owner, message?.planning?.kind === 'setup') === review.basis;
+    return detailReviewMatches(source, derived, owner, review);
   }
 
   async saveDetailReview(owner: string, reviewed: DetailReview, selected: { id: string; text: string }[]) {

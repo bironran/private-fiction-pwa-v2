@@ -8,8 +8,8 @@ import { activeIdeas as selectedActiveIdeas, directorSample } from './ideaTiming
 import { creativeBackground, currentBriefCandidate, historicalBackgroundGuide, type BackgroundCoverage } from './backgroundPrompts';
 import { clipReading, coverageFor, readingMaterial, requestTokens, type BriefCandidate } from './background';
 import { adaptedStory } from './sourceAdaptation';
-import { fallbackBackgroundInputBudget } from './provider';
-import { anchorText, ideaScopes, latest, memoryForPrompt, summaryUsesBackground, type Derived, type Drafts, type Idea, type Message, type Model, type Partnership, type Source, type Task } from './domain';
+import { fallbackBackgroundInputBudget, wire } from './provider';
+import { anchorText, ideaScopes, latest, memoryForPrompt, same, summaryUsesBackground, type Derived, type Drafts, type Idea, type Message, type Model, type Partnership, type Source, type Task } from './domain';
 import { scopeNames, thresholdWording, type PostGate } from './participation';
 import { betaCharacterCreation, betaCharacterPortrayal, narrativeStyleVersion, resolveSystemPromptVersion, savedWritingInstructions, usesCharacterGuidance, type SystemPromptVersion } from './writingPrompts';
 import { fixedVoiceHandoff, narrativeStyleGuidance } from './narrativeStyle';
@@ -133,7 +133,7 @@ const projectSetup = [
 ];
 const materialPlanning = 'Answer the writer’s request first. When asked to invent specific material, give a usable version in reply. Match the requested form and count, and give every subject each requested attribute. Supply actual names, descriptions, dated entries or notes as requested. Keep long lists compact enough to cover every part. Inventions remain provisional and ordinary details need no plot justification. Keep multi-part inventions in reply, and use Ideas for genuine future possibilities. If the author asks for one idea, offer one. When asked what is already known, identify the gaps and leave them open. When the author establishes or clearly chooses something that could matter later, offer it for review. Apply later corrections and preserve exact wording when requested, exceptions, uncertainty, knowledge and beliefs. Leave rejected alternatives, unchosen inventions and possible future events out of facts. Calendar entries are plans, with attendance and outcomes open. If a referent is missing from the supplied discussion, ask for the missing passage.';
 const rememberDetails = 'Optionally return rememberedDetails for established or clearly chosen material that is useful to retain. Use {"text":"one self-contained detail","from":["a1","p2"],"compare":"f1"} for each detail. Cite a supplied author alias establishing or adopting it (a0 is currentAuthor), and cite the original reply for adopted wording. Copy the chosen passage verbatim when requested and set verbatim to true so the app can compare the wording. Use compare only to identify a supplied existing fact for review. Do not duplicate saved text or a fact change. Use ordinary fact changes for small decisions and a group for a larger adoption. Save nothing yourself.';
-const attachedDiscussion = 'Discuss the attached proposal with the writer. Answer their question and offer useful suggestions. Return one JSON object with a nonempty reply and optional directions containing the complete updated creative conclusions. Preserve agreed constraints and replace instructions the author reverses. Keep unanswered questions open. Leave out draft quotations, samples, draft summaries and paragraph-level editing instructions from directions. Your suggestions are provisional. Return no changes, ideas or other actions.';
+const attachedDiscussion = 'Discuss the attached proposal with the writer. Answer their question and offer useful suggestions. Return one JSON object, for example {"reply":"<answer>","directions":"<complete updated directions>"}. When the author confirms or revises a decision, include the directions as a plain text string that preserves agreed constraints and applies the latest decision. Omit directions for unresolved exploration. Leave out draft quotations, samples, draft summaries and paragraph-level editing instructions. Your suggestions are provisional. Return no changes, ideas or other actions.';
 function transcript(messages: Message[], source: Source, includeDeletedPreview = true) {
   return messages.slice(-24).map(message => {
     const anchor = message.anchor;
@@ -262,22 +262,28 @@ function participationInstructions(gate: PostGate) {
 export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Source, derived: Derived, input?: Drafts['retry'], current?: Message, extra?: unknown,
   context?: { post?: PostGate; observation?: string; revision?: EditorialRequest; revisionTurn?: string; currentViewpoint?: string; briefCandidate?: BriefCandidate;
     adaptationDiscussion?: { coverage: string; sections: { title: string; text: string }[] }; backgroundBudget?: number; characterBackground?: boolean;
-    systemPromptVersion?: SystemPromptVersion; model?: Model; planningSource?: Source; summaryRange?: ReviewRange; rewriteDirections?: string }): Packet {
+    systemPromptVersion?: SystemPromptVersion; model?: Model; planningSource?: Source; summaryRange?: ReviewRange }): Packet {
   if (task === 'situation-marker') return situationMarkerPacket(source, derived, source.turns.at(-1), context?.backgroundBudget).packet;
   const version = resolveSystemPromptVersion(context?.systemPromptVersion);
   const generator = task === 'brainstorm' && source.kind === 'project';
   const action = generator ? actionFor(source, current) : undefined;
   const setup = action?.kind === 'setup' ? action : undefined;
-  const attachment = action?.kind === 'proposal-discussion' ? resolveProposal(context?.planningSource ?? source, action.origin) : undefined;
-  if (action?.kind === 'proposal-discussion' && !attachment) throw new Error('The original setup proposal is no longer available.');
+  const attachedAction = action?.kind === 'proposal-discussion' ? action : undefined;
+  const attachment = attachedAction && resolveProposal(context?.planningSource ?? source, attachedAction.origin);
+  if (attachedAction && !attachment) throw new Error('The original setup proposal is no longer available.');
   const ordinaryPlanning = task === 'brainstorm' && !setup && !attachment && !current?.idea &&
     !current?.discussionSource && !context?.adaptationDiscussion && !context?.briefCandidate;
   const cite = Boolean(setup || ordinaryPlanning || task === 'summary');
   const allPlanning = context?.planningSource ?? source;
-  const maskDraft = setup ? priorDraftMask(allPlanning) : undefined;
-  const firstDraft = maskDraft && allPlanning.brainstorm.findIndex(message => actionFor(source, message)?.kind === 'setup');
+  const maskDraft = setup ? priorDraftMask(allPlanning, setup.origin) : undefined;
+  if (setup?.directions && maskDraft?.(setup.directions) !== setup.directions) {
+    throw new Error('Rewrite the directions without draft passages, or put the exact words to retain in their separate field.');
+  }
+  const firstDraft = maskDraft && allPlanning.brainstorm.findIndex(message => message.id !== current?.id &&
+    (actionFor(source, message)?.kind === 'setup' ||
+      message.proposals?.some(item => item.kind === 'opening' || item.kind === 'foundation' && item.whole)));
   const earlierPlanning = typeof firstDraft === 'number' && firstDraft >= 0
-    ? new Set(allPlanning.brainstorm.slice(0, firstDraft).map(message => message.id)) : new Set<string>();
+    ? new Set(allPlanning.brainstorm.slice(0, firstDraft).filter(message => message.kind === 'author').map(message => message.id)) : new Set<string>();
   const draftMask = (value: string, message: Message) => !earlierPlanning.has(message.id) && maskDraft ? maskDraft(value) : value;
   const briefCandidate = task === 'brainstorm' && !setup ? currentBriefCandidate(source, context?.briefCandidate) : undefined;
   const instructions = task === 'narrative' && source.kind === 'story' ? savedWritingInstructions(source.writingInstructions) : undefined;
@@ -422,7 +428,10 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
     const profile = partner.personality.definitions[partner.personality.active]?.description;
     const fields = setup ? setupFields(setup.scope) : [];
     const setupRule = setup ? [
-      `Return a nonempty reply and exactly these complete documents in changes: ${fields.join(' and ')}. Use ${fields.map(field => `{"kind":"${field}","text":"<complete document>"}`).join(' and ')}. Omit before. Return no ideas. Write each document afresh. Follow authorReviewedDirections where supplied. Preserve prior wording only in keepTheseExactWords.`,
+      `Return one JSON object with a short nonempty reply and exactly the requested full documents in its changes array. Response shape: ${JSON.stringify({
+        reply: '<short reply>',
+        changes: fields.map(kind => ({ kind, text: '<complete document>' })),
+      })}. Escape prose line breaks and quotation marks inside each text string. End after closing the changes array and its containing object. Omit before and ideas. Write each document afresh. Follow authorReviewedDirections where supplied. Preserve prior wording only in keepTheseExactWords.`,
       fields.includes('foundation') && projectSetup[0], projectSetup[1], fields.includes('opening') && projectSetup[2],
     ].filter(Boolean).join(' ') : '';
     system = [coauthor, attachment ? attachedDiscussion : currentTask, setupRule || (!attachment && current ? conversationalGrounding : ''),
@@ -459,11 +468,11 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
       openingDraft: source.kind === 'project' && !setup ? bounded('part of project opening', source.opening, 16_000) : undefined,
       authorReviewedDirections: setup?.directions,
       keepTheseExactWords: setup?.keepWords,
-      attachedProposal: attachment && { kind: attachment.proposal.kind, text: attachment.proposal.text,
+      attachedProposal: attachedAction && attachment && { kind: attachment.proposal.kind, text: attachment.proposal.text,
         feedback: source.brainstorm.filter(message => message.id !== current?.id && message.planning?.kind === 'proposal-discussion' &&
-          message.planning.origin.proposal === attachment.proposal.id).slice(-8).map(message => ({ speaker: message.kind, text: message.text })),
-        currentDirections: context?.rewriteDirections ?? source.brainstorm.findLast(message => message.id !== current?.id &&
-          message.planning?.kind === 'proposal-discussion' && message.planning.origin.proposal === attachment.proposal.id && message.rewriteDirections)?.rewriteDirections },
+          same(message.planning.origin, attachedAction.origin)).slice(-8).map(message => ({ speaker: message.kind, text: message.text })),
+        currentDirections: attachedAction.directions ?? source.brainstorm.findLast(message => message.id !== current?.id &&
+          message.planning?.kind === 'proposal-discussion' && same(message.planning.origin, attachedAction.origin) && message.rewriteDirections)?.rewriteDirections },
       activeIdeas: setup ? undefined : ideaSample.filter(idea => active.has(idea)).map(ideaData),
       activeDirector: allowsIdeas ? directorSample([...active]).map(idea => ({ id: idea.id, text: idea.text }))[0] : undefined,
       savedIdeas: !setup && saved.length ? saved.map(ideaData) : undefined,
@@ -482,63 +491,72 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
       data = { ...(data as Record<string, unknown>), adaptationCandidate: context.adaptationDiscussion };
     }
   }
-  if (task === 'narrative' || task === 'post' || task === 'discuss' || task === 'brainstorm') {
-    const guidance = creativeVocabularyGuidance(context?.model);
-    if (guidance) system += ' ' + guidance;
-    const budget = context?.backgroundBudget ?? fallbackBackgroundInputBudget;
-    if (context?.revision?.action === 'edit' && context.revision.earlierAttempts?.length &&
-        requestTokens(JSON.stringify(prepared(system, data).messages)) + (source.background?.length ? 768 : 80) > budget) {
-      throw new Error('This revision exceeds the available context. Try Retry for a fresh alternative or choose a model with more context.');
-    }
-    if (instructions && requestTokens(JSON.stringify(prepared(system, data).messages)) + (source.background?.length ? 768 : 80) > budget) {
-      throw new Error('The saved Custom writing instructions and this request exceed the context budget. Shorten the instructions or current input, or choose a model with more context.');
-    }
-    if (task === 'narrative' && context?.revision &&
-        requestTokens(system) + requestTokens(JSON.stringify(data)) + 80 > budget) {
-      throw new Error(context.revision.action === 'edit'
-        ? 'The complete previous reply and story context exceed the request budget. Shorten the reply with direct edit or use Retry for a fresh alternative.'
-        : 'The revision request exceeds the context budget. Shorten your revision instructions or choose a model with a larger context.');
-    }
-    const planningRoom = task === 'brainstorm' && source.background?.length ? 1000 : 100;
-    const material = creativeBackground(task, source, system, data as Record<string, unknown>, briefCandidate,
-      budget - planningRoom, true, !setup && !attachment);
-    omitted.push(...(material.omissions ?? []));
-    if (task !== 'narrative') {
-      // Keep the immediate conversation after reference material. Reordering keeps the same serialized budget.
-      const { writingDiscussion, currentAuthor, ...reference } = material.data;
-      data = { ...reference, writingDiscussion, currentAuthor };
-    } else data = material.data;
-    system = material.system;
-    background = material.background;
-  }
   if (task === 'narrative' || task === 'post' || task === 'discuss' || task === 'brainstorm' || task === 'summary') {
-    system += ' factAliases, when supplied, lists the alias of each corrections entry in order. acceptedSummaries contains previously reviewed snapshots, once each. Distinguish decisions from speculation and prefer newer author decisions. planningCoverage describes omissions. Ask for missing evidence when it affects the answer.';
+    const creative = task !== 'summary';
+    const guidance = creative && creativeVocabularyGuidance(context?.model);
+    if (guidance) system += ' ' + guidance;
+    const planningRules = ' factAliases, when supplied, lists the alias of each corrections entry in order. acceptedSummaries contains previously reviewed snapshots, once each. Distinguish decisions from speculation and prefer newer author decisions. planningCoverage describes omissions. Ask for missing evidence when it affects the answer.' +
+      (context?.summaryRange ? ' Later discussion outside the requested range can correct the interpretation of the reviewed material. Do not present it as part of the range reviewed.' : '');
     const budget = context?.backgroundBudget ?? fallbackBackgroundInputBudget;
-    const { currentAuthor, writingDiscussion, ...base } = data as Record<string, unknown>;
+    const margin = task === 'narrative' ? 80 : 360;
+    const size = (instructions: string, fields: Record<string, unknown>) => {
+      const messages = prepared(instructions, fields).messages;
+      return requestTokens(JSON.stringify(context?.model ? wire(context.model, task, messages) : messages));
+    };
+    const requiredError = () => new Error(context?.revision?.action === 'edit' && context.revision.earlierAttempts?.length
+      ? 'This revision exceeds the available context. Try Retry for a fresh alternative or choose a model with more context.'
+      : instructions ? 'The saved Custom writing instructions and this request exceed the context budget. Shorten the instructions or current input, or choose a model with more context.'
+      : context?.revision?.action === 'edit' ? 'The complete previous reply and story context exceed the request budget. Shorten the reply with direct edit or use Retry for a fresh alternative.'
+      : 'The required context exceeds the model’s context budget. Shorten the request or choose a model with more context.');
+    let fields = data as Record<string, unknown>;
+    if (size(system + planningRules, fields) + margin > budget) throw requiredError();
+
+    const planningFields = (selection: ReturnType<typeof selectPlanning>['priority']) => ({
+      corrections: Array.isArray(selection.corrections) ? selection.corrections : Object.values(selection.corrections),
+      factAliases: Array.isArray(selection.corrections) ? undefined : Object.keys(selection.corrections),
+      acceptedSummaries: selection.acceptedSummaries.length ? selection.acceptedSummaries : undefined,
+      ...(task === 'summary' && { discussion: selection.rows }),
+      ...(task === 'brainstorm' && { workingDiscussion: selection.rows }),
+    });
     let masked = false;
-    const selected = selectPlanning({ source, task, current, setup: Boolean(setup), mask: (text, message) => {
-      const cleaned = draftMask(text, message);
-      masked ||= cleaned !== text;
-      return cleaned;
-    }, range: context?.summaryRange, facts: authorFacts, cite,
-      budget: budget - requestTokens(JSON.stringify(prepared(system, data).messages)) - 180 });
+    let planning: ReturnType<typeof selectPlanning> | undefined;
+    const select = (available: number) => {
+      planning = selectPlanning({ source, task, current, mask: (text, message) => {
+        const cleaned = draftMask(text, message);
+        masked ||= cleaned !== text;
+        return cleaned;
+      }, range: context?.summaryRange, facts: authorFacts, cite, budget: available });
+      return planningFields(planning.priority);
+    };
+    if (creative) {
+      const material = creativeBackground(task, source, system, fields, briefCandidate, budget - margin, true,
+        !setup && !attachment, { size: (rules, fields) => size(rules + planningRules, fields), select });
+      system = material.system;
+      fields = material.data;
+      background = material.background;
+      omitted.push(...(material.omissions ?? []));
+    } else {
+      Object.assign(fields, select(budget - size(system + planningRules, fields) - margin));
+    }
+    system += planningRules;
+    // Background and the accepted Brief have used the remaining reference space.
+    // Fill any spare room with older eligible discussion without displacing them.
+    const selected = planning!.finish(budget - size(system, fields) - margin);
     if (selected.coverage.missing) omitted.push(`${selected.coverage.missing} discussion messages left out or incomplete`);
     if (selected.missingFacts) omitted.push(`${selected.missingFacts} author facts beyond the request budget`);
     if (selected.missingSummaries) omitted.push(`${selected.missingSummaries} accepted summaries beyond the request budget`);
     if (masked) omitted.push('prior draft wording in discussion or summary');
+    const { writingDiscussion, currentAuthor, workingDiscussion: _working, discussion: _discussion,
+      factAliases: _aliases, acceptedSummaries: _summaries, ...reference } = fields;
+    const { workingDiscussion, discussion, ...reviewed } = planningFields(selected);
     const result = prepared(system, {
-      ...base, corrections: Array.isArray(selected.corrections) ? selected.corrections : Object.values(selected.corrections),
-      factAliases: Array.isArray(selected.corrections) ? undefined : Object.keys(selected.corrections),
-      acceptedSummaries: selected.acceptedSummaries.length ? selected.acceptedSummaries : undefined,
+      ...reference, ...reviewed,
       planningCoverage: selected.coverage.missing || selected.missingFacts || selected.missingSummaries
         ? { missingMessages: selected.coverage.missing, missingFacts: selected.missingFacts, missingSummaries: selected.missingSummaries } : undefined,
-      writingDiscussion,
-      ...(task === 'summary' && { discussion: selected.rows }),
-      ...(task === 'brainstorm' && { workingDiscussion: selected.rows }),
-      currentAuthor,
+      writingDiscussion, workingDiscussion, discussion, currentAuthor,
     }, accumulated?.context);
-    if (requestTokens(JSON.stringify(result.messages)) + 80 > budget) {
-      throw new Error('The required context exceeds the model’s context budget. Shorten the request or choose a model with more context.');
+    if (requestTokens(JSON.stringify(context?.model ? wire(context.model, task, result.messages) : result.messages)) + 80 > budget) {
+      throw requiredError();
     }
     return { ...result, background, narrativeIdeas, planning: { coverage: selected.coverage, aliases: selected.aliases, facts: selected.facts } };
   }

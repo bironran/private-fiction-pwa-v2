@@ -66,7 +66,7 @@ test('v2.1 preserves forward Narrative and Retry alongside the updated Edit and 
       "continue": "51aa0b3030866bd01f14ae19124ca9b7e29be01d13cd8e8bc26d116971bdd26d",
       "discuss": "a89afe6656dbe93d654b6327eab1a01f1d9e10146171de0050fc5222752f7979",
       "edit": "bcffd3395c6c57c798d263c61035f6ad1f6aa31106cdfac3d696f22d0f461212",
-      "generator": "a1727fd9c7cd62bc4d2d1e5bba96ac8032a58b398dff3945263ec45dbb04178e",
+      "generator": "70839e8d0794350795cd38772e319ae0d6f267956a1c468ef961b4d75fe16780",
       "memory": "85473efa5e14a66ea0c460005b5bc2cda9905c7dbd1c1959bf3f74577646f0ae",
       "names": "80c642ae25f35d3c6b44687a5bbe2a3da3a2e2bd03b02d65abcf191c3a2353d6",
       "narrative": "6a290b01a70cbf45285a619eb4748caba43956f59974c826469f1fb18cb4847f",
@@ -133,7 +133,7 @@ test('both versions preserve their task contracts and keep standing prose prefer
       expect(rules.includes('Leave the unresolved choice out')).toBe(['post', 'discuss', 'brainstorm'].includes(name));
       expect(rules.split('When creating or developing an important character').length).toBe(hasCreation ? 2 : 1);
       if (name === 'generator') {
-        expect(rules).toContain('complete documents in changes: foundation and opening');
+        expect(rules).toContain('"changes":[{"kind":"foundation","text":"<complete document>"},{"kind":"opening","text":"<complete document>"}]');
         expect(rules).not.toContain('Write only the narrative continuation');
       }
       if (name === 'Characters & relationships') expect(rules.includes('Leave missing history unknown')).toBe(version === '2.2');
@@ -305,7 +305,7 @@ test.each(['2.1', '2.2'] as const)('Gemma v%s preview and diagnostics count the 
     expect(sent).toBeDefined();
     expect(sent!.model).toBe(model.id);
     expect(sent!.messages[0].content.split(creativeVocabularyGuidance(model)!).length).toBe(2);
-    expect(preview?.estimatedTokens).toBe(requestTokens(JSON.stringify(sent!.messages)));
+    expect(preview?.estimatedTokens).toBe(requestTokens(JSON.stringify(sent)));
     const trace = session.diagnostics.list().find(trace => trace.task === 'narrative');
     expect(trace?.request).toEqual(sent);
     expect(trace?.estimatedInput).toBe(requestTokens(JSON.stringify(sent)));

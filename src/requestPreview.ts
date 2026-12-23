@@ -3,7 +3,7 @@ import { generatedReply, latest, oneTurnDirection, type Derived, type Drafts, ty
 import { projectActivations } from './ideaTiming';
 import { projectSuggestionRequest } from './planning';
 import { packet, type EditorialRequest } from './prompts';
-import { backgroundInputBudget, resolveModel } from './provider';
+import { backgroundInputBudget, resolveModel, wire } from './provider';
 import { turnDiscussion } from './turnRevision';
 
 const categories = {
@@ -60,7 +60,7 @@ export function previewRequest({ source, derived, drafts, settings, workspace, o
         return total + (!value || (Array.isArray(value) && !value.length) ? 0 : requestTokens(JSON.stringify(value)));
       }, 0),
     }));
-    return { task, rows, estimatedTokens: requestTokens(JSON.stringify(built.messages)), omitted: built.omitted };
+    return { task, rows, estimatedTokens: requestTokens(JSON.stringify(wire(model, task, built.messages))), omitted: built.omitted };
   } catch {
     return undefined;
   }
