@@ -4,7 +4,7 @@ import { environment } from './environment';
 import { customAuthorizationStorageKey } from './providerConfig';
 import { appendPublication, publicationKey, summarizePublication, syncKey, syncStream, type Publication, type PublicationWrites, type Snapshot, type SyncState, type PackRef, type Stream } from './syncState';
 import { makeVault, unlockVault, VaultCipher, type Envelope, type Header } from './crypto';
-import { emptyDerived, emptyDrafts, initialGlobals, same, usesSceneAuthority, type Activity, type Derived, type Drafts, type Globals, type Source } from './domain';
+import { emptyDerived, emptyDrafts, initialGlobals, retainedConversation, same, usesDiscussionAuthority, usesSceneAuthority, type Activity, type Derived, type Drafts, type Globals, type Source } from './domain';
 import { SyncDiagnostics, syncFailure, type PendingStream, type SyncContext } from './syncDiagnostics';
 import { decodeRecord, encodeRecord } from './recordWire';
 import { corpusRecordKeys, restoreAdaptationOptions, type CorpusManifest, type CorpusRecord, type CorpusSnapshot } from './sourceAdaptation';
@@ -42,6 +42,23 @@ export const packAddress = (stream: string, pack: PackRef) => `${stream}/pack/${
 type SourceHead = { packs: PackRef[] };
 type SourcePack = { full: Source } | { patch: Patch };
 type Identified = { id: string };
+
+function authorValue(key: string, value: unknown) {
+  if (key.startsWith('2.1/')) return retainedConversation(value as Source);
+  if (key.startsWith('device/')) {
+    const { alternate, removed } = value as Drafts;
+    const superseded = removed?.writing.removed.filter(message => message.post && message.post !== removed.turn.version);
+    if (alternate !== undefined || superseded?.length) {
+      const { alternate: _discarded, ...drafts } = value as Drafts;
+      if (removed && superseded?.length) {
+        const retired = new Set(superseded.map(message => message.id));
+        drafts.removed = { ...removed, writing: { ...removed.writing, removed: removed.writing.removed.filter(message => !retired.has(message.id)) } };
+      }
+      return drafts;
+    }
+  }
+  return value;
+}
 
 function changeSet(before: Source, after: Source): Patch {
   const values: Patch['values'] = {};
@@ -603,7 +620,7 @@ export class Repository {
     if (!source || sourceKey(source.id) !== stream) throw new Error('Invalid Drive story identity');
     if (source.writingInstructions === null) delete source.writingInstructions;
     if (source.narrativeStyle === null) delete source.narrativeStyle;
-    return { value: source, records, reused: packs.length - (records.length - 1) };
+    return { value: retainedConversation(source), records, reused: packs.length - (records.length - 1) };
   }
 
   async installDrive(stream: Stream, records: [string, RecordValue][], base: NonNullable<SyncState['bases'][Stream]>,
@@ -648,7 +665,7 @@ export class Repository {
   source(id: string) { return this.read<Source>(sourceKey(id)); }
   async sourceRevision(id: string) {
     const { value, revision } = await this.load(sourceKey(id));
-    return { source: value as Source, revision };
+    return { source: retainedConversation(value as Source), revision };
   }
   drafts(id: string) { return this.read<Drafts>(draftKey(id)); }
   async sourceCollection(id: string): Promise<CorpusSnapshot | undefined> {
@@ -707,7 +724,7 @@ export class Repository {
   }
 
   async read<T>(key: string): Promise<T> {
-    return (await this.load(key)).value as T;
+    return authorValue(key, (await this.load(key)).value) as T;
   }
 
   private async load(key: string, compactRetry = true): Promise<Cached> {
@@ -771,7 +788,7 @@ export class Repository {
         return false;
       });
       if (!active.length) return false;
-      let value = current.value;
+      let value = authorValue(key, current.value);
       active = active.filter(operation => {
         try { value = operation.apply(value); return true; }
         catch (error) {
@@ -781,6 +798,8 @@ export class Repository {
         }
       });
       const guard = () => active.every(op => !op.guard || op.guard());
+      if (!active.length) return false;
+      value = authorValue(key, value);
       if (same(current.value, value)) return false;
       try {
         if (key === activityKey) {
@@ -811,6 +830,7 @@ export class Repository {
   }
 
   private async prepare(key: string, current: Cached, value: unknown, compact = false) {
+    value = authorValue(key, value);
     const revision = current.revision + 1;
     const records: [string, Envelope][] = [];
     let packs: PackRef[] | undefined;
@@ -826,7 +846,7 @@ export class Repository {
     if (key === globalsKey) value = catalogForStorage(value as Globals);
     const protectedCatalog = key === globalsKey && (value as Globals).entries.some(entry =>
       entry.folder !== undefined || entry.favorite !== undefined || entry.archived !== undefined);
-    const protectedSource = Boolean(packs && usesSceneAuthority(value as Source));
+    const protectedSource = Boolean(packs && (usesSceneAuthority(value as Source) || usesDiscussionAuthority(value as Source)));
     records.push([key, await this.cipher.seal(key, revision, packs ? { packs } : value, protectedCatalog || protectedSource ? 2 : undefined)]);
     return { records, next: { revision, value, packs } };
   }

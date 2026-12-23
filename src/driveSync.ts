@@ -1,7 +1,7 @@
 import { environment } from './environment';
 import { mergeAISelection, providerIds } from './providerConfig';
 import type { Envelope } from './crypto';
-import { compatibleBatches, foundationFields, same, type Activity, type Derived, type Globals, type Settings, type Source } from './domain';
+import { compatibleBatches, foundationFields, retainedConversation, same, type Activity, type Derived, type Globals, type Settings, type Source } from './domain';
 import { DriveFiles, validFile, type Locator } from './driveFiles';
 import { decodeRecord, encodeRecord, type WireEnvelope } from './recordWire';
 import { DriveApplyChanged, LocalDatabase, Repository, SupersededSave, activityKey, derivedKey, globalsKey, packAddress, sourceKey } from './repository';
@@ -76,18 +76,19 @@ function mergeGlobals(base: Globals | undefined, local: Globals, remote: Globals
 }
 
 function mergeSource(base: Source, local: Source, remote: Source) {
+  const retirements = retainedConversation(local, remote.discussionRetirements).discussionRetirements;
   // Keep linked history and proposal receipts together. Independently edited
   // standalone author fields can merge without rewriting either chronology.
   const standalone = ['title', 'foundation', 'partnership', 'opening', 'legacy', 'writingInstructions', 'narrativeStyle'] as const;
   const story = (value: Source) => {
-    const rest = { ...value };
+    const { discussionRetirements: _retired, ...rest } = retainedConversation(value, retirements);
     for (const key of standalone) Reflect.deleteProperty(rest, key);
     return rest;
   };
   const choose = <T>(before: T, a: T, b: T) => same(a, b) || same(before, b) ? a : same(before, a) ? b : undefined;
   const body = choose(story(base), story(local), story(remote));
   if (!body) return;
-  const next = { ...body };
+  const next = { ...body, ...(retirements && { discussionRetirements: retirements }) };
   for (const key of standalone) {
     if (same(local[key], remote[key]) || same(base[key], remote[key])) Object.assign(next, { [key]: local[key] });
     else if (same(base[key], local[key])) Object.assign(next, { [key]: remote[key] });
@@ -354,6 +355,15 @@ export class DriveSync {
         }
       }
       if (!allowInstall() || !this.active()) return this.deferApply(context);
+      if (base && stream.startsWith('2.1/')) {
+        const local = await this.repo.source(stream.slice(4));
+        const remote = next.value as Source;
+        const retained = retainedConversation(remote, local.discussionRetirements);
+        if (!same(retained, remote)) {
+          await this.apply(context, () => this.repo.resolveDrive(stream, retained, [target.file], base.file, allowInstall, context));
+          return { changed: true };
+        }
+      }
       await this.apply(context, () => this.repo.installDrive(stream, next.records,
         { file: target.file, packs: next.remote.files, kept: base?.kept }, base?.file, undefined, allowInstall));
       this.diagnostics.remote(stream, target.file, 'revision' in next.remote.snapshot.head ? next.remote.snapshot.head.revision : undefined, true);
@@ -415,7 +425,9 @@ export class DriveSync {
     const { tips, graph } = await this.graph(stream, context);
     const locator = file ? graph.get(file) : tips[0];
     if (!locator) throw new Error('The Drive version is unavailable');
-    return (await this.verified(locator, context)).value as Source;
+    const source = (await this.verified(locator, context)).value as Source;
+    const local = await this.repo.source(source.id).catch(() => undefined);
+    return retainedConversation(source, local?.discussionRetirements);
   }
 
   private async drivePurges(context: SyncContext, knownCatalog?: string) {

@@ -391,8 +391,8 @@ function DiagnosticsPanel({ panel, session, close, previewWorkspace }: Props & {
   const traces = session.diagnostics.list();
   const [selection, setSelection] = useState(panel.chain);
   const [view, setView] = useState<'sent' | 'preview'>('sent');
-  const [full, setFull] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>();
+  const [copyStatus, setCopyStatus] = useState('');
   const [filter, setFilter] = useState<'all' | 'story' | 'test' | 'instructions'>('all');
   const groups = new Map<string, Trace[]>();
   for (const trace of traces) {
@@ -405,6 +405,7 @@ function DiagnosticsPanel({ panel, session, close, previewWorkspace }: Props & {
   }
   const chain = selection && (filter === 'all' || groups.has(selection)) ? selection : groups.keys().next().value ?? '';
   const records = groups.get(chain) ?? [];
+  const copyChains = selected ? [...selected].filter(key => traces.some(trace => trace.chain === key)) : records.length ? [chain] : [];
   const { source, derived, saving, drafts } = session.snapshot;
   const estimate = view === 'preview' ? session.requestEstimate(previewWorkspace) : undefined;
   const observed = session.diagnostics.usage();
@@ -414,20 +415,23 @@ function DiagnosticsPanel({ panel, session, close, previewWorkspace }: Props & {
   const covered = source ? coveredMemory(source, derived) : new Set<string>();
   const eligible = source ? new Set(eligibleVersions(source, session.rebuilding)) : new Set<string>();
   const memoryPending = source?.turns.filter(turn => eligible.has(turn.version) && memoryParts(turn).some(part => !covered.has(part.key))).length ?? 0;
-  function copy(content: boolean) {
-    const text = session.diagnostics.copy(chain, content);
-    if (!navigator.clipboard) { download('private-fiction-diagnostics.json', text); return; }
-    void navigator.clipboard.writeText(text).then(() => setCopied(true), () => download('private-fiction-diagnostics.json', text));
+  async function copy(content: boolean) {
+    if (!copyChains.length) return;
+    setCopyStatus('');
+    try {
+      await navigator.clipboard.writeText(session.diagnostics.copy(copyChains, content));
+      setCopyStatus('Copied');
+    } catch { setCopyStatus('Clipboard unavailable'); }
   }
   return <Dialog title="Action diagnostics" heading="What happened" className="workspace-dialog" close={close}>
     <div className="diagnostic-toolbar"><p className="muted">Current session only. Copy with content includes private story text, prompts and provider replies, including unshown observations.</p>
-      {records.length > 0 && <div className="actions"><button type="button" className="outline" onClick={() => copy(false)}>Copy redacted</button>
-        <button type="button" className="outline" onClick={() => setFull(true)}>Copy with content</button>
-        {copied && <span role="status">Copied</span>}</div>}
+      {view === 'sent' && (groups.size > 0 || selected) && <div className="actions">
+        <button type="button" className="outline" onClick={() => { setSelected(selected ? undefined : new Set()); setCopyStatus(''); }}>{selected ? 'Cancel' : 'Select'}</button>
+        <button type="button" className="outline" disabled={!copyChains.length} onClick={() => void copy(false)}>Copy redacted</button>
+        <button type="button" className="outline" disabled={!copyChains.length} onClick={() => void copy(true)}>Copy with content</button>
+        {selected && <span>{copyChains.length} selected</span>}
+        {copyStatus && <span role="status">{copyStatus}</span>}</div>}
     </div>
-    {full && <div className="card actions"><strong>Include private content?</strong><button type="button" onClick={() => copy(true)}>Copy private content</button>
-      <button type="button" onClick={() => download('private-fiction-diagnostics.json', session.diagnostics.copy(chain, true))}>Download private content</button>
-      <button type="button" onClick={() => setFull(false)}>Cancel</button></div>}
     <div className="diagnostic-summary">
       <div className="card"><small>Captured requests</small><strong>{traces.filter(trace => trace.providerStarted !== undefined).length}</strong></div>
       <div className="card"><small>Local saves</small><strong>{saving ? 'Saving…' : 'On this device'}</strong></div>
@@ -447,7 +451,7 @@ function DiagnosticsPanel({ panel, session, close, previewWorkspace }: Props & {
     </section> : <div className="diagnostic-layout">
       <nav aria-label="Actions" className="diagnostic-nav">
         <label>Action type<select value={filter} onChange={event => {
-          setFilter(event.target.value as typeof filter); setSelection(undefined); setCopied(false); setFull(false);
+          setFilter(event.target.value as typeof filter); setSelection(undefined); setCopyStatus('');
         }}>
           <option value="all">All actions</option><option value="story">Story and generator</option>
           <option value="test">Connection tests</option><option value="instructions">Instruction reviews</option>
@@ -456,7 +460,17 @@ function DiagnosticsPanel({ panel, session, close, previewWorkspace }: Props & {
           const first = group[0];
           const turn = first.task === 'narrative' ? (first.before?.turns ?? 0) + 1 : undefined;
           const last = group.at(-1)!;
-          return <button key={key} type="button" aria-pressed={key === chain} onClick={() => { setSelection(key); setCopied(false); setFull(false); }}>
+          const toggle = () => {
+            setSelection(key); setCopyStatus('');
+            setSelected(previous => {
+              if (!previous) return previous;
+              const next = new Set(previous);
+              if (next.has(key)) next.delete(key);
+              else next.add(key);
+              return next;
+            });
+          };
+          return <button key={key} type="button" aria-pressed={selected ? selected.has(key) : key === chain} onClick={toggle}>
             <strong>{turn === undefined ? traceNames[first.task] : `Write turn ${turn}`}</strong>
             <small>{first !== last ? `${last.task === 'post' ? 'Coauthor' : traceNames[last.task]} · ` : ''}{last.outcome}</small>
           </button>;
@@ -788,11 +802,24 @@ export function Panels(props: Props) {
       </div>
     </Dialog>;
   }
+  if (panel.kind === 'discussion-rollback') {
+    const { preview } = panel;
+    const name = preview.workspace === 'writing' ? 'Writing Coauthor' : source.kind === 'project' ? 'Story Builder discussion' : 'Brainstorm';
+    const count = preview.removed.length;
+    return <Dialog title="Rollback to here" close={close}>
+      <p>Remove {count} later {count === 1 ? 'message' : 'messages'} from {name}. This reply, saved changes and story passages will remain.</p>
+      <div className="actions">
+        <button type="button" data-dialog-focus onClick={close}>Cancel</button>
+        <button type="button" className="outline warning" disabled={session.readOnly}
+          onClick={() => void session.rollbackDiscussion(preview).then(close)}>Remove {count === 1 ? 'message' : 'messages'}</button>
+      </div>
+    </Dialog>;
+  }
   if (panel.kind === 'rollback') {
     const sequence = source.turns.findIndex(turn => turn.version === panel.turn.version);
     return <Dialog title="Roll back story" close={close}>
-      <p>Keep through Turn {sequence + 1}. The following passages remain in local recovery. Accepted ideas and memory changes stay saved.</p>
-      {(session.removedTurnRecovery || session.snapshot.drafts.alternate?.length) ? <p>This replaces the previous recovery saved on this device.</p> : null}
+      <p>Keep through Turn {sequence + 1}. You can recover the following passages until you lock or reload. Accepted ideas and memory changes stay saved.</p>
+      {(session.removedTurnRecovery || session.rolledBackPassages?.length) ? <p>This replaces the previous recovery.</p> : null}
       {source.turns.slice(sequence + 1).map(turn => <p className="card prose" key={turn.id}>{turn.prose}</p>)}
       <button type="button" className="primary" disabled={session.readOnly} onClick={() => void session.rollback(panel.turn.version).then(close)}>Roll back here</button>
     </Dialog>;

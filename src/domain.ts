@@ -151,6 +151,7 @@ export interface Message {
   revision?: string;
   replyTo?: string;
   turnId?: string;
+  discussionSource?: 'brief' | 'adaptation' | 'scene';
 }
 export interface Receipt { id: string; proposal: Proposal; selection: 'accepted' | 'rejected'; object?: string; text?: string; previous?: Idea; source?: string; document?: { before: string; after: string }
   backgroundUndo?: { revision: string; section?: BriefSection; correction?: BackgroundBrief['corrections'][number]; span?: { start: number; end: number } };
@@ -178,6 +179,7 @@ export interface Source {
   ideas: Idea[];
   writing: Message[];
   brainstorm: Message[];
+  discussionRetirements?: { messages: string[]; posts: string[] };
   receipts: Receipt[];
   directions: Direction[];
   opening: string;
@@ -196,6 +198,29 @@ export function usesSceneAuthority(source: Source) {
     source.writing.some(message => message.proposals?.some(extended)) ||
     source.brainstorm.some(message => message.proposals?.some(extended)) ||
     source.receipts.some(receipt => extended(receipt.proposal));
+}
+
+export function usesDiscussionAuthority(source: Source) {
+  return Boolean(source.discussionRetirements || [...source.writing, ...source.brainstorm].some(message => message.discussionSource));
+}
+
+// A Post belongs only to its exact retained passage version. Independent
+// discussion can still have an anchor to a historical passage.
+export function retainedConversation(source: Source, additional?: Source['discussionRetirements']): Source {
+  const previous = source.discussionRetirements;
+  const retirements = additional ? {
+    messages: [...new Set([...(previous?.messages ?? []), ...additional.messages])],
+    posts: [...new Set([...(previous?.posts ?? []), ...additional.posts])],
+  } : previous;
+  const hidden = new Set(retirements?.messages);
+  const hiddenPosts = new Set(retirements?.posts);
+  const versions = new Set(source.turns.map(turn => turn.version));
+  const retainedMessage = (message: Message) => !hidden.has(message.id) && (!message.replyTo || !hidden.has(message.replyTo));
+  const writing = source.writing.filter(message => retainedMessage(message) &&
+    (!message.post || versions.has(message.post) && !hiddenPosts.has(message.post)));
+  const brainstorm = source.brainstorm.filter(retainedMessage);
+  if (writing.length === source.writing.length && brainstorm.length === source.brainstorm.length && same(previous, retirements)) return source;
+  return { ...source, writing, brainstorm, ...(retirements && { discussionRetirements: retirements }) };
 }
 
 export type MemoryChange = { target: string; previous: string; text?: string; lasting?: boolean };
@@ -243,7 +268,7 @@ export interface Drafts {
   revision?: { turnId: string; version: string; text: string; stamp: string };
   revisionRetry?: RevisionCapture;
   revisionPartial?: string;
-  alternate?: Turn[];
+  alternate?: Turn[]; // Legacy device checkpoint, discarded when read or saved.
   removed?: RemovedTurn;
   reading?: Record<string, number>;
 }
@@ -339,7 +364,8 @@ export function currentSummaryRevision(source: Pick<Source, 'turns' | 'brainstor
   const turns = new Set(source.turns.map(turn => turn.version));
   return JSON.stringify([
     source.turns.slice(-8).map(turn => turn.version),
-    summaryDiscussion(source).map(message => [message.id, message.anchor?.version ? turns.has(message.anchor.version) : null]),
+    summaryDiscussion(source).map(message => [message.id, message.anchor?.version ? turns.has(message.anchor.version) : null,
+      ...(message.kind === 'partner' && message.revision ? [message.revision] : [])]),
     source.foundation.slice(0, 16_000), source.partnership.characters, source.facts,
     memoryForPrompt(source, derived).notes.map(note => [note.id, note.event]),
     ...(summaryUsesBackground(source) && source.backgroundBrief ? [[source.backgroundBrief.revision,
@@ -460,6 +486,9 @@ export function remapSourceIds(source: Omit<Source, 'id'>, assign = storyIdRemap
     sceneSummaryEdits: source.sceneSummaryEdits?.map(summary => remapSceneSummary(summary, assign)),
     ideas: source.ideas.map(remapIdea),
     writing: source.writing.map(remapMessage), brainstorm: source.brainstorm.map(remapMessage),
+    ...(source.discussionRetirements && { discussionRetirements: {
+      messages: source.discussionRetirements.messages.map(assign), posts: source.discussionRetirements.posts.map(assign),
+    } }),
     receipts: source.receipts.map(receipt => ({ ...receipt, id: assign(receipt.id), object: optional(receipt.object),
       source: optional(receipt.source), backgroundUndo: receipt.backgroundUndo && {
         ...receipt.backgroundUndo, revision: assign(receipt.backgroundUndo.revision),

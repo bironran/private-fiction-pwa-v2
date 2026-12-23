@@ -5,6 +5,7 @@ import { effectiveNarrativeStyle, featuredNarrativeProfiles, narrativeProfiles, 
 import type { Session } from './session';
 import { Dialog } from './ui';
 import { narrativeStyleVersion } from './writingPrompts';
+import { compareStyleGuidance, conversationCraft } from './conversationCraft';
 
 type TechniqueChoice = 'auto' | 'suggest' | 'omit';
 
@@ -61,17 +62,19 @@ export function NarrativeStyleDialog({ session, source, close, settings, saved }
     const selected = draft?.profiles?.includes(profile.id) ?? false;
     const alternate = { ...draft, profiles: selected
       ? draft?.profiles?.filter(id => id !== profile.id) : [...draft?.profiles ?? [], profile.id] };
-    const redundant = guidance === narrativeStyleGuidance(alternate);
-    const shared = techniques.some(technique => technique.enabled && (profile.techniques as readonly string[]).includes(technique.id));
+    const impact = compareStyleGuidance(draft, alternate);
+    const shared = techniques.some(technique => technique.enabled && (profile.techniques as readonly string[]).includes(technique.id) &&
+      (technique.from.some(origin => origin.id !== profile.id) || draft?.suggest?.includes(technique.id)));
+    const hint = impact.prose && impact.conversation ? (shared ? 'Adds prose and conversational guidance.' : undefined) : impact.prose ? 'Adds prose guidance only.'
+      : impact.conversation ? 'Adds conversational guidance only.' : 'Already covered in prose and conversation.';
     const nameId = `profile-${profile.id}-name`;
     const descriptionId = `profile-${profile.id}-description`;
     const hintId = `profile-${profile.id}-overlap`;
     return <label className="check narrative-profile" key={profile.id}>
       <input type="checkbox" checked={selected} onChange={() => update(alternate)}
-        aria-labelledby={nameId} aria-describedby={redundant ? `${descriptionId} ${hintId}` : descriptionId} />
+        aria-labelledby={nameId} aria-describedby={hint ? `${descriptionId} ${hintId}` : descriptionId} />
       <span><strong id={nameId}>{profile.name}</strong><small id={descriptionId}>{profile.description}</small>
-        {redundant && <small id={hintId}>{shared
-          ? 'Already covered by your current choices.' : 'No extra guidance with these technique settings.'}</small>}</span>
+        {hint && <small id={hintId}>{hint}</small>}</span>
     </label>;
   };
 
@@ -127,7 +130,15 @@ export function NarrativeStyleDialog({ session, source, close, settings, saved }
           </>}
           <details><summary>Preview guidance</summary>
             {dirty && <p className="muted">Preview of your unsaved choices.</p>}
+            <h3>Prose guidance</h3>
             <p className="narrative-style-preview">{guidance}</p>
+            <h3>Conversational guidance</h3>
+            <p><strong>{source.kind === 'project' ? 'Story Builder discussion' : 'Brainstorm'}</strong></p>
+            <p className="narrative-style-preview">{conversationCraft(source.kind === 'project' ? 'project' : 'brainstorm', draft)}</p>
+            {source.kind === 'story' && <>
+              <p><strong>Writing Discuss</strong></p>
+              <p className="narrative-style-preview">{conversationCraft('discuss', draft)}</p>
+            </>}
           </details>
           {source.kind === 'story' && <p className="muted">For a temporary change in how a scene is told, use Director instructions.</p>}
           {error && <p role="alert" className="warning">{error}</p>}

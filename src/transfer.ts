@@ -4,7 +4,7 @@ import { makeVault, unlockVault, VaultCipher } from './crypto';
 import { decodeHeader, decodeRecord, encodeHeader, encodeRecord, type WireEnvelope, type WireHeader } from './recordWire';
 import { unzipSync } from 'fflate';
 import { z } from 'zod';
-import { compatibleBatches, conversationModes, currentSummaryRevision, foundationFields, id, ideaModes, ideaScopes, initialGlobals, memoryAdditions, memoryEvent, newSource, remapSourceIds, storyIdRemapper, usesSceneAuthority, type Derived, type IdeaType, type Source, type Voice } from './domain';
+import { compatibleBatches, conversationModes, currentSummaryRevision, foundationFields, id, ideaModes, ideaScopes, initialGlobals, memoryAdditions, memoryEvent, newSource, remapSourceIds, retainedConversation, storyIdRemapper, usesDiscussionAuthority, usesSceneAuthority, type Derived, type IdeaType, type Source, type Voice } from './domain';
 
 z.config({ jitless: true });
 
@@ -64,7 +64,8 @@ const proposal = z.discriminatedUnion('kind', [
 ]);
 const message = z.object({ id: tag, kind: z.enum(['author', 'partner', 'epoch', 'summary', 'imported']), text, at: z.number(),
   anchor: anchor.optional(), post: tag.optional(), proposals: z.array(proposal).max(4).optional(),
-  idea: tag.optional(), revision: text.optional(), replyTo: tag.optional(), turnId: tag.optional() });
+  idea: tag.optional(), revision: text.optional(), replyTo: tag.optional(), turnId: tag.optional(),
+  discussionSource: z.enum(['brief', 'adaptation', 'scene']).optional() });
 const sceneCut = z.object({ id: tag, ref: z.string().regex(/^(?:s\d+)?p\d+$/u).max(20).optional(),
   position: scenePosition, title: z.string().max(100).optional(), previousTitle: z.string().max(100).optional(),
   late: z.object({ version: tag, turnId: tag, message: tag.optional() }).optional(),
@@ -99,6 +100,7 @@ const transferSchema = z.object({
   turns: z.array(z.object({ id: tag, version: tag, input: text, prose: text, pov: tag.or(z.literal('')), mode,
     discussion: tag.optional(), generated: z.literal(true).optional() })),
   ideas: z.array(idea), writing: z.array(message), brainstorm: z.array(message),
+  discussionRetirements: z.object({ messages: z.array(tag), posts: z.array(tag) }).optional(),
   receipts: z.array(z.object({ id: tag, proposal, selection: z.enum(['accepted', 'rejected']), object: tag.optional(), text: text.optional(), previous: idea.optional(), source: tag.optional(), document: z.object({ before: text, after: text }).optional(),
     backgroundUndo: z.object({ revision: tag, section: backgroundSectionSchema.optional(), correction: backgroundCorrectionSchema.optional(),
       span: z.object({ start: z.number().int().nonnegative(), end: z.number().int().nonnegative() }).optional() }).optional() })),
@@ -132,7 +134,8 @@ const jsonStorySchema = transferSchema.extend({ memory: memorySchema.optional() 
 export type Transfer = z.infer<typeof backupSourceSchema> & { derived?: Derived };
 export type PortableStory = { source: Source; derived?: Derived };
 
-function snapshotStory({ source, derived }: PortableStory, strict = false): z.infer<typeof backupStorySchema> {
+function snapshotStory({ source: input, derived }: PortableStory, strict = false): z.infer<typeof backupStorySchema> {
+  const source = retainedConversation(input);
   const raw = { source: { ...source, turns: source.turns.map(turn => turn.operation ? { ...turn, generated: true } : turn) }, memory: derived && {
     sceneSummaries: derived.sceneSummaries?.filter(summary => {
       const range = resolveScenes(source, derived).find(summary.id);
@@ -172,7 +175,7 @@ export function copyPortableStory(story: PortableStory): Transfer {
 
 function restoreStory({ source, memory }: z.infer<typeof backupStorySchema>): Transfer {
   const assign = storyIdRemapper();
-  const story = remapSourceIds(source, assign);
+  const { id: _id, ...story } = retainedConversation({ ...remapSourceIds(source, assign), id: '' });
   const withId = { ...story, id: '' };
   if (story.backgroundBrief?.sections.some(section => section.references.some(ref =>
     story.background?.some(part => part.id === ref.id && part.revision === ref.revision) && !resolveBackgroundReference(withId, ref)
@@ -224,11 +227,13 @@ function jsonStory({ source: { narrativeStyle: _style, ...source }, derived }: P
 }
 
 export function encodeTransfer(story: PortableStory, secrets: (string | undefined)[] = []) {
-  return encode({ format: 'private-fiction-v2-story', version: expandedStory(story) ? 2 : 1, story: jsonStory(story) }, secrets);
+  return encode({ format: 'private-fiction-v2-story', version: usesDiscussionAuthority(story.source) ? 3 : expandedStory(story) ? 2 : 1,
+    story: jsonStory(story) }, secrets);
 }
 
 export function encodeLibrary(stories: PortableStory[], secrets: (string | undefined)[] = []) {
-  return encode({ format: 'private-fiction-v2-library', version: stories.some(expandedStory) ? 2 : 1, stories: stories.map(jsonStory) }, secrets);
+  return encode({ format: 'private-fiction-v2-library', version: stories.some(({ source }) => usesDiscussionAuthority(source)) ? 3 : stories.some(expandedStory) ? 2 : 1,
+    stories: stories.map(jsonStory) }, secrets);
 }
 
 const obj = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -347,7 +352,7 @@ export class BackupPassphraseRequired extends Error {}
 export async function encodeBackup(stories: PortableStory[], password: string, secrets: (string | undefined)[] = []) {
   if (!password) throw new BackupPassphraseRequired('Enter a backup passphrase');
   if (!stories.length || stories.length > 250) throw new Error('The backup supports 1 to 250 stories and projects');
-  const version = stories.some(({ source }) => source.narrativeStyle !== undefined) ? 5
+  const version = stories.some(({ source }) => usesDiscussionAuthority(source)) ? 6 : stories.some(({ source }) => source.narrativeStyle !== undefined) ? 5
     : stories.some(expandedStory) ? 4 : stories.some(({ source }) => source.writingInstructions !== undefined) ? 3 : 2;
   const content = JSON.parse(encode({ format: backupFormat, version, stories: stories.map(story => snapshotStory(story)) }, secrets));
   const { header, root } = await makeVault(password);
@@ -367,7 +372,7 @@ export async function decodeTransfer(file: Blob, password?: string): Promise<Tra
   let envelope = obj(JSON.parse(decoder.decode(bytes)));
   if (envelope.format === backupFormat) {
     const version = envelope.version;
-    if (version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5) throw new Error('This file is not a supported encrypted backup');
+    if (version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5 && version !== 6) throw new Error('This file is not a supported encrypted backup');
     if (!password) throw new BackupPassphraseRequired('Enter the backup passphrase');
     const header = decodeHeader(envelope.header as WireHeader);
     const cipher = new VaultCipher(header.vault, await unlockVault(password, header));
@@ -380,7 +385,7 @@ export async function decodeTransfer(file: Blob, password?: string): Promise<Tra
       return result.data.stories.map(restoreStory);
     }
   }
-  if (envelope.version !== 1 && envelope.version !== 2) throw new Error('This file is not a supported story export');
+  if (envelope.version !== 1 && envelope.version !== 2 && envelope.version !== 3) throw new Error('This file is not a supported story export');
   const stories = envelope.format === 'private-fiction-v2-story' ? [envelope.story]
     : envelope.format === 'private-fiction-v2-library' && Array.isArray(envelope.stories) ? envelope.stories : [];
   if (!stories.length || stories.length > 250) throw new Error('The export contains no supported stories or exceeds the import limit');

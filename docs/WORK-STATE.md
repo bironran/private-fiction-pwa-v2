@@ -1,5 +1,10 @@
 # Engineering status
 
+- Profile overlap and preview use the actual prose and conversational renderers. Stale background attachments stop blocking ordinary planning. The planning starter uses its ordinary request path.
+- Writing Coauthor, Brainstorm and Story Builder replies offer Retry, discussion rollback and available Diagnostics. A replacement keeps the original conversation position and has its own generation identity. Discussion rollback preserves independent decisions, accepted summaries and story passages. Removed messages and their Post completion references are recorded without message bodies.
+- Rolled-back story passages and superseded Posts remain recoverable in the unlocked session. Associated reactions return with restored passages. Encrypted device recovery still supports **Recover removed turn**, interrupted generation and drafts. Portable JSON format 3 and encrypted backup format 6 preserve discussion metadata when present. Older files remain readable. Direct beta-to-main copying requires compatible storage contracts.
+- Diagnostics supports immediate content or redacted clipboard copying for the current action or multiple selected actions.
+
 - Story Builder generates fresh Foundation and Opening proposals using planning discussion, the writing agreement and reference material. The setup request omits the saved drafts and earlier setup exchanges. Ordinary Brainstorm still supports targeted edits, and each new proposal has its own review.
 
 - The public shell and three information pages have distinct titles and descriptions. Builds with a configured site origin embed canonical URLs for the homepage and the three clean information paths. The clean paths and existing HTML aliases use the same precached pages offline. See the [self-hosting guide](deploy/README.md) for the origin setting and route mappings.
@@ -38,6 +43,8 @@
 - Settings keeps v2.1 as the app default and offers v2.2 and v2.3 Beta. v2.3 adds Natural and optional saved profiles and technique overrides. The prose style guidance applies to Narrative and the generator’s proposed Opening. Ordinary Story Builder, Brainstorm and standalone Writing Discuss use a short conversational cue drawn from the saved techniques. In Story Builder and Brainstorm, **What stands out?** sends one ordinary question when the draft is empty. Saved story-only custom instructions and their optional AI review keep their existing scope. Encrypted backup format 5 preserves style, and plaintext exports omit it. The storage contract protects direct copies to older main readers.
 
 ## Verification
+
+The reply actions and recovery update passed `npm run build`, the full offline test suite and 84 intercepted Chromium journeys on Node 24.19.0. The optional outbox benchmark was skipped. The update matched 360 ordinary request fingerprints against the preceding release, including Narrative, automatic Post, direct setup and combined submissions. Synthetic tests exercised replace-in-place admission, failed and cancelled replacements, stale candidate attachments, session recovery, encrypted transfers and stale-device sync.
 
 The v2.3 conversation update passed the production build, 365 offline tests and 81 intercepted Chromium journeys on Node 24.19.0. The opt-in outbox benchmark was skipped. Nine browser journeys ran separately with a synthetic Drive client ID. The planning starter fit at 320, 390, 840 and 1200 CSS pixels without moving the composer. The browser fixtures exercised a declined suggestion, immediate generator setup and standalone Discuss with a pending Story draft. In a 360-request offline comparison, 20 planning and four standalone Discuss requests gained one system hint with the same user payload and provider options. The remaining 336 requests matched the baseline, including automatic Coauthor, Narrative, combined sends and direct setup. Live model quality and physical-device behavior remain unmeasured.
 

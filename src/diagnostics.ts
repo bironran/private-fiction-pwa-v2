@@ -185,8 +185,9 @@ export class Diagnostics {
   }
   clear() { this.generation++; this.entries = []; this.observations = {}; this.pending.clear(); this.folds.clear(); }
 
-  copy(chain: string, content: boolean) {
-    return JSON.stringify(this.entries.filter(trace => trace.chain === chain).map(trace => ({
+  copy(chains: string | readonly string[], content: boolean) {
+    const selected = new Set(typeof chains === 'string' ? [chains] : chains);
+    return JSON.stringify(this.entries.filter(trace => selected.has(trace.chain)).map(trace => ({
       id: trace.id, action: trace.task, stage: trace.stage, attempt: trace.attempt, providerCall: trace.providerStarted !== undefined,
       provider: trace.model?.provider, model: trace.model?.id, elapsedMs: trace.ms,
       estimatedInput: trace.estimatedInput, completionAllowance: trace.allowance, transport: trace.transport,

@@ -150,6 +150,7 @@ test('confirmed preparation checkpoints before dispatch, resumes without rereadi
     return JSON.stringify(reply(input));
   };
   const { local, repo, session, scope, entry } = await generator(complete);
+  await session.settings({ ...session.snapshot.globals.settings, systemPromptVersion: '2.3' });
   const server = new DriveFixture();
   const sync = await DriveSync.open(repo, new DriveFiles(() => 'fixture-source-drive', server.fetch), true);
   expect(await sync.flush()).toEqual([]);
@@ -199,8 +200,18 @@ test('confirmed preparation checkpoints before dispatch, resumes without rereadi
   expect(requests.at(-1)?.input.adaptationCandidate).toBeDefined();
   expect(JSON.stringify(requests.at(-1)?.input)).not.toContain(tail);
   expect(resumed.snapshot.source?.brainstorm.at(-1)?.proposals).toEqual([]);
+  expect(requests.at(-1)?.system).not.toContain('In open exploration,');
+  const discussed = resumed.snapshot.source!.brainstorm.at(-1)!;
+  resumed.discussAdaptationCandidate(candidate.id, reviewFor(candidate).sections);
+  resumed.draft('brainstorm', '');
+  expect(resumed.planningStarter).toBeUndefined();
   const accepted = reviewFor(candidate);
   await resumed.acceptAdaptation(scope, candidate.id, accepted);
+  expect(resumed.planningStarter).toBeDefined();
+  expect(resumed.retryReplyProblem(scope, 'brainstorm', discussed)).toContain('attachment');
+  expect(await resumed.askWhatStandsOut(scope)).toBe(true);
+  expect(requests.at(-1)?.input.adaptationCandidate).toBeUndefined();
+  expect(requests.at(-1)?.system).toContain('In open exploration,');
   await expect(resumed.acceptAdaptation(scope, candidate.id, accepted)).rejects.toThrow(/changed/);
   const prepared = await reopened.source(scope);
   expect(prepared.opening).toBe(opening);
@@ -221,7 +232,14 @@ test('confirmed preparation checkpoints before dispatch, resumes without rereadi
   const reuse = await resumed.prepareAdaptation(scope, changed);
   expect(reuse.steps.map(step => step.kind)).toEqual(['adapt']);
   await resumed.runAdaptation(reuse);
-  const next = resumed.snapshot.sourceCollection!.manifest.candidate!;
+  let next = resumed.snapshot.sourceCollection!.manifest.candidate!;
+  resumed.discussAdaptationCandidate(next.id, reviewFor(next).sections);
+  resumed.draft('brainstorm', '');
+  expect(resumed.planningStarter).toBeUndefined();
+  await resumed.rejectAdaptation(scope, next.id);
+  expect(resumed.planningStarter).toBeDefined();
+  await resumed.runAdaptation(await resumed.prepareAdaptation(scope, changed));
+  next = resumed.snapshot.sourceCollection!.manifest.candidate!;
   await resumed.acceptAdaptation(scope, next.id, { ...reviewFor(next), replace: prepared.background!.filter(isDistilledBackground).map(part => part.id),
     replaceDirection: prepared.foundation });
   expect(resumed.snapshot.source?.foundation).toContain('Same characters, new plot');

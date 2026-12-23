@@ -389,7 +389,8 @@ test('remove and encrypted recovery use exact Writing links and preserve indepen
   session.draftRevision('Local instructions for the removed turn.');
   const preview = session.removalPreview()!;
   const ids = (rows: { id: string }[]) => rows.map(item => item.id);
-  expect(ids(preview.removal.writing.removed)).toEqual(['second-combined', 'old-post', 'old-author', 'old-reply', 'current-post', 'current-author']);
+  expect(ids(session.earlierWritingReactions(session.snapshot.source!))).toEqual(['old-post']);
+  expect(ids(preview.removal.writing.removed)).toEqual(['second-combined', 'old-author', 'old-reply', 'current-post', 'current-author']);
   expect(ids(preview.removal.directions.removed)).toEqual(['direction', 'current-author']);
   expect(await session.removeLatestTurn(preview)).toBe(true);
   const remaining = await repo.source(scope);
@@ -401,6 +402,7 @@ test('remove and encrypted recovery use exact Writing links and preserve indepen
   expect(remaining).toMatchObject({ brainstorm: full.brainstorm, foundation: full.foundation, facts: full.facts, receipts: full.receipts, ideas: full.ideas });
   expect(encodeTransfer({ source: remaining })).not.toMatch(/Manually revised second passage|Earlier exact discussion|Local instructions for the removed turn/);
   expect((await repo.drafts(scope)).removed?.turn).toEqual(target);
+  expect(session.earlierWritingReactions(session.snapshot.source!)).toEqual([]);
 
   await session.lock();
   const reader = await Repository.unlock(local, 'synthetic writing test');
@@ -812,7 +814,7 @@ test('memory release follows only a durable forward narrative and accepts no-op 
   expect(session.snapshot.source?.turns[1].version).not.toBe(second.version);
   expect(session.snapshot.source?.released).toEqual([first.version]);
   await session.rollback(first.version);
-  expect(session.snapshot.drafts.alternate?.length).toBe(1);
+  expect(session.rolledBackPassages?.length).toBe(1);
   expect(session.snapshot.source?.turns).toHaveLength(1);
   expect(session.snapshot.derived.batches[0].sources).toEqual([first.version]);
   await session.lock();
@@ -3754,4 +3756,323 @@ test('the retained marker uses the authorized Custom wire settings and revocatio
     local.db.close();
     vi.unstubAllGlobals();
   }
+});
+
+test('retry replaces an older reply in place, keeps subsequent exchanges and invalidates a floating summary', async () => {
+  const packets: string[] = [];
+  let answer = '';
+  const { local, repo, session, scope } = await story(async ({ task, messages }) => {
+    if (task === 'summary') return '{"text":"Floating summary of the two replies."}';
+    if (task !== 'brainstorm') throw new Error('Only Brainstorm is expected');
+    packets.push(messages[1].content);
+    return answer;
+  });
+  try {
+    const send = async (text: string, response: object) => {
+      answer = JSON.stringify(response);
+      expect(await session.discuss('brainstorm', undefined, undefined, text)).toBe(true);
+      return session.snapshot.source!.brainstorm.at(-1)!;
+    };
+    const old = await send('Find a new use for the bell.', { reply: '', ideas: [{ text: 'Signal incoming tide.' }] });
+    const saved = session.snapshot.source!.ideas[0];
+    await session.updateIdea({ ...saved, text: 'Signal the spring tide.' });
+    const later = await send('Retain the map on the wall.', { reply: 'Later reply sentinel.', changes: [{ kind: 'next', text: 'Keep the window open.' }] });
+    await session.decide(later.proposals![0], 'accepted');
+    await session.summarize();
+    const previous = session.snapshot.derived.summary!;
+    expect(previous.revision).toBe(currentSummaryRevision(session.snapshot.source!, session.snapshot.derived));
+    session.draft('brainstorm', 'Unsent independent draft.');
+    answer = JSON.stringify({ reply: '', ideas: [{ text: 'Signal incoming tide.' }, { text: 'Ring when a visitor arrives.' }] });
+    expect(await session.retryReply(scope, 'brainstorm', old)).toBe(true);
+    const current = await repo.source(scope);
+    const fresh = current.brainstorm.find(row => row.id === old.id)!;
+    expect(fresh).toMatchObject({ id: old.id, replyTo: old.replyTo, at: old.at, text: '', revision: expect.any(String) });
+    expect(fresh.operation).not.toBe(old.operation);
+    expect(current.brainstorm.at(-1)).toEqual(later);
+    expect(JSON.parse(packets.at(-1)!).currentAuthor).toBe('Find a new use for the bell.');
+    expect(packets.at(-1)).not.toMatch(/Later reply sentinel|Retain the map|Unsent independent/);
+    expect(current.ideas.map(idea => idea.text)).toEqual(['Signal the spring tide.', 'Ring when a visitor arrives.']);
+    expect(current.directions.at(-1)?.text).toBe('Keep the window open.');
+    expect(await session.acceptSummary()).toBeUndefined();
+    expect(session.snapshot.error).toMatch(/current discussion/);
+    expect(session.snapshot.drafts.brainstorm).toBe('Unsent independent draft.');
+    expect(session.diagnostics.list().some(trace => trace.chain === old.operation)).toBe(true);
+    expect(session.diagnostics.list().some(trace => trace.chain === fresh.operation)).toBe(true);
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test('retry leaves the latest reply intact on transport failure, cancellation, obsolete authority and failed save', async () => {
+  const pending: ((response: string) => void)[] = [];
+  let mode: 'original' | 'failure' | 'wait' | 'replacement' = 'original';
+  const { local, repo, session, scope } = await story(async ({ task }) => {
+    if (task === 'foundation') return '{"characters":[]}';
+    if (mode === 'failure') throw new Error('Synthetic offline provider failure');
+    if (mode === 'wait') return new Promise(resolve => pending.push(resolve));
+    return mode === 'original' ? '{"reply":"Original reply stays."}' : '{"reply":"Only this replacement persists."}';
+  });
+  try {
+    await session.discuss('writing', undefined, undefined, 'How should we open?');
+    const reply = session.snapshot.source!.writing.at(-1)!;
+    const original = async () => expect((await repo.source(scope)).writing.at(-1)).toEqual(reply);
+    mode = 'failure';
+    expect(await session.retryReply(scope, 'writing', reply)).toBe(false);
+    await original();
+    mode = 'wait';
+    const cancelled = session.retryReply(scope, 'writing', reply);
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    expect(await session.retryReply(scope, 'writing', reply)).toBe(false);
+    session.cancel('discuss');
+    pending[0]('{"reply":"Late cancelled reply."}');
+    expect(await cancelled).toBe(false);
+    await original();
+    const stale = session.retryReply(scope, 'writing', reply);
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
+    await session.changeSource(source => ({ ...source, facts: [{ id: 'new-fact', text: 'The kettle is brass.' }] }));
+    pending[1]('{"reply":"Outdated reply."}');
+    expect(await stale).toBe(false);
+    await original();
+    mode = 'replacement';
+    const commit = local.commit.bind(local);
+    const fail = vi.spyOn(local, 'commit').mockImplementation(async (...args) => {
+      if (args[0].some(([key]) => key === sourceKey(scope))) throw new DOMException('Synthetic save failure', 'QuotaExceededError');
+      return commit(...args);
+    });
+    expect(await session.retryReply(scope, 'writing', reply)).toBe(false);
+    await original();
+    fail.mockRestore();
+    session.draft('writing', 'Unsent reply typed independently.');
+    expect(await session.retryReply(scope, 'writing', reply)).toBe(true);
+    expect((await repo.source(scope)).writing.at(-1)).toMatchObject({ id: reply.id, text: 'Only this replacement persists.' });
+    expect(session.snapshot.drafts.writing).toBe('Unsent reply typed independently.');
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test('retry does not repeat an automatic idea save the author undid', async () => {
+  let attempt = 0;
+  const { local, session, scope } = await story(async () => JSON.stringify({
+    reply: ++attempt === 1 ? 'A possible idea.' : 'A fresh answer to the question.',
+    ideas: [{ text: 'Ring a bell at low tide.' }],
+  }));
+  try {
+    await session.discuss('brainstorm', undefined, undefined, 'What belongs at the harbor?');
+    const original = session.snapshot.source!.brainstorm.at(-1)!;
+    await session.undo(session.snapshot.source!.receipts[0]);
+    expect(session.snapshot.source!.ideas).toEqual([]);
+    expect(await session.retryReply(scope, 'brainstorm', original)).toBe(true);
+    expect(session.snapshot.source!.brainstorm.at(-1)).toMatchObject({ text: 'A fresh answer to the question.', proposals: [] });
+    expect(session.snapshot.source!.ideas).toEqual([]);
+    expect(session.snapshot.source!.receipts).toEqual([]);
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test('automatic reply retry uses the original retained passage and discussion without generating narrative', async () => {
+  const requests: { task: Task; data: Record<string, unknown> }[] = [];
+  const { local, repo, session, scope } = await story(async ({ task, messages }) => {
+    requests.push({ task, data: JSON.parse(messages[1].content) });
+    return '{"reply":"A direct reading of that exchange.","importance":"trivial"}';
+  });
+  try {
+    const first = { ...fixtureTurn('old', 'The lantern was replaced.'), discussion: 'combined' };
+    const take: Message = { id: 'take', post: first.version, kind: 'partner', at: 2, text: 'Original reaction.', operation: 'old-post' };
+    await session.changeSource(source => ({ ...source, turns: [first, fixtureTurn('later', 'They left the harbor afterward.')],
+      writing: [
+        { id: 'combined', kind: 'author', at: 1, text: 'Could the lantern be a clue?' },
+        take,
+        { id: 'later-discussion', kind: 'author', at: 3, text: 'Do not include this later message.' },
+      ] }));
+    expect(await session.retryReply(scope, 'writing', take)).toBe(true);
+    expect(requests.map(item => item.task)).toEqual(['post']);
+    expect(requests[0].data.currentAuthor).toBe('Could the lantern be a clue?');
+    expect(JSON.stringify(requests[0].data)).toContain(first.prose);
+    expect(JSON.stringify(requests[0].data)).not.toMatch(/Original reaction|left the harbor|later message/);
+    expect((await repo.source(scope)).writing[1]).toMatchObject({ id: 'take', post: 'old', text: 'A direct reading of that exchange.' });
+    expect(session.diagnostics.list()[0].post?.reply?.route).toBe('visible');
+  } finally { await session.lock(); local.db.close(); }
+});
+
+for (const surface of ['writing', 'brainstorm', 'project'] as const) test(`discussion rollback preserves accepted effects in ${surface}`, async () => {
+  let last = '';
+  const { local, repo, session } = await story(async ({ task, messages }) => {
+    if (task === 'summary') return '{"text":"The summary preserves an accepted decision."}';
+    if (task === 'foundation') return '{"characters":[]}';
+    last = messages[1].content;
+    return '{"reply":"A considered response.","ideas":[{"text":"The lock had a previous owner."}],"changes":[{"kind":"fact","text":"The lock is brass."}]}';
+  });
+  try {
+    if (surface === 'project') await session.create('Synthetic setup project', 'project');
+    const workspace = surface === 'writing' ? surface : 'brainstorm';
+    const scope = session.snapshot.source!.id;
+    if (surface !== 'project') await session.appendPassage('A retained passage.');
+    const independent = workspace === 'writing' ? 'brainstorm' : 'writing';
+    await session.discuss(independent, undefined, undefined, 'Independent workspace message.');
+    await session.discuss(workspace, undefined, undefined, 'The starting question.');
+    const keep = session.snapshot.source![workspace].at(-1)!;
+    await session.discuss(workspace, undefined, undefined, 'Discard this later question.');
+    if (workspace === 'brainstorm') {
+      await session.summarize();
+      await session.acceptSummary();
+    }
+    const terminal = session.snapshot.source![workspace].findLast(row => row.kind === 'partner')!;
+    await session.decide(terminal.proposals!.find(proposal => proposal.kind === 'fact')!, 'accepted');
+    session.draft(workspace, 'Keep this draft.');
+    const prior = session.snapshot.source!;
+    const traces = session.diagnostics.list();
+    const preview = session.discussionRollback(scope, workspace, keep)!;
+    expect(preview.removed).toHaveLength(2);
+    expect(await session.rollbackDiscussion(preview)).toBe(true);
+    expect(await session.rollbackDiscussion(preview)).toBe(false);
+    expect(session.discussionRollback(scope, workspace, keep)).toBeUndefined();
+    const saved = await repo.source(scope);
+    expect(saved[workspace].filter(row => row.kind === 'summary')).toEqual(prior[workspace].filter(row => row.kind === 'summary'));
+    expect(saved[workspace].some(row => row.id === terminal.id || row.text === 'Discard this later question.')).toBe(false);
+    for (const key of ['ideas', 'receipts', 'facts', 'directions', 'turns'] as const) expect(saved[key]).toEqual(prior[key]);
+    expect(saved[independent]).toEqual(prior[independent]);
+    expect(session.snapshot.drafts[workspace]).toBe('Keep this draft.');
+    expect(session.diagnostics.list()).toEqual(traces);
+    await session.discuss(workspace, undefined, undefined, 'A new question after rollback.');
+    expect(last).not.toContain('Discard this later question.');
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test('retry of a fresh Story Builder pair excludes later discussion and preserves adopted documents', async () => {
+  const packets: Prompt[] = [];
+  let setupCount = 0;
+  const { local, session } = await story(async ({ task, messages }) => {
+    if (task === 'foundation') return '{"characters":[]}';
+    packets.push(messages);
+    if (!messages[0].content.includes('For this setup request')) return '{"reply":"A later exchange."}';
+    const number = ++setupCount;
+    return JSON.stringify({ reply: 'Setup pair ' + number, changes: [
+      { kind: 'foundation', text: 'Charter ' + number }, { kind: 'opening', text: 'Opening ' + number },
+    ] });
+  });
+  try {
+    await session.create('Lantern generator', 'project');
+    const scope = session.snapshot.source!.id;
+    await session.discuss('brainstorm', undefined, undefined, 'A premise before setup.');
+    expect(await session.suggestProject()).toBe(true);
+    const original = session.snapshot.source!.brainstorm.at(-1)!;
+    for (const offer of original.proposals!) await session.decide(offer, 'accepted');
+    await session.discuss('brainstorm', undefined, undefined, 'A private later message.');
+    expect(await session.retryReply(scope, 'brainstorm', original)).toBe(true);
+    const latest = session.snapshot.source!;
+    expect(latest).toMatchObject({ foundation: 'Charter 1', opening: 'Opening 1' });
+    expect(latest.brainstorm.find(row => row.id === original.id)).toMatchObject({ text: 'Setup pair 2' });
+    expect(latest.brainstorm.find(row => row.id === original.id)?.proposals?.slice(-2).map(offer => offer.text)).toEqual(['Charter 2', 'Opening 2']);
+    expect(packets.at(-1)?.[0].content).toContain('Create both afresh');
+    expect(packets.at(-1)?.[1].content).toContain('A premise before setup.');
+    expect(packets.at(-1)?.[1].content).not.toMatch(/Setup pair 1|A private later message/);
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test('rollback passages and superseded Posts are recoverable only in the unlocked Session', async () => {
+  const { local, repo, session, scope } = await story(async () => '{"reply":""}');
+  const prefix = fixtureTurn('prefix-rollback', 'Keep this story passage.');
+  const end = fixtureTurn('end-rollback', 'Discarded passage marker.');
+  const old: Message = { id: 'discarded-reaction', kind: 'partner', at: 4, text: 'Discarded Post marker.', post: end.version };
+  const independent: Message = { id: 'independent', kind: 'author', at: 5, text: 'Independent author note.',
+    anchor: { version: end.version, ordinal: 2, preview: 'Historical turn' } };
+  const entry = session.snapshot.globals.entries[0];
+  try {
+    await session.changeSource(source => ({ ...source, turns: [prefix, end], released: [prefix.version],
+      writing: [{ ...old, id: 'retained-reaction', text: 'Retained Post.', post: prefix.version }, old, independent] }));
+    await session.rollback(prefix.version);
+    expect(session.rolledBackPassages).toEqual([end]);
+    expect(session.earlierWritingReactions(session.snapshot.source!)).toEqual([old]);
+    expect((await repo.drafts(scope)).alternate).toBeUndefined();
+    expect((await repo.source(scope)).writing.map(row => row.id)).toEqual(['retained-reaction', independent.id]);
+    await session.open();
+    await session.open(entry);
+    expect(session.rolledBackPassages).toEqual([end]);
+    await session.restore();
+    expect((await repo.source(scope)).writing.map(row => row.id)).toEqual(['retained-reaction', old.id, independent.id]);
+    expect((await repo.source(scope)).turns).toEqual([prefix, end]);
+
+    await session.editTurn(end.version, '', 'Replacement passage stays.');
+    expect(session.earlierWritingReactions(session.snapshot.source!)).toMatchObject([old]);
+    await session.rollback(prefix.version);
+    const [portable] = await session.exportStories(scope);
+    expect(encodeTransfer(portable)).not.toMatch(/Discarded Post marker|Discarded passage marker|Replacement passage stays/);
+    const backup = await encodeBackup([portable], 'synthetic backup check');
+    const [restored] = await decodeTransfer(new Blob([backup]), 'synthetic backup check');
+    expect(restored.writing.map(row => row.text)).toEqual(['Retained Post.', independent.text]);
+    expect(restored.turns.map(row => row.prose)).toEqual([prefix.prose]);
+    await session.lock();
+    const unlocked = await Repository.unlock(local, 'synthetic writing test');
+    const reopened = new Session(unlocked, await unlocked.globals(), await unlocked.read<Activity>(activityKey), async () => '{"reply":""}');
+    await reopened.open(entry);
+    expect(reopened.rolledBackPassages).toBeUndefined();
+    expect(reopened.earlierWritingReactions(reopened.snapshot.source!)).toEqual([]);
+    expect(reopened.snapshot.source!.writing.map(row => row.id)).toEqual(['retained-reaction', independent.id]);
+    await reopened.lock();
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test('a retired linked Post stays completed after encrypted backup and restored discussion omits its request', async () => {
+  const { local, repo, session, scope } = await story(async () => '{"reply":""}');
+  const keep: Message = { id: 'keep-reply', kind: 'partner', at: 1, text: 'Keep this reply.' };
+  const author: Message = { id: 'retire-author', kind: 'author', at: 2, text: 'Remove this combined request.' };
+  const turn = { ...fixtureTurn('linked-turn', 'Passage was saved.'), discussion: author.id };
+  const post: Message = { id: 'retire-post', kind: 'partner', at: 3, text: 'Remove this Post.', post: turn.version };
+  try {
+    await session.changeSource(source => ({ ...source, turns: [turn], writing: [keep, author, post] }));
+    const preview = session.discussionRollback(scope, 'writing', keep)!;
+    expect(await session.rollbackDiscussion(preview)).toBe(true);
+    const saved = await repo.source(scope);
+    expect(saved.turns).toEqual([turn]);
+    expect(saved.writing).toEqual([keep]);
+    expect(session.postStatus(turn)).toBe('admitted');
+    expect(saved.discussionRetirements).toEqual({ messages: [author.id, post.id], posts: [turn.version] });
+    expect(encodeTransfer({ source: saved })).not.toMatch(/Remove this/);
+    const encoded = await encodeBackup([{ source: saved }], 'synthetic rollback backup');
+    expect(JSON.parse(encoded).version).toBe(6);
+    const [restored] = await decodeTransfer(new Blob([encoded]), 'synthetic rollback backup');
+    expect(restored.writing.map(message => message.text)).toEqual([keep.text]);
+    expect(restored.discussionRetirements?.posts).toEqual([restored.turns[0].version]);
+    expect(restored.discussionRetirements?.messages).toContain(restored.turns[0].discussion);
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test('a pending Brief stops affecting the starter and ordinary craft after reject, acceptance, replacement or a stale basis', async () => {
+  const packets: Prompt[] = [];
+  const { backgroundBasis } = await import('../src/background');
+  const { local, session, scope } = await story(async ({ task, messages }) => {
+    if (task === 'foundation') return '{"characters":[]}';
+    if (task === 'background-analysis') return messages[0].content.includes('Identify the source types') ? '{"focus":[]}'
+      : '{"sections":[{"title":"Toll","text":"An earlier toll applied.","references":["Source1:P1"]}]}';
+    packets.push(messages);
+    return '{"reply":"A planning reply."}';
+  }, true);
+  try {
+    await session.settings({ ...session.snapshot.globals.settings, systemPromptVersion: '2.3' });
+    await session.addBackground(scope, [newBackgroundPart('Toll', 'A toll once applied.', 'paste')]);
+    const pending = async () => {
+      await session.analyzeBackground();
+      const candidate = session.snapshot.backgroundCandidate!;
+      session.discussBackground(candidate.id);
+      session.draft('brainstorm', '');
+      expect(session.planningStarter).toBeUndefined();
+      return candidate;
+    };
+    await pending();
+    session.draft('brainstorm', 'Talk through this candidate.');
+    await session.discuss('brainstorm');
+    expect(JSON.parse(packets.at(-1)![1].content).backgroundBriefCandidate).toBeDefined();
+    expect(packets.at(-1)![0].content).not.toContain('In open exploration,');
+    expect(session.planningStarter).toBeDefined();
+    session.rejectBackground((await pending()).id);
+    expect(session.planningStarter).toBeDefined();
+    expect(await session.acceptBackground(await pending())).toBe(true);
+    expect(session.planningStarter).toBeDefined();
+    await pending();
+    await session.analyzeBackground();
+    expect(session.planningStarter).toBeDefined();
+    await pending();
+    await session.changeBackground(scope, backgroundBasis(session.snapshot.source!).parts,
+      parts => parts.map(part => ({ ...part, text: 'The tax was repealed.', revision: id() })));
+    expect(session.planningStarter).toBeDefined();
+    expect(await session.askWhatStandsOut(scope)).toBe(true);
+    expect(packets.at(-1)![0].content).toContain('In open exploration,');
+    expect(JSON.parse(packets.at(-1)![1].content)).not.toHaveProperty('backgroundBriefCandidate');
+  } finally { await session.lock(); local.db.close(); }
 });

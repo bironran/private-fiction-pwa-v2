@@ -5,7 +5,7 @@ import { SceneMemory } from './SceneMemory';
 import { pendingSceneGroups, retainedSceneObservation, resolveScenes, sceneElementId, type PlannedScene, type SceneMark, type ScenePosition, type SceneRange, type SceneReference } from './scenes';
 import { backgroundProposalCurrent, resolveBackgroundReference } from './background';
 import { BackgroundReference, backgroundStatus, type BackgroundPanel, type FoundationView } from './BackgroundPane';
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { anchorText, automaticNotes, compatibleBatches, currentSummaryRevision, generatedReply, id, ideaDurations, ideaInScope, latest, limitedContinuity, replaceUnique, same, viewpoints, type Entry, type Idea, type Message, type Proposal, type RevisionAction, type Source, type Turn, type Workspace } from './domain';
 import type { Session } from './session';
 import type { GuideEntry } from './Guide';
@@ -24,6 +24,7 @@ export type Panel = { kind: 'settings'; driveData?: boolean; savedBackup?: boole
   ({ kind: 'new'; returning?: boolean } & NewSourceDraft) |
   { kind: 'edit' | 'rollback'; turn: Turn } | { kind: 'copy'; through?: string; target: 'story' | 'project' } | { kind: 'remove-source'; entry: Entry } |
   { kind: 'remove-turn'; preview: NonNullable<ReturnType<Session['removalPreview']>> } |
+  { kind: 'discussion-rollback'; preview: NonNullable<ReturnType<Session['discussionRollback']>> } |
   { kind: 'removed-text'; text: string } | { kind: 'scene'; mark?: SceneMark; remove?: boolean; rename?: boolean } |
   { kind: 'scene-plan'; plan?: PlannedScene } | { kind: 'scene-link' | 'scene-discussion'; reference: SceneReference } |
   { kind: 'revision-draft'; story: string; turn: Turn; draft: NonNullable<Session['snapshot']['drafts']['revision']> } |
@@ -151,6 +152,7 @@ export function StoryPane({ session, source, active, open, sceneBack, sceneBackL
   const locked = session.readOnly || busy;
   const generated = latestTurn && generatedReply(latestTurn);
   const removed = session.removedTurnRecovery;
+  const rolledBack = session.rolledBackPassages;
   const canRestore = removed && same(source.turns.map(turn => turn.version), removed.prefix);
   const partial = revising ? drafts.revisionPartial : drafts.partial;
   const readingTurn = stream?.id ?? latestTurn?.id;
@@ -207,8 +209,9 @@ export function StoryPane({ session, source, active, open, sceneBack, sceneBackL
         </article>)}
       {partial && !stream && <details className="card recovery"><summary>{revising ? 'Recovered partial revision' : 'Recovered partial reply'}</summary>
         <p>This partial reply was never saved to the story.</p><div className="prose">{partial}</div></details>}
-      {drafts.alternate?.length ? <details className="card recovery"><summary>Recover rolled-back passages</summary>
-        {drafts.alternate.map(turn => <p key={turn.id}>{turn.prose}</p>)}<button type="button" className="outline" onClick={() => void session.restore()}>Restore passages</button></details> : null}
+      {rolledBack?.length ? <details className="card recovery"><summary>Recover rolled-back passages</summary>
+        {rolledBack.map(turn => <p key={turn.id}>{turn.prose}</p>)}<button type="button" className="outline" disabled={locked}
+          onClick={() => void session.restore()}>Restore passages</button></details> : null}
       {removed && <details className="card recovery"><summary>Recover removed turn</summary>
         <p>{canRestore ? 'Restore the turn, its related Coauthor messages and any still-applicable directions together.'
           : 'The timeline changed after removal. You can copy the recovery text below.'}</p>
@@ -407,6 +410,57 @@ function OpportunityControls({ source, idea, timing, session, open, jump, ready,
   </>;
 }
 
+function ReplyActions({ session, source, workspace, reply, open }: Pick<PaneProps, 'session' | 'source' | 'open'> & {
+  workspace: Workspace; reply: Message;
+}) {
+  const popoverId = useId();
+  const panel = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const retryProblem = menuOpen ? session.retryReplyProblem(source.id, workspace, reply) : undefined;
+  const rollback = menuOpen ? session.discussionRollback(source.id, workspace, reply) : undefined;
+  const hasDiagnostics = menuOpen && reply.operation && session.diagnostics.list().some(trace => trace.chain === reply.operation);
+  function activate(action: () => void) {
+    panel.current?.hidePopover();
+    trigger.current?.focus({ preventScroll: true });
+    action();
+  }
+  useEffect(() => {
+    if (!menuOpen) return;
+    const close = (event: Event) => {
+      const menu = panel.current;
+      if (menu?.matches(':popover-open') && !(event.target instanceof Node && menu.contains(event.target))) menu.hidePopover();
+    };
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('resize', close);
+    return () => {
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('resize', close);
+    };
+  }, [menuOpen]);
+  return <>
+    <button ref={trigger} type="button" className="message-trace reply-actions-trigger" aria-label="Reply actions" popoverTarget={popoverId}
+      onClick={event => {
+        const rect = event.currentTarget.getBoundingClientRect();
+        const menu = panel.current!;
+        const opensAbove = window.innerHeight - rect.bottom < 220 && rect.top > window.innerHeight - rect.bottom;
+        menu.style.right = `${Math.max(8, window.innerWidth - rect.right)}px`;
+        menu.style.top = opensAbove ? 'auto' : `${rect.bottom}px`;
+        menu.style.bottom = opensAbove ? `${window.innerHeight - rect.top}px` : 'auto';
+        menu.style.maxHeight = `${Math.max(44, (opensAbove ? rect.top : window.innerHeight - rect.bottom) - 8)}px`;
+      }}>···</button>
+    <div ref={panel} id={popoverId} popover="auto" role="group" aria-label="Reply actions" className="reply-actions"
+      onToggle={event => setMenuOpen(event.currentTarget.matches(':popover-open'))}>
+      <button type="button" disabled={!!retryProblem} aria-describedby={retryProblem ? popoverId + '-retry' : undefined}
+        onClick={() => activate(() => void session.retryReply(source.id, workspace, reply))}>Retry</button>
+      {retryProblem && <small id={popoverId + '-retry'}>{retryProblem}</small>}
+      <button type="button" disabled={!rollback}
+        onClick={() => rollback && activate(() => open({ kind: 'discussion-rollback', preview: rollback }))}>Rollback to here</button>
+      {hasDiagnostics && <button type="button" onClick={() => activate(() => open({ kind: 'diagnostics', chain: reply.operation }))}>Diagnostics</button>}
+    </div>
+  </>;
+}
+
 export function ConversationPane({ session, source, active, open, workspace, jump, discuss, suggest, sceneJump, reviewTiming }: PaneProps & {
   workspace: Workspace; jump: (version: string) => void; discuss?: () => void; suggest?: () => void; sceneJump?: (position: ScenePosition, trigger: HTMLElement) => void;
   reviewTiming?: (idea: string) => void;
@@ -414,6 +468,12 @@ export function ConversationPane({ session, source, active, open, workspace, jum
   const { drafts, derived } = session.snapshot;
   const messages = source[workspace];
   const brainstorm = workspace === 'brainstorm';
+  const earlier = brainstorm ? [] : session.earlierWritingReactions(source);
+  const historicalReactions = [...earlier].sort((a, b) => a.at - b.at);
+  const displayMessages = messages.flatMap(message => {
+    const at = historicalReactions.findIndex(row => row.at > message.at);
+    return [...historicalReactions.splice(0, at < 0 ? historicalReactions.length : at), message];
+  }).concat(historicalReactions);
   const sceneView = resolveScenes(source, derived);
   const late = brainstorm ? '' : sceneView.ranges.filter(scene => scene.automatic && scene.late).map(scene => scene.id).join(' ');
   const groups = brainstorm ? [] : pendingSceneGroups(source, derived);
@@ -465,7 +525,7 @@ export function ConversationPane({ session, source, active, open, workspace, jum
       const chain = turn.operation ?? turn.version;
       const attempts = posts.filter(trace => trace.chain === chain);
       const last = attempts[0];
-      if (!last || !['transport failure', 'reply rejected', 'local save failed'].includes(last.outcome) ||
+      if (!last || !['transport failure', 'reply rejected', 'local save failed'].includes(last.outcome) || source.discussionRetirements?.posts.includes(turn.version) ||
           messages.some(item => item.post === turn.version)) return;
       const anchor = attempts.at(-1)?.writingAnchor;
       const position = messages.findIndex(message => message.id === anchor);
@@ -562,25 +622,27 @@ export function ConversationPane({ session, source, active, open, workspace, jum
     if (message.kind === 'summary') return <details key={message.id} className="card"><summary>Accepted Brainstorm summary</summary>
       {message.anchor && <small>{anchorText(message.anchor, source)}</small>}<p>{message.text}</p></details>;
     const old = Boolean(message.post && !source.turns.some(turn => turn.version === message.post));
-    if (message.kind === 'partner' && !message.text.trim()) {
-      const proposals = message.proposals?.filter(proposal => !old || source.receipts.some(receipt => receipt.id === proposal.id));
-      return proposals?.length ? <div key={message.id} className="message" data-reading-text={message === readingMessage ? '' : undefined}>
+    const proposals = message.proposals?.filter(proposal => !old || source.receipts.some(receipt => receipt.id === proposal.id));
+    if (message.kind === 'partner' && !message.text.trim()) return proposals?.length
+      ? <div key={message.id} className="message" data-reading-text={message === readingMessage ? '' : undefined}>
+        <div className="proposal-reply-actions"><ReplyActions session={session} source={source} workspace={workspace} reply={message} open={open} /></div>
         {proposals.map(proposal => <ProposalCard key={proposal.id} proposal={proposal} source={source} session={session} open={open} old={old} />)}
       </div> : null;
-    }
     const historical = !brainstorm && !!message.anchor?.version && !source.turns.some(turn => turn.version === message.anchor?.version);
     const direct = source.directions.find(direction => direction.id === message.id);
     const answered = messages.some(item => item.replyTo === message.id || (item.post && item.operation && item.operation === message.operation)) ||
       source.turns.some(turn => turn.discussion === message.id);
     return <article key={message.id} className={`message ${message.kind === 'author' ? 'yours' : ''}`}>
       <div className="message-heading"><span className="eyebrow">{message.kind === 'author' ? 'You' : message.kind === 'imported' ? 'Imported conversation' : message.post ? 'Coauthor · after the reply' : 'Coauthor'}</span>
-        {message.operation && <button type="button" className="message-trace" aria-label="Discussion diagnostics" onClick={() => open({ kind: 'diagnostics', chain: message.operation })}>···</button>}
+        {message.kind === 'partner' ? <ReplyActions session={session} source={source} workspace={workspace} reply={message} open={open} />
+          : message.operation && <button type="button" className="message-trace" aria-label="Discussion diagnostics" onClick={() => open({ kind: 'diagnostics', chain: message.operation })}>···</button>}
       </div>
       {(old || historical) && <small>Based on an earlier version</small>}
-      {old ? <details><summary>Earlier reaction</summary><p>{message.text}</p></details> : <p data-reading-text={message === readingMessage ? '' : undefined}>{message.text}</p>}
+      {old ? <details><summary>Earlier reaction</summary><p>{message.text}</p></details> : message.text.trim()
+        ? <p data-reading-text={message === readingMessage ? '' : undefined}>{message.text}</p> : null}
       {direct && <small className="accent">Next reply{direct.consumed ? ' · used' : ''}</small>}
       {message.idea && <small>Linked idea</small>}
-      {message.proposals?.map(proposal => <ProposalCard key={proposal.id} proposal={proposal} source={source} session={session} open={open} old={old} />)}
+      {proposals?.map(proposal => <ProposalCard key={proposal.id} proposal={proposal} source={source} session={session} open={open} old={old} />)}
       {message.kind === 'author' && !answered && !session.busy(task) && message.operation && drafts.retry?.discussion !== message.id && !source.turns.some(turn => turn.discussion === message.id) &&
         <button type="button" className="outline" disabled={session.readOnly} onClick={() => void session.discuss(workspace, undefined, message)}>Retry reply</button>}
     </article>;
@@ -601,9 +663,9 @@ export function ConversationPane({ session, source, active, open, workspace, jum
       <span className="opportunity-announcement" role="status" aria-live="polite">{decisionNotice}</span>
       {generatorSummary && discuss && suggest && <GeneratorShortcuts source={source} session={session}
         summary={generatorSummary} open={open} discuss={discuss} suggest={suggest} />}
-      {!messages.length && !generator && reactions.size === 0 && <div className="empty-reading"><h2>{brainstorm ? 'Develop the story' : 'Write together'}</h2><p>{brainstorm ? 'Explore possibilities with Coauthor. Ideas and Memory are alongside the conversation.' : 'Discuss a scene, explore a possibility, or leave room for the next passage.'}</p></div>}
+      {!displayMessages.length && !generator && reactions.size === 0 && <div className="empty-reading"><h2>{brainstorm ? 'Develop the story' : 'Write together'}</h2><p>{brainstorm ? 'Explore possibilities with Coauthor. Ideas and Memory are alongside the conversation.' : 'Discuss a scene, explore a possibility, or leave room for the next passage.'}</p></div>}
       {reactions.get('')}
-      {messages.map(message => <Fragment key={message.id}>{render(message)}{reactions.get(message.id)}</Fragment>)}
+      {displayMessages.map(message => <Fragment key={message.id}>{render(message)}{reactions.get(message.id)}</Fragment>)}
       {reactions.get('current')}
       {!brainstorm && session.dismissedOpportunity && <aside className="card idea-opportunity">
         <p>Idea moved to Someday / Maybe.</p>
@@ -627,11 +689,13 @@ export function ConversationPane({ session, source, active, open, workspace, jum
             disabled={session.readOnly || session.busy(task)} onClick={() => void session.summarize()}>Summarize</button>}
         </div> : canSummarize && summaryRecommended && !busySummary ? <span id="summary-recommendation" className="summary-hint">Summary recommended</span>
           : <span className="keyboard-hint">Ctrl / ⌘ + Enter to submit</span>}
-        <div className="aux">{(session.busy(task) || busySummary) && <button type="button" onClick={() => session.cancel(busySummary ? 'summary' : task)}>Cancel</button>}</div>
+        <div className="aux">{(session.busy(task) || busySummary || !brainstorm && session.retryingReaction) &&
+          <button type="button" onClick={() => session.cancel(busySummary ? 'summary' : session.retryingReaction && !brainstorm ? 'post' : task)}>Cancel</button>}</div>
         {canSummarize ? <button type="button" className="primary submit" disabled={session.readOnly || session.busy(task) || busySummary}
           aria-describedby={summaryRecommended && !busySummary ? 'summary-recommendation' : undefined}
           onClick={() => void session.summarize()}>Summarize</button>
-          : <button type="submit" className="primary submit" disabled={session.readOnly || session.busy(task) || (generator && busySummary) || !input.trim()}>Discuss</button>}
+          : <button type="submit" className="primary submit" disabled={session.readOnly || session.busy(task) || !brainstorm && session.retryingReaction ||
+            (generator && busySummary) || !input.trim()}>Discuss</button>}
       </div>
     </form>
   </section>;

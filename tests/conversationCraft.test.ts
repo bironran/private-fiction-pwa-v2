@@ -2,12 +2,38 @@ import { expect, test } from 'vitest';
 import { authoredOpening, emptyDerived, initialGlobals, newSource, type Message, type Model } from '../src/domain';
 import { effectiveNarrativeStyle, narrativeProfiles, narrativeStyleGuidance, narrativeTechniques } from '../src/narrativeStyle';
 import { packet, projectSuggestionRequest } from '../src/prompts';
-import { conversationCraft } from '../src/conversationCraft';
+import { compareStyleGuidance, conversationCraft } from '../src/conversationCraft';
+import { backgroundBasis, newBackgroundPart, type BriefCandidate } from '../src/background';
 
 const settings = initialGlobals().settings;
 const model: Model = { provider: 'venice', id: 'google-gemma-4-31b-it' };
 const author: Message = { id: 'm', text: 'Where could we take this?', at: 1, kind: 'author' };
 const style = { profiles: ['stage', 'dialogue', 'drama'] };
+
+test('profile overlap distinguishes both renderings and respects explicit technique choices', () => {
+  expect(compareStyleGuidance(undefined, { profiles: ['dialogue'] })).toEqual({ prose: true, conversation: true });
+  expect(compareStyleGuidance(style, { profiles: [...style.profiles, 'close'] })).toEqual({ prose: false, conversation: true });
+  expect(compareStyleGuidance({ ...style, omit: ['pressure'] }, { profiles: [...style.profiles, 'action'], omit: ['pressure'] }))
+    .toEqual({ prose: true, conversation: false });
+  const overrides = { suggest: ['habit-of-attention', 'life-around-the-scene', 'visible-reactions'], omit: ['linger'] };
+  expect(compareStyleGuidance({ ...style, ...overrides }, { ...overrides, profiles: [...style.profiles, 'close'] }))
+    .toEqual({ prose: false, conversation: false });
+});
+
+test('a Brief suppresses conversational craft only when its candidate material is supplied', () => {
+  const source = newSource('Jetty', 'story', settings);
+  source.background = [newBackgroundPart('Harbor', 'The tide exposes a stair.', 'paste')];
+  const candidate: BriefCandidate = { id: 'pending', basis: backgroundBasis(source), proposed: [],
+    coverage: { complete: true, ranges: [] }, sections: [{ id: 'excerpt', title: 'Stair', description: '', text: 'Unaccepted interpretation.', references: [] }] };
+  const request = (state: typeof source) => packet('brainstorm', state, emptyDerived(), undefined, author, undefined,
+    { systemPromptVersion: '2.3', briefCandidate: candidate }).messages;
+  const [special, attached] = request(source);
+  expect(special.content).not.toContain('In open exploration,');
+  expect(JSON.parse(attached.content).backgroundBriefCandidate.sections[0].text).toBe('Unaccepted interpretation.');
+  const [ordinary, without] = request({ ...source, foundation: 'The new premise.' });
+  expect(ordinary.content).toContain('In open exploration,');
+  expect(JSON.parse(without.content)).not.toHaveProperty('backgroundBriefCandidate');
+});
 
 test('ordinary planning gets one short cue with the saved effective choices', () => {
   for (const kind of ['project', 'story'] as const) {

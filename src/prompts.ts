@@ -3,7 +3,7 @@ import { creativeVocabularyGuidance } from './creativeVocabulary';
 import { situationMarkerPacket } from './situationMarker';
 import type { ClosingEvidence, SceneCheck } from './scenes';
 import { activeIdeas as selectedActiveIdeas, directorSample } from './ideaTiming';
-import { creativeBackground, historicalBackgroundGuide, type BackgroundCoverage } from './backgroundPrompts';
+import { creativeBackground, currentBriefCandidate, historicalBackgroundGuide, type BackgroundCoverage } from './backgroundPrompts';
 import { clipReading, coverageFor, readingMaterial, requestTokens, type BriefCandidate } from './background';
 import { adaptedStory } from './sourceAdaptation';
 import { fallbackBackgroundInputBudget } from './provider';
@@ -260,11 +260,12 @@ function participationInstructions(gate: PostGate) {
 export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Source, derived: Derived, input?: Drafts['retry'], current?: Message, extra?: unknown,
   context?: { post?: PostGate; observation?: string; revision?: EditorialRequest; revisionTurn?: string; currentViewpoint?: string; briefCandidate?: BriefCandidate;
     adaptationDiscussion?: { coverage: string; sections: { title: string; text: string }[] }; backgroundBudget?: number; characterBackground?: boolean;
-    systemPromptVersion?: SystemPromptVersion; model?: Model }): Packet {
+    systemPromptVersion?: SystemPromptVersion; model?: Model; retrySetup?: boolean }): Packet {
   if (task === 'situation-marker') return situationMarkerPacket(source, derived, source.turns.at(-1), context?.backgroundBudget).packet;
   const version = resolveSystemPromptVersion(context?.systemPromptVersion);
   const generator = task === 'brainstorm' && source.kind === 'project';
   const setup = generator && current?.text === projectSuggestionRequest;
+  const briefCandidate = task === 'brainstorm' && !setup ? currentBriefCandidate(source, context?.briefCandidate) : undefined;
   const instructions = task === 'narrative' && source.kind === 'story' ? savedWritingInstructions(source.writingInstructions) : undefined;
   const omitted: string[] = [];
   const prepared = (system: string, data: unknown, postContext?: PostContext): Packet => ({
@@ -394,14 +395,22 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
     const craft = version === narrativeStyleVersion &&
       (task === 'brainstorm' || (task === 'discuss' && source.kind === 'story')) &&
       current?.kind === 'author' && current.text.trim() && !setup && !current.idea && !extra &&
-      !context?.briefCandidate && !context?.adaptationDiscussion
+      !briefCandidate && !context?.adaptationDiscussion
       ? conversationCraft(generator ? 'project' : task, source.narrativeStyle) : '';
     const allowsIdeas = !setup && !context?.adaptationDiscussion;
+    const adoptedSetup = setup && context?.retrySetup ? {
+      foundation: source.receipts.some(receipt => receipt.selection === 'accepted' && receipt.proposal.kind === 'foundation')
+        ? bounded('part of adopted Foundation', source.foundation, 16_000) : undefined,
+      opening: source.receipts.some(receipt => receipt.selection === 'accepted' && receipt.proposal.kind === 'opening')
+        ? bounded('part of adopted Opening', source.opening, 16_000) : undefined,
+    } : undefined;
     const opportunity = task === 'post' ? (context?.post ? participationInstructions(context.post) : 'Leave reply empty when conversation would add nothing.')
       : setup ? '' : 'Respond directly to currentAuthor. Use reply for an answer or discussion. If a specific idea fully answers the author, it may stand on its own with an empty reply string.';
     const presentedIdeas = task !== 'brainstorm' ? recentPresentedIdeas(source, active, bounded, omitted) : [];
     const profile = partner.personality.definitions[partner.personality.active]?.description;
     system = [coauthor, currentTask, setup ? projectSetup : (current ? conversationalGrounding : ''),
+      adoptedSetup && (adoptedSetup.foundation || adoptedSetup.opening)
+        ? 'adoptedSetup contains current wording of previously adopted material. Respect the author’s established decisions when proposing fresh documents for review.' : '',
       usesCharacterGuidance(version) ? betaCharacterCreation : '',
       setup && usesCharacterGuidance(version) ? `For the proposed Opening prose only: ${betaCharacterPortrayal}` : '',
       setup && version === narrativeStyleVersion ? `Apply the following craft suggestions only to the proposed Opening prose. ${narrativeStyleGuidance(source.narrativeStyle)}` : '',
@@ -434,6 +443,7 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
       latestExchangeAuthorViewpoint: retained ? authorPOV(retained.pov) : undefined,
       currentAuthorViewpoint: task !== 'post' ? authorPOV(context ? context.currentViewpoint : partner.selectedViewpoint) : undefined,
       openingDraft: source.kind === 'project' && !setup ? bounded('part of project opening', source.opening, 16_000) : undefined,
+      adoptedSetup,
       activeIdeas: ideaSample.filter(idea => active.has(idea)).map(ideaData),
       activeDirector: allowsIdeas ? directorSample([...active]).map(idea => ({ id: idea.id, text: idea.text }))[0] : undefined,
       savedIdeas: saved.length ? saved.map(ideaData) : undefined,
@@ -470,7 +480,7 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
         ? 'The complete previous reply and story context exceed the request budget. Shorten the reply with direct edit or use Retry for a fresh alternative.'
         : 'The revision request exceeds the context budget. Shorten your revision instructions or choose a model with a larger context.');
     }
-    const material = creativeBackground(task, source, system, data as Record<string, unknown>, context?.briefCandidate, budget,
+    const material = creativeBackground(task, source, system, data as Record<string, unknown>, briefCandidate, budget,
       Boolean(instructions) || usesCharacterGuidance(version));
     omitted.push(...(material.omissions ?? []));
     if (task !== 'narrative') {
