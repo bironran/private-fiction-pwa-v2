@@ -5,6 +5,7 @@ import { newBackgroundPart, requestTokens } from '../src/background';
 import { packet } from '../src/prompts';
 import { priorDraftMask, proposalReference, replaceDocument, uncoveredPlanning } from '../src/planning';
 import { activityKey, LocalDatabase, Repository, sourceKey } from '../src/repository';
+import { decodeObject, ResponseValidationError } from '../src/responseJson';
 import { Session } from '../src/session';
 import { discussionSummary } from '../src/preparationState';
 import { copyPortableStory, decodeTransfer, encodeTransfer } from '../src/transfer';
@@ -110,15 +111,136 @@ test('selected details save atomically and transfer independently of the summary
   } finally { await session.lock(); local.db.close(); }
 });
 
+test('a bare setup pair reaches review in one call and keeps both drafts independent', async () => {
+  const opening = '“Mark it },{ here,” she said.\nHe wrote "Dock [2]" instead.';
+  const pair = [{ kind: 'foundation', text: oldFoundation }, { kind: 'opening', text: opening }];
+  const response = pair.map(entry => JSON.stringify(entry)).join(',\n ');
+  const complete = vi.fn<Completion>(async () => response);
+  const { local, repo, session } = await generator(complete);
+  try {
+    await session.changeSource(source => ({ ...source, opening: oldOpening }));
+    expect(await session.suggestProject()).toBe(true);
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(session.diagnostics.list()[0]).toMatchObject({ outcome: 'admitted', response, detail: expect.stringContaining('Recovered') });
+    const saved = await repo.source(session.snapshot.source!.id);
+    expect(saved).toMatchObject({ foundation: '', opening: oldOpening, ideas: [], receipts: [] });
+    const reply = saved.brainstorm.at(-1)!;
+    expect(reply).toMatchObject({ text: '', proposals: [
+      { ...pair[0], before: '', whole: true }, { ...pair[1], before: oldOpening, whole: true },
+    ] });
+    for (const stale of [[{ ...pair[0], text: 'A different charter.' }, pair[1]], [pair[0], { ...pair[1], text: nextOpening }]]) {
+      complete.mockResolvedValue(stale.map(entry => JSON.stringify(entry)).join(','));
+      expect(await session.retryReply(saved.id, 'brainstorm', reply)).toBe(false);
+      expect((await repo.source(saved.id)).brainstorm.at(-1)).toEqual(reply);
+    }
+    expect(await session.decide(reply.proposals![1], 'accepted')).toBe(true);
+    expect(await repo.source(saved.id)).toMatchObject({ foundation: '', opening });
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test.each([false, true])('Brainstorm reviews both documents from a pair with brackets=%s', async brackets => {
+  const pair = [{ kind: 'foundation', text: 'The ferry runs at dawn.' }, { kind: 'opening', text: 'Mara heard the bell.' }];
+  const bare = pair.map(entry => JSON.stringify(entry)).join(',');
+  const response = brackets ? `[${bare}]` : bare;
+  const complete = vi.fn<Completion>(async () => response);
+  const { local, repo, session } = await generator(complete);
+  try {
+    expect(await session.discuss('brainstorm', undefined, undefined, 'Suggest both documents.')).toBe(true);
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(session.diagnostics.list()[0]).toMatchObject({ outcome: 'admitted', response });
+    const saved = await repo.source(session.snapshot.source!.id);
+    expect(saved).toMatchObject({ facts: [], ideas: [], receipts: [], foundation: '', opening: '' });
+    const reply = saved.brainstorm.at(-1)!;
+    expect(reply).toMatchObject({ text: '', proposals: pair });
+    expect(await session.decide(reply.proposals![0], 'accepted')).toBe(true);
+    expect(await repo.source(saved.id)).toMatchObject({ foundation: pair[0].text, opening: '' });
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test('pair recovery is opt-in and consumes the entire response with the bounded parser', () => {
+  const first = '{"kind":"foundation","text":"A"}';
+  const second = '{"kind":"opening","text":"B"}';
+  const pair = first + ',' + second;
+  expect(() => decodeObject(pair)).toThrow(ResponseValidationError);
+  expect(() => decodeObject('[' + pair + ']', { strict: true, allowChangePair: true })).toThrow(ResponseValidationError);
+  expect(decodeObject(JSON.stringify('```json\n[' + pair + ']\n```'), { allowChangePair: true }).changes).toHaveLength(2);
+  for (const invalid of [first + second, pair + ' prose', pair + ',' + second, pair.slice(0, -1),
+    first + ',null', first + ',{"kind":"opening","text":"B","text":"C"}', ' '.repeat(128_000) + pair]) {
+    expect(() => decodeObject(invalid, { allowChangePair: true })).toThrow(ResponseValidationError);
+  }
+});
+
+test('a bad sibling never admits a partial pair or replaces an existing Foundation without a target', async () => {
+  const first = JSON.stringify({ kind: 'foundation', text: 'A different coast.' });
+  const second = JSON.stringify({ kind: 'opening', text: nextOpening });
+  let response = first + ',' + second;
+  const { local, session } = await generator(async ({ task }) => task === 'brainstorm' ? response : '{"characters":[]}');
+  try {
+    await session.changeSource(source => ({ ...source, foundation: oldFoundation, opening: oldOpening }));
+    expect(await session.discuss('brainstorm', undefined, undefined, 'Suggest changes to both.')).toBe(false);
+    const targeted = JSON.stringify({ kind: 'foundation', before: 'shuttered', text: 'reopened' });
+    response = targeted + ',' + JSON.stringify({ kind: 'opening', before: 'An old opening from another draft.', text: nextOpening });
+    expect(await session.discuss('brainstorm', undefined, undefined, 'Suggest changes to both.')).toBe(false);
+    response = first + ',' + second;
+    expect(await session.suggestProject('opening')).toBe(false);
+    for (response of [first + ',' + first, first + ',{"kind":"opening","text":" "}',
+      first + ',{"kind":"idea","text":"The captain hides a letter."}',
+      first + ',{"kind":"opening","text":"B","ideas":[{"text":"hidden"}]}',
+      '{"reply":"","changes":[' + first + ',' + second + ']}']) {
+      expect(await session.suggestProject()).toBe(false);
+    }
+    expect(session.snapshot.source!.brainstorm.some(row => row.kind === 'partner')).toBe(false);
+    expect(session.snapshot.source).toMatchObject({ foundation: oldFoundation, opening: oldOpening, ideas: [], receipts: [] });
+    response = targeted + ',' + second;
+    expect(await session.discuss('brainstorm', undefined, undefined, 'Suggest both edits.')).toBe(true);
+    const reply = session.snapshot.source!.brainstorm.at(-1)!;
+    expect(await session.decide(reply.proposals![0], 'accepted')).toBe(true);
+    expect(session.snapshot.source).toMatchObject({ foundation: oldFoundation.replace('shuttered', 'reopened'), opening: oldOpening });
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test('ordinary Brainstorm Retry keeps the prior cards when only one member of a pair survives deduplication', async () => {
+  const pair = [{ kind: 'foundation', text: oldFoundation }, { kind: 'opening', text: oldOpening }];
+  let response = JSON.stringify(pair);
+  const { local, repo, session } = await generator(async () => response);
+  try {
+    expect(await session.discuss('brainstorm', undefined, undefined, 'Suggest both documents.')).toBe(true);
+    const saved = await repo.source(session.snapshot.source!.id);
+    const reply = saved.brainstorm.at(-1)!;
+    response = JSON.stringify({ reply: 'Here is the note for review.', changes: [{ kind: 'fact', text: note }] });
+    expect(await session.discuss('brainstorm', undefined, undefined, 'Record the note.')).toBe(true);
+    response = JSON.stringify([{ ...pair[0], text: 'The port keeps a public ledger.' }, { kind: 'fact', text: note }]);
+    expect(await session.retryReply(saved.id, 'brainstorm', reply)).toBe(false);
+    expect((await repo.source(saved.id)).brainstorm.find(row => row.id === reply.id)).toEqual(reply);
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test('a formatter cannot admit a truncated Brainstorm pair by supplying the final delimiter', async () => {
+  const complete = '{"kind":"foundation","text":"The ferry runs at dawn."},{"kind":"opening","text":"Mara heard the bell."}';
+  const truncated = complete.slice(0, -1);
+  const { local, session } = await generator(async ({ messages }) =>
+    'malformed' in JSON.parse(messages[1].content) ? complete : truncated);
+  try {
+    expect(await session.discuss('brainstorm', undefined, undefined, 'Suggest both documents.')).toBe(false);
+    expect(session.diagnostics.list()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ response: truncated, outcome: 'reply rejected' }),
+    ]));
+    expect(session.snapshot.source!.brainstorm.some(row => row.kind === 'partner')).toBe(false);
+  } finally { await session.lock(); local.db.close(); }
+});
+
 test('attached feedback cannot approve a proposal and a scoped rewrite omits earlier prose on Retry', async () => {
   const sent: Array<Record<string, unknown>> = [];
   let scoped = 0;
+  let pairInDiscussion = true;
   const { local, session } = await generator(async ({ task, messages }) => {
     if (task !== 'brainstorm') return '{"characters":[]}';
     const data = JSON.parse(messages[1].content);
     sent.push(data);
-    if (data.attachedProposal) return JSON.stringify({ reply: 'She should recognize him first.', directions: 'Mara recognizes him alone. His purpose stays open.',
-      ideas: [{ text: 'Intrusive action' }], changes: [{ kind: 'fact', text: 'Intrusive fact' }] });
+    if (data.attachedProposal) return pairInDiscussion
+      ? JSON.stringify([{ kind: 'fact', text: note }, { kind: 'next', text: 'Introduce a stranger.' }])
+      : JSON.stringify({ reply: 'She should recognize him first.', directions: 'Mara recognizes him alone. His purpose stays open.',
+        ideas: [{ text: 'Intrusive action' }], changes: [{ kind: 'fact', text: 'Intrusive fact' }] });
     if (data.authorReviewedDirections) return JSON.stringify({ reply: 'A new version.',
       changes: [{ kind: 'opening', text: nextOpening + (++scoped === 1 ? '' : ' He set down the ticket.') }] });
     return JSON.stringify({ reply: 'A pair.', changes: [{ kind: 'foundation', text: oldFoundation }, { kind: 'opening', text: oldOpening }] });
@@ -132,6 +254,10 @@ test('attached feedback cannot approve a proposal and a scoped rewrite omits ear
     session.draft('brainstorm', 'Private ordinary composer draft');
     expect(session.discussProposal(ref)).toBe(true);
     session.editProposalDiscussion('Accept that foundation change. Why did he recognize her?');
+    expect(await session.discuss('brainstorm')).toBe(false);
+    expect(session.snapshot.source!.brainstorm.filter(row => row.kind === 'partner')).toEqual([first]);
+    pairInDiscussion = false;
+    session.editProposalDiscussion('Why did he recognize her?');
     expect(await session.discuss('brainstorm')).toBe(true);
     expect(sent.at(-1)?.attachedProposal).toMatchObject({ text: oldOpening });
     expect(session.snapshot.drafts.brainstorm).toBe('Private ordinary composer draft');

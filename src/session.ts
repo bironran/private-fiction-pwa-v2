@@ -29,7 +29,7 @@ import { backgroundInputBudget, completionAllowance, connectionTestAllowance, co
 import { customAddress, customAuthorizationStorageKey, mergeAISelection, parallelAnalysisLimit, providerIds, providerKey, providers,
   providerSecrets, validApiKey, validBinding, validatedModel } from './providerConfig';
 import { CustomAuthorization } from './customAuthorization';
-import { completeClosingDelimiters, decodeObject, formattingRepairSystem, formattingTokens, preservesFormatting, ResponseValidationError, type ValidationIssue } from './responseJson';
+import { bareChangePair, completeClosingDelimiters, decodeObject, formattingRepairSystem, formattingTokens, preservesFormatting, ResponseValidationError, type ValidationIssue } from './responseJson';
 import { packet, projectSuggestionRequest, type EditAttempt, type EditorialRequest, type Prompt } from './prompts';
 import { decodeInstructionAdvice, instructionAnalysisPacket, reviewReadError } from './instructionAnalysis';
 import { narrativeStyleVersion, resolveSystemPromptVersion, savedWritingInstructions, usesCharacterGuidance, type SystemPromptVersion } from './writingPrompts';
@@ -145,6 +145,11 @@ type Observation = { scope: string; version: string; text: string; trace: string
 const samePostAuthority = (left: Source, right: Source) => left.id === right.id && left.foundation === right.foundation &&
   same(left.background, right.background) && left.backgroundBrief?.revision === right.backgroundBrief?.revision &&
   same(left.partnership, right.partnership) && same(left.facts, right.facts) && same(left.ideas, right.ideas) && same(left.directions, right.directions);
+const changeTargetFields = new Map<unknown, readonly string[]>([
+  ['foundation', ['before']],
+  ['background-brief', ['target', 'before', 'references']],
+  ['background-replace', ['target', 'before']],
+]);
 function replyFor(object: Record<string, unknown>, key: string, stage: Task, state: Source, author: Message | undefined, prompt: Prompt, trace: Trace,
   waiting: Set<string> = new Set(), replacement = false, planning?: PlanningProjection, derived = emptyDerived(), replacing?: string): Reply {
   const reply = object.reply === undefined ? object.text : object.reply;
@@ -154,6 +159,7 @@ function replyFor(object: Record<string, unknown>, key: string, stage: Task, sta
   else if (reply.length > 24_000) issues.push({ field: 'reply', problem: 'Reply is too long.', expected });
   const action = stage === 'brainstorm' ? actionFor(state, author) : undefined;
   const projectSetup = action?.kind === 'setup';
+  const pair = bareChangePair in object;
   if (action?.kind === 'proposal-discussion') {
     if (issues.length || typeof reply !== 'string' || !reply.trim()) throw new ResponseValidationError('Coauthor returned no proposal discussion', [
       ...issues, { field: 'reply', problem: 'A nonempty proposal discussion is required.', expected },
@@ -216,7 +222,7 @@ function replyFor(object: Record<string, unknown>, key: string, stage: Task, sta
   for (const [index, entry] of changes.entries()) {
     if (reservedDirector(entry?.kind) || reservedDirector(entry?.role)) proposalIssues.push({ path: 'changes', index, code: 'misplaced Director' });
   }
-  if (typeof reply === 'string' && !reply.trim() && stage !== 'post' && (!replacement || projectSetup) &&
+  if (!pair && typeof reply === 'string' && !reply.trim() && stage !== 'post' && (!replacement || projectSetup) &&
       !proposals.some(proposal => proposal.kind === 'idea' && proposal.state !== 'done')) {
     issues.unshift({ field: 'reply', problem: 'Reply is blank.',
       expected: projectSetup ? 'Return a nonempty reply for project setup.' : 'Return a nonempty reply or a valid creative idea that answers the author.' });
@@ -229,11 +235,15 @@ function replyFor(object: Record<string, unknown>, key: string, stage: Task, sta
   if (originatingDocument) setupDocuments?.get(originatingDocument.kind)?.add(detailKey(originatingDocument.text));
   for (const entry of changes) {
     if (reservedDirector(entry?.kind) || reservedDirector(entry?.role)) continue;
+    if (pair) {
+      const targetFields = projectSetup ? [] : changeTargetFields.get(entry.kind) ?? [];
+      if (Object.keys(entry).some(field => field !== 'kind' && field !== 'text' && !targetFields.includes(field))) continue;
+    }
     const text = plain(entry?.text, 16_000);
     if (!text) continue;
     const proposalId = `${key}/change/${proposals.length}`;
     const exactBefore = typeof entry.before === 'string' ? entry.before : undefined;
-    const before = exactBefore;
+    const before = pair && entry.kind === 'foundation' && entry.before === undefined && !state.foundation ? '' : exactBefore;
     if (projectSetup) {
       const field = entry.kind === 'foundation' ? 'foundation' : entry.kind === 'opening' ? 'opening' : undefined;
       const earlier = field && setupDocuments?.get(field);
@@ -273,7 +283,12 @@ function replyFor(object: Record<string, unknown>, key: string, stage: Task, sta
           expected: `Return exactly one new complete document for each of ${fields.join(' and ')}.` },
       ]);
     }
+  } else if (pair && proposals.length !== changes.length) {
+    throw new ResponseValidationError('Coauthor returned an invalid change pair', [
+      { field: 'changes', problem: 'Both changes must be valid for this request.', expected: 'Return a reply and valid reviewable changes.' },
+    ]);
   }
+  if (pair) trace.detail = 'Recovered two Brainstorm changes without a reply envelope.';
   const detailIssues: NonNullable<Trace['detailIssues']> = [];
   const rows = decodeDetails(object.rememberedDetails, planning, key, state, derived, (index, reason) => detailIssues.push({ index, reason }), replacing)
     .filter(row => !proposals.some(proposal => proposal.kind === 'fact' && detailKey(proposal.text) === detailKey(row.text)));
@@ -3123,6 +3138,8 @@ export class Session {
     custom?: BackgroundPacket, captured?: CapturedConnection, preparation?: PreparationDispatch) {
     const { messages, dispatch, planning, fits } = this.prepareRequest(call, chain, source, undefined, current, extra, post && { post }, custom, captured, preparation);
     type Attempt = Awaited<ReturnType<typeof dispatch>>;
+    const allowChangePair = call.name === 'brainstorm' && !call.adaptationDiscussion &&
+      actionFor(source, current)?.kind !== 'proposal-discussion';
     const validate = (attempt: Attempt, verify?: (response: string) => boolean) => {
       try {
         if (attempt.incomplete) throw new ResponseValidationError('Provider response was incomplete', [
@@ -3131,7 +3148,9 @@ export class Session {
         if (verify && !verify(attempt.response)) throw new ResponseValidationError('Formatting repair changed the original content', [
           { field: 'response', problem: 'Formatting repair changed the original content or could not preserve it.', expected: 'Return a fresh complete response to the original task.' },
         ]);
-        const value = decode(decodeObject(attempt.response), attempt.trace.id, messages, attempt.trace, planning);
+        // Require a complete pair from the task response or a fresh second chance.
+        const value = decode(decodeObject(attempt.response, { allowChangePair: allowChangePair && !verify }),
+          attempt.trace.id, messages, attempt.trace, planning);
         return { value, trace: attempt.trace };
       } catch (error) {
         this.recordReplyFailure(attempt.trace, call.valid(), false, error);
@@ -3895,6 +3914,11 @@ export class Session {
           key, task, current!, author, messages, trace, undefined, true, planning, this.state.derived, reply.id);
         const withBasis = decoded.proposals.map(proposal => proposal.kind === 'idea' && relativeTiming(proposal.timing) ? { ...proposal, basis } : proposal);
         const proposals = setup ? withBasis : this.retryProposals(withBasis, current!, reply);
+        if (bareChangePair in response && proposals.length !== decoded.proposals.length) {
+          throw new ResponseValidationError('Coauthor returned a change pair with a repeated proposal', [
+            { field: 'changes', problem: 'A change is already present in the story or discussion.', expected: 'Return two new reviewable changes or a useful reply.' },
+          ]);
+        }
         if (!decoded.text.trim() && !proposals.length) throw new ResponseValidationError('Coauthor returned no new reply', [
           { field: 'reply', problem: 'There is no reply text or new proposal.', expected: 'Return a useful reply or a new proposal.' },
         ]);
