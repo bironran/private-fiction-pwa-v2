@@ -2191,6 +2191,56 @@ test('Situation review keeps the mobile draft and exact row when previewing, adj
   await expect(draft).toHaveValue('Keep this draft for later.');
 });
 
+test('diagnostics filter clears hidden selections and both copy options use only visible actions', async ({ page }) => {
+  await fakeProvider(page);
+  await setup(page, 'Diagnostics filter journey');
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.getByLabel('App menu').click();
+  await page.getByRole('button', { name: 'Settings' }).click();
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  await settings.getByRole('button', { name: 'Test', exact: true }).click();
+  await expect(settings.getByRole('status', { name: 'AI connection test result' })).toHaveText('Connection and JSON response verified.');
+  await settings.getByRole('button', { name: 'Close dialog' }).click();
+
+  const pane = page.getByRole('region', { name: 'Writing Coauthor' });
+  const privateText = 'Synthetic discussion with a private story action.';
+  await pane.getByRole('textbox').fill(privateText);
+  await pane.getByRole('button', { name: 'Discuss', exact: true }).click();
+  await pane.getByRole('button', { name: 'Reply actions' }).click();
+  await pane.getByRole('button', { name: 'Diagnostics', exact: true }).click();
+  const diagnostics = page.getByRole('dialog', { name: 'Action diagnostics' });
+  const actions = diagnostics.getByRole('navigation', { name: 'Actions' });
+  const content = diagnostics.getByRole('button', { name: 'Copy with content' });
+  const redacted = diagnostics.getByRole('button', { name: 'Copy redacted' });
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  await diagnostics.getByRole('button', { name: 'Select', exact: true }).click();
+  await actions.getByRole('button', { name: /Discuss/ }).click();
+  await content.click();
+  await expect.poll(clipboard).toContain(privateText);
+  await expect(diagnostics.getByText('Copied', { exact: true })).toBeVisible();
+
+  await actions.getByLabel('Action type').selectOption('test');
+  await expect(diagnostics.getByText('Copied', { exact: true })).toHaveCount(0);
+  await expect(diagnostics.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible();
+  await expect(diagnostics.getByText('0 selected', { exact: true })).toBeVisible();
+  await expect(content).toBeDisabled();
+  await expect(redacted).toBeDisabled();
+  await actions.getByRole('button', { name: /Connection test/ }).click();
+  for (const copy of [content, redacted]) {
+    await copy.click();
+    await expect(diagnostics.getByText('Copied', { exact: true })).toBeVisible();
+    const report = JSON.parse(await clipboard());
+    expect(report).toHaveLength(1);
+    expect(report[0].action).toBe('connection-test');
+    expect(JSON.stringify(report)).not.toContain(privateText);
+    expect(JSON.stringify(report)).not.toContain(syntheticKey);
+    if (copy === redacted) {
+      expect(report[0]).not.toHaveProperty('request');
+      expect(report[0]).not.toHaveProperty('response');
+    } else expect(JSON.stringify(report[0].request)).toContain('This is a connection test.');
+  }
+});
+
 test('reply actions work with keyboard and touch widths, and diagnostics copy selected requests', async ({ page }) => {
   const mock = await fakeProvider(page);
   await setup(page, 'Reply action journey');

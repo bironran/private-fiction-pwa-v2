@@ -146,6 +146,7 @@ export interface Message {
   anchor?: Anchor;
   post?: string;
   proposals?: Proposal[];
+  undoneIdeas?: Extract<Proposal, { kind: 'idea' }>[];
   operation?: string;
   idea?: string;
   revision?: string;
@@ -201,7 +202,11 @@ export function usesSceneAuthority(source: Source) {
 }
 
 export function usesDiscussionAuthority(source: Source) {
-  return Boolean(source.discussionRetirements || [...source.writing, ...source.brainstorm].some(message => message.discussionSource));
+  return Boolean(source.discussionRetirements || [...source.writing, ...source.brainstorm].some(message => message.discussionSource || message.undoneIdeas?.length));
+}
+
+export function retiredDiscussion(source: Source, discussion?: string) {
+  return Boolean(discussion && source.discussionRetirements?.messages.includes(discussion));
 }
 
 // A Post belongs only to its exact retained passage version. Independent
@@ -458,10 +463,11 @@ export function remapSourceIds(source: Omit<Source, 'id'>, assign = storyIdRemap
   const optional = (key?: string) => key ? assign(key) : undefined;
   const remapIdea = (idea: Idea) => ({ ...remapIdeaTiming(idea, assign), id: assign(idea.id), proposal: optional(idea.proposal), source: optional(idea.source),
     startsAfter: idea.startsAfter ? assign(idea.startsAfter) : idea.startsAfter });
-  const remapProposal = (item: Proposal) => item.kind === 'idea'
-    ? { ...item, timing: item.timing && { ...item.timing, planId: optional(item.timing.planId) }, id: assign(item.id), target: optional(item.target), beforeRevision: optional(item.beforeRevision),
+  const remapIdeaProposal = (item: Extract<Proposal, { kind: 'idea' }>) =>
+    ({ ...item, timing: item.timing && { ...item.timing, planId: optional(item.timing.planId) }, id: assign(item.id), target: optional(item.target), beforeRevision: optional(item.beforeRevision),
         basis: item.basis && { scene: remapTimingLink(item.basis.scene, assign)!, end: remapPosition(item.basis.end, assign) }, planRevision: optional(item.planRevision),
-        replaces: item.replaces && { id: assign(item.replaces.id), expectedRevision: assign(item.replaces.expectedRevision) } }
+        replaces: item.replaces && { id: assign(item.replaces.id), expectedRevision: assign(item.replaces.expectedRevision) } });
+  const remapProposal = (item: Proposal) => item.kind === 'idea' ? remapIdeaProposal(item)
     : item.kind === 'background-brief' || item.kind === 'background-supplement' || item.kind === 'background-replace'
       ? remapBackgroundProposal(item, assign) : { ...item, id: assign(item.id) };
   const remapMessage = (message: Message) => ({
@@ -469,7 +475,7 @@ export function remapSourceIds(source: Omit<Source, 'id'>, assign = storyIdRemap
     turnId: optional(message.turnId),
     operation: undefined,
     anchor: message.anchor && { ...message.anchor, version: message.anchor.version ? assign(message.anchor.version) : null },
-    proposals: message.proposals?.map(remapProposal),
+    proposals: message.proposals?.map(remapProposal), undoneIdeas: message.undoneIdeas?.map(remapIdeaProposal),
   });
   return {
     ...source,

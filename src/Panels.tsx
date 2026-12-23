@@ -393,6 +393,7 @@ function DiagnosticsPanel({ panel, session, close, previewWorkspace }: Props & {
   const [view, setView] = useState<'sent' | 'preview'>('sent');
   const [selected, setSelected] = useState<Set<string>>();
   const [copyStatus, setCopyStatus] = useState('');
+  const filterRevision = useRef(0);
   const [filter, setFilter] = useState<'all' | 'story' | 'test' | 'instructions'>('all');
   const groups = new Map<string, Trace[]>();
   for (const trace of traces) {
@@ -405,7 +406,7 @@ function DiagnosticsPanel({ panel, session, close, previewWorkspace }: Props & {
   }
   const chain = selection && (filter === 'all' || groups.has(selection)) ? selection : groups.keys().next().value ?? '';
   const records = groups.get(chain) ?? [];
-  const copyChains = selected ? [...selected].filter(key => traces.some(trace => trace.chain === key)) : records.length ? [chain] : [];
+  const copyChains = selected ? [...selected].filter(key => groups.has(key)) : records.length ? [chain] : [];
   const { source, derived, saving, drafts } = session.snapshot;
   const estimate = view === 'preview' ? session.requestEstimate(previewWorkspace) : undefined;
   const observed = session.diagnostics.usage();
@@ -417,11 +418,14 @@ function DiagnosticsPanel({ panel, session, close, previewWorkspace }: Props & {
   const memoryPending = source?.turns.filter(turn => eligible.has(turn.version) && memoryParts(turn).some(part => !covered.has(part.key))).length ?? 0;
   async function copy(content: boolean) {
     if (!copyChains.length) return;
+    const revision = filterRevision.current;
     setCopyStatus('');
     try {
       await navigator.clipboard.writeText(session.diagnostics.copy(copyChains, content));
-      setCopyStatus('Copied');
-    } catch { setCopyStatus('Clipboard unavailable'); }
+      if (filterRevision.current === revision) setCopyStatus('Copied');
+    } catch {
+      if (filterRevision.current === revision) setCopyStatus('Clipboard unavailable');
+    }
   }
   return <Dialog title="Action diagnostics" heading="What happened" className="workspace-dialog" close={close}>
     <div className="diagnostic-toolbar"><p className="muted">Current session only. Copy with content includes private story text, prompts and provider replies, including unshown observations.</p>
@@ -451,7 +455,11 @@ function DiagnosticsPanel({ panel, session, close, previewWorkspace }: Props & {
     </section> : <div className="diagnostic-layout">
       <nav aria-label="Actions" className="diagnostic-nav">
         <label>Action type<select value={filter} onChange={event => {
-          setFilter(event.target.value as typeof filter); setSelection(undefined); setCopyStatus('');
+          filterRevision.current++;
+          setFilter(event.target.value as typeof filter);
+          setSelection(undefined);
+          setSelected(previous => previous ? new Set() : undefined);
+          setCopyStatus('');
         }}>
           <option value="all">All actions</option><option value="story">Story and generator</option>
           <option value="test">Connection tests</option><option value="instructions">Instruction reviews</option>

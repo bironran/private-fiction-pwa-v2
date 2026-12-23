@@ -839,16 +839,19 @@ test('Filing and scene authority travel independently across two encrypted profi
   }
 });
 
-test('discussion deletion wins over a stale synced replacement and keeps the linked passage and accepted changes', async () => {
+for (const mode of ['retained', 'recovered', 'revised'] as const) test(`discussion deletion wins over a stale synced replacement with a ${mode} passage`, async () => {
   const { a, b, left, right, selected, stream } = await paired();
-  const author = new Session(a, await a.globals(), await a.read<Activity>('3'), async () => '{"reply":""}');
+  const author = new Session(a, await a.globals(), await a.read<Activity>('3'), async ({ task }) =>
+    task === 'narrative' ? 'A longer pause on the stairs.' : '{"reply":"A reaction to the revised passage.","importance":"critical"}');
   const keep = { id: id(), kind: 'partner' as const, at: 1, text: 'This reply stays.' };
   const removed = { id: id(), kind: 'author' as const, at: 2, text: 'Combined request to retire.' };
-  const turn = { ...selected.turns[0], discussion: removed.id };
+  const prefix = selected.turns[0];
+  const turn = { ...prefix, id: id(), version: id(), discussion: removed.id, generated: true as const };
+  const turns = mode === 'recovered' ? [prefix, turn] : [turn];
   const reaction = { id: id(), kind: 'partner' as const, at: 3, text: 'Retire this reaction.', post: turn.version };
   try {
     await author.open((await a.globals()).entries.find(entry => entry.id === selected.id));
-    await author.changeSource(source => ({ ...source, turns: [turn], writing: [keep, removed, reaction],
+    await author.changeSource(source => ({ ...source, turns, writing: [keep, removed, reaction],
       facts: [{ id: id(), text: 'A durable correction.' }] }));
     expect(await left.flush()).toEqual([]);
     expect((await right.refresh(stream)).changed).toBe(true);
@@ -856,8 +859,15 @@ test('discussion deletion wins over a stale synced replacement and keeps the lin
     // it sees the author's deletion, and also changes an independent field.
     await b.update(stream, [{ apply: value => ({ ...value as Source, title: 'Page at low tide',
       writing: [keep, removed, { ...reaction, text: 'An obsolete replacement.' }] }) }]);
+    if (mode === 'recovered') await author.rollback(prefix.version);
     const preview = author.discussionRollback(selected.id, 'writing', keep)!;
     expect(await author.rollbackDiscussion(preview)).toBe(true);
+    if (mode === 'recovered') await author.restore();
+    if (mode === 'revised') {
+      await author.sendRevision('retry');
+      await vi.waitFor(() => expect(author.snapshot.source!.writing.at(-1)?.text).toBe('A reaction to the revised passage.'));
+    }
+    const expected = author.snapshot.source!;
     expect(await left.flush()).toEqual([]);
     expect(await right.flush()).toEqual([]);
     expect((await right.refresh(stream)).conflict).toBeUndefined();
@@ -865,8 +875,12 @@ test('discussion deletion wins over a stale synced replacement and keeps the lin
     expect((await left.refresh(stream)).changed).toBe(true);
     for (const repo of [a, b]) {
       const source = await repo.source(selected.id);
-      expect(source.writing).toEqual([keep]);
-      expect(source.turns).toEqual([turn]);
+      expect(source.writing).toEqual(expected.writing);
+      expect(source.turns).toEqual(expected.turns);
+      expect(source.writing.flatMap(row => [row.id, row.text])).not.toContain(removed.id);
+      expect(source.writing.map(row => row.text)).not.toContain('An obsolete replacement.');
+      expect(source.writing).toHaveLength(mode === 'revised' ? 2 : 1);
+      if (mode === 'revised') expect(source.turns.at(-1)?.discussion).toBeUndefined();
       expect(source.facts[0].text).toBe('A durable correction.');
       expect(source.title).toBe('Page at low tide');
       expect(source.discussionRetirements?.posts).toEqual([turn.version]);
