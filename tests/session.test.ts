@@ -3887,6 +3887,127 @@ test('retry does not repeat an automatic idea save the author undid, including a
   } finally { await reopened?.lock(); await session.lock(); local.db.close(); }
 });
 
+for (const surface of ['brainstorm', 'project'] as const) test(`R03 Undo holds across changed schedules in ${surface}`, async () => {
+  const text = 'Ring a bell at low tide.';
+  const originalIdea = { text, start: 'later-story' };
+  const changed = { text, start: surface === 'project' ? 'maybe' : 'next-scene' };
+  const longer = { ...originalIdea, duration: 'scene' };
+  const responses = [[originalIdea], [changed, { text: 'Hide the clapper.' }], [longer], [originalIdea, longer], [originalIdea]];
+  let attempt = 0;
+  const complete: Completion = async () => JSON.stringify({ reply: `New reply ${attempt + 1}.`, ideas: responses[attempt++] });
+  const { local, session } = await story(complete);
+  let reopened: Session | undefined;
+  const reply = (active: Session) => active.snapshot.source!.brainstorm.at(-1)!;
+  try {
+    if (surface === 'project') await session.create('Harbor Story Builder', 'project');
+    else await session.appendPassage('They reached the harbor.');
+    const scope = session.snapshot.source!.id;
+    await session.discuss('brainstorm', undefined, undefined, 'What belongs at the harbor?');
+    expect(session.snapshot.source!.ideas.map(idea => idea.text)).toEqual([text]);
+    await session.undo(session.snapshot.source!.receipts[0]);
+    expect(await session.retryReply(scope, 'brainstorm', reply(session))).toBe(true);
+    expect(session.snapshot.source!.ideas.map(idea => idea.text)).toEqual(['Hide the clapper.']);
+    expect(reply(session).proposals).toContainEqual(expect.objectContaining({ text, timing: expect.objectContaining({ kind: changed.start }) }));
+
+    await session.lock();
+    const repo = await Repository.unlock(local, 'synthetic writing test');
+    reopened = new Session(repo, await repo.globals(), await repo.read<Activity>(activityKey), complete);
+    await reopened.open((await repo.globals()).entries.find(entry => entry.id === scope)!);
+    expect(await reopened.retryReply(scope, 'brainstorm', reply(reopened))).toBe(true);
+    expect((await repo.source(scope)).ideas.map(idea => idea.text)).toEqual(['Hide the clapper.']);
+    expect(reply(reopened).proposals).toContainEqual(expect.objectContaining({ text, duration: 'scene', timing: { kind: 'later-story' } }));
+
+    const [portable] = await reopened.exportStories(scope);
+    const encoded = surface === 'project' ? await encodeBackup([portable], 'synthetic undo backup') : encodeTransfer(portable);
+    const [restored] = await decodeTransfer(new Blob([encoded]), 'synthetic undo backup');
+    const { derived: _derived, ...source } = restored;
+    await reopened.create('Imported harbor', source.kind, fresh => ({ ...source, id: fresh.id }));
+    expect(await reopened.retryReply(reopened.snapshot.source!.id, 'brainstorm', reply(reopened))).toBe(true);
+    expect(reply(reopened).proposals?.filter(item => item.text === text)).toEqual([
+      expect.objectContaining({ duration: 'scene', timing: { kind: 'later-story' } }),
+    ]);
+    expect(reopened.snapshot.source!.ideas.map(idea => idea.text)).toEqual(['Hide the clapper.']);
+    if (surface === 'brainstorm') {
+      await reopened.discuss('brainstorm', undefined, undefined, 'Ask independently about the bell.');
+      expect(reopened.snapshot.source!.ideas.map(idea => idea.text)).toEqual(['Hide the clapper.', text]);
+    } else {
+      const option = reply(reopened).proposals!.find(item => item.text === text)!;
+      expect(await reopened.decide(option, 'accepted')).toBe(true);
+      expect(reopened.snapshot.source!.ideas).toContainEqual(expect.objectContaining({ text, duration: 'scene' }));
+    }
+  } finally { await reopened?.lock(); await session.lock(); local.db.close(); }
+});
+
+test('R03 Retry preserves the receipt and omits an already applied targeted update', async () => {
+  const text = 'Ring a bell at low tide.';
+  const request = 'When should we use the linked idea?';
+  let result: Record<string, unknown> | undefined;
+  let attempt = 0;
+  const { local, repo, session, scope } = await story(async () => JSON.stringify({
+    reply: `A fresh reply ${++attempt}.`, ideas: result ? [{ target: 'bell', text, ...result }] : [],
+  }));
+  const reply = () => session.snapshot.source!.writing.at(-1)!;
+  const retry = () => session.retryReply(scope, 'writing', reply());
+  const pending = () => reply().proposals?.filter(item => !session.snapshot.source!.receipts.some(receipt => receipt.id === item.id)) ?? [];
+  try {
+    await session.changeSource(source => ({ ...source, ideas: [{ id: 'bell', text, state: 'later', timing: { kind: 'later-story' },
+      updated: 1, revision: 'initial-revision' }] }));
+    await session.discuss('writing', 'bell', undefined, request);
+    result = { start: 'maybe' };
+    expect(await retry()).toBe(true);
+    expect(pending()).toHaveLength(1);
+    const [first] = pending();
+    expect(await session.decide(first, 'accepted', 'later', undefined, 'permanent', { kind: 'maybe' })).toBe(true);
+    const applied = await repo.source(scope);
+    expect(applied.ideas[0]).toMatchObject({ timing: { kind: 'maybe' }, duration: 'permanent' });
+    expect(await retry()).toBe(true);
+    expect(reply()).toMatchObject({ text: 'A fresh reply 3.', proposals: [first] });
+    expect((await repo.source(scope)).ideas).toEqual(applied.ideas);
+    expect((await repo.source(scope)).receipts).toEqual(applied.receipts);
+
+    result = { text: 'Ring it twice at low tide.', duration: 'few-turns' };
+    expect(await retry()).toBe(true);
+    const [stale] = pending();
+    expect(stale).toMatchObject({ text: result.text, duration: 'few-turns' });
+    await session.updateIdea({ ...session.snapshot.source!.ideas[0], text: 'Ring it only once.' });
+    expect(await session.decide(stale, 'accepted')).toBe(false);
+    session.discardEdit();
+    expect(await retry()).toBe(true);
+    expect(pending()[0].id).not.toBe(stale.id);
+    expect(await session.decide(pending()[0], 'accepted')).toBe(true);
+    expect((await repo.source(scope)).ideas[0]).toMatchObject({ text: result.text, duration: 'few-turns', timing: { kind: 'maybe' } });
+    expect(await retry()).toBe(true);
+    expect(pending()).toEqual([]);
+
+    result = { text: 'Ring it twice at low tide.', start: 'next-scene' };
+    await session.appendPassage('They crossed to the pier.');
+    expect(await retry()).toBe(true);
+    expect(await session.decide(pending()[0], 'accepted', 'later', undefined, undefined,
+      { kind: 'next-scene', automatic: true })).toBe(true);
+    const scheduled = (await repo.source(scope)).ideas[0];
+    expect(await retry()).toBe(true);
+    expect(pending()).toEqual([]);
+    expect((await repo.source(scope)).ideas[0]).toEqual(scheduled);
+    await session.appendPassage('They entered the boathouse.');
+    const turn = session.snapshot.source!.turns.at(-1)!;
+    await session.saveScene({ turnId: turn.id, version: turn.version, field: 'prose', at: 0 }, 'Inside the boathouse');
+    expect(await retry()).toBe(true);
+    expect(pending()[0]).toMatchObject({ timing: { kind: 'next-scene' } });
+
+    await session.updateIdea({ ...session.snapshot.source!.ideas[0], state: 'now' });
+    result = { text: 'Ring it twice at low tide.' };
+    const active = (await repo.source(scope)).ideas[0];
+    expect(await retry()).toBe(true);
+    expect(pending()).toEqual([]);
+    expect((await repo.source(scope)).ideas[0]).toEqual(active);
+    result = { state: 'done' };
+    expect(await retry()).toBe(true);
+    expect(pending()[0]).toMatchObject({ target: 'bell', state: 'done' });
+    expect(await session.decide(pending()[0], 'accepted')).toBe(true);
+    expect((await repo.source(scope)).ideas[0].state).toBe('done');
+  } finally { await session.lock(); local.db.close(); }
+});
+
 for (const scenario of ['done', 'timing', 'pending'] as const) test(`retry preserves a distinct ${scenario} proposal for author review`, async () => {
   let attempt = 0;
   const text = 'Ring a bell at low tide.';
@@ -4225,6 +4346,109 @@ for (const sequence of ['recover', 'revise'] as const) test(`discussion retireme
     expectNoRetired(requests.filter(item => item.task === 'narrative').slice(1));
     expectNoRetired(requests.filter(item => item.task === 'post').slice(1));
   } finally { await reopened?.lock(); await session.lock(); local.db.close(); }
+});
+
+for (const action of ['edit', 'retry'] as const) test(`R03 discussion rollback retires historical reactions after ${action}`, async () => {
+  const authorText = 'Could the bell call a ferry?';
+  const originalText = 'The ferry might already be listening.';
+  const revisedText = 'The ferry could arrive without warning.';
+  const unrelatedText = 'An unrelated earlier reaction.';
+  const requests: { task: Task; messages: Prompt }[] = [];
+  let posts = 0;
+  const { local, repo, session, scope } = await story(async ({ task, messages }) => {
+    requests.push({ task, messages });
+    if (task === 'narrative') return `A synthetic passage ${requests.length}.`;
+    if (task === 'post') {
+      const reply = [unrelatedText, 'A retained reaction.', originalText, revisedText][posts++] ?? 'A new reaction.';
+      return JSON.stringify({ reply, importance: 'critical', ...(reply === originalText && { changes: [{ kind: 'fact', text: 'The bell is cast iron.' }] }) });
+    }
+    return '{"reply":"Keep the harbor in view."}';
+  });
+  const idlePost = () => vi.waitFor(() => expect(session.busy('post')).toBe(false));
+  const earlier = () => session.earlierWritingReactions(session.snapshot.source!).map(row => row.text);
+  const excludeRetired = (value: unknown) => {
+    for (const text of [authorText, originalText, revisedText]) expect(JSON.stringify(value)).not.toContain(text);
+  };
+  try {
+    session.draft('story', 'They walked down to the harbor.');
+    await session.sendNarrative();
+    await vi.waitFor(() => expect(session.snapshot.source!.writing.at(-1)?.text).toBe(unrelatedText));
+    await idlePost();
+    await session.sendRevision('retry');
+    await vi.waitFor(() => expect(session.snapshot.source!.writing.at(-1)?.text).toBe('A retained reaction.'));
+    await idlePost();
+    const prefix = session.snapshot.source!.turns.at(-1)!;
+    await session.discuss('writing', undefined, undefined, 'What should remain in sight?');
+    const keep = session.snapshot.source!.writing.at(-1)!;
+    session.draft('story', 'She reached for the bell rope.');
+    session.draft('writing', authorText);
+    await session.sendNarrative();
+    await vi.waitFor(() => expect(session.snapshot.source!.writing.at(-1)?.text).toBe(originalText));
+    await idlePost();
+    const combined = session.snapshot.source!.turns.at(-1)!;
+    const first = session.snapshot.source!.writing.at(-1)!;
+    expect(first).toMatchObject({ post: combined.version, text: originalText });
+    await session.decide(first.proposals![0], 'accepted');
+    if (action === 'edit') session.draftRevision('Leave the bell silent.');
+    await session.sendRevision(action);
+    await vi.waitFor(() => expect(session.snapshot.source!.writing.at(-1)?.text).toBe(revisedText));
+    await idlePost();
+    const revised = session.snapshot.source!.turns.at(-1)!;
+    expect(revised).toMatchObject({ id: combined.id, discussion: combined.discussion });
+    expect(revised.version).not.toBe(combined.version);
+    expect(earlier()).toEqual([unrelatedText, originalText]);
+    if (action === 'retry') {
+      await session.rollback(prefix.version);
+      expect(earlier()).toEqual([unrelatedText, originalText, revisedText]);
+    }
+    session.draft('writing', 'An independent Writing draft.');
+    session.draft('brainstorm', 'An independent Brainstorm draft.');
+    const before = await repo.source(scope);
+    const preview = session.discussionRollback(scope, 'writing', keep)!;
+    const priorReactions = earlier();
+    // Leaving the preview unconfirmed preserves both conversation and reactions.
+    expect(await repo.source(scope)).toEqual(before);
+    expect(earlier()).toEqual(priorReactions);
+    const commit = local.commit.bind(local);
+    const fail = vi.spyOn(local, 'commit').mockImplementation(async (...args) => {
+      if (args[0].some(([key]) => key === sourceKey(scope))) throw new DOMException('Synthetic rollback failure', 'QuotaExceededError');
+      return commit(...args);
+    });
+    expect(await session.rollbackDiscussion(preview)).toBe(false);
+    fail.mockRestore();
+    expect(await repo.source(scope)).toEqual(before);
+    expect(earlier()).toEqual(priorReactions);
+
+    expect(await session.rollbackDiscussion(preview)).toBe(true);
+    expect(earlier()).toEqual([unrelatedText]);
+    if (action === 'retry') {
+      const count = requests.length;
+      await session.restore();
+      expect(requests).toHaveLength(count);
+      expect(session.snapshot.source!.turns.at(-1)).toEqual(revised);
+      expect(session.postStatus(revised)).toBe('admitted');
+      expect(earlier()).toEqual([unrelatedText]);
+    }
+    const saved = await repo.source(scope);
+    expect(saved.discussionRetirements?.posts).toEqual(expect.arrayContaining([combined.version, revised.version]));
+    expect(saved.facts).toEqual(before.facts);
+    expect(saved.receipts).toEqual(before.receipts);
+    expect(saved.writing.map(row => row.text)).toEqual(['A retained reaction.', 'What should remain in sight?', keep.text]);
+    expect(session.snapshot.drafts).toMatchObject({ writing: 'An independent Writing draft.', brainstorm: 'An independent Brainstorm draft.' });
+    excludeRetired(saved);
+    const [portable] = await session.exportStories(scope);
+    for (const encoded of [encodeTransfer(portable), await encodeBackup([portable], 'synthetic reaction backup')]) {
+      const [restored] = await decodeTransfer(new Blob([encoded]), 'synthetic reaction backup');
+      excludeRetired(restored);
+    }
+    const count = requests.length;
+    await session.discuss('writing', undefined, undefined, 'What can we hear from the pier?');
+    await session.discuss('brainstorm', undefined, undefined, 'Give us another direction.');
+    session.draft('writing', '');
+    await session.sendNarrative();
+    await idlePost();
+    excludeRetired(requests.slice(count));
+  } finally { await session.lock(); local.db.close(); }
 });
 
 test('a saved reaction to a pre-repair revision is retryable after its old discussion was retired', async () => {

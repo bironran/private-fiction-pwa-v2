@@ -1,7 +1,7 @@
 import { markerTimingEvidence, situationMarkerPacket } from './situationMarker';
 import { previewRequest } from './requestPreview';
 import { mergeUsage } from './usageSummary';
-import { activeIdeas, commitActivations, directorConsent, ideaTimingStatus, manualIdea, monitoredIdeas, projectActivations, normalizeProposalTiming, proposalBasis, proposalPresentation, remapIdeaTiming, retainedEnd, validDirectorDuration, type AuthorTimingChoice, type DirectorConsent, type ProposalCommand, type TimingChoice, type TimingNormalization } from './ideaTiming';
+import { activeIdeas, alreadyAppliedIdeaEdit, commitActivations, directorConsent, effectiveProposalDuration, ideaTimingStatus, manualIdea, monitoredIdeas, projectActivations, normalizeProposalTiming, proposalBasis, proposalPresentation, remapIdeaTiming, retainedEnd, validDirectorDuration, type AuthorTimingChoice, type DirectorConsent, type ProposalCommand, type TimingChoice, type TimingNormalization } from './ideaTiming';
 import { decodeTimingChecks, describedCondition, type IdeaOpportunity, type TimingReport } from './ideaOpportunities';
 import { cleanSceneTitle, closingScene, assessSceneCuts, admitSceneCuts, availableSceneCuts, retainedSceneObservation, pendingSceneGroups, precedingSceneNamed, sceneReviewBasis, sceneReviewProblem, type SceneSelection, resolveScenes, scenePositionAvailable, unresolvedSceneAssessment, memorySceneCheck, segmentSceneMarks, scenePositionLimit, remapPlannedScene, remapPlannedSceneLink, remapSceneMark, remapSceneObservation, remapSceneSummary, sceneBasis, sceneExcerpt, sceneRoot, type PlannedScene, type SceneReference, type SceneMark, type SceneObservation, type ScenePosition, type SceneSummary, type SceneAssessment, type SceneCheck } from './scenes';
 import { Continuity, continuityKey } from './continuity';
@@ -17,7 +17,7 @@ import type { DriveSync, DriveConflict, Refresh } from './driveSync';
 import type { Stream } from './syncState';
 import { syncFailure, type SyncContext } from './syncDiagnostics';
 import {
-  anchorOf, authoredOpening, characterBackground, compatibleBatches, coveredMemory, currentSummaryRevision, eligibleVersions, emptyDerived, emptyDrafts, foundationFields, generatedReply, id, latest, limitedContinuity, memoryForPrompt, memoryPartOffset, memoryParts, protectedVersion, retainedConversation, retiredDiscussion, summaryDiscussion, newSource, oneTurnDirection, proposalIdeaDuration, remapSourceIds, replaceUnique, same, storyIdRemapper, uniqueTitle, viewpoints,
+  anchorOf, authoredOpening, characterBackground, compatibleBatches, coveredMemory, currentSummaryRevision, eligibleVersions, emptyDerived, emptyDrafts, foundationFields, generatedReply, id, latest, limitedContinuity, memoryForPrompt, memoryPartOffset, memoryParts, protectedVersion, retainedConversation, retiredDiscussion, summaryDiscussion, newSource, oneTurnDirection, remapSourceIds, replaceUnique, same, storyIdRemapper, uniqueTitle, viewpoints,
   type Activity, type Batch, type ComposerSlot, type Model, type MemoryChange, type Derived, type Drafts, type Entry, type Globals, type Idea, type IdeaDuration, type IdeaState, type Message, type Proposal, type Receipt, type RemovedTurn, type RevisionAction, type RevisionCapture, type Settings, type Source, type Task, type Turn, type Workspace,
 } from './domain';
 import { Diagnostics, type GuidanceTrace, type ObservationStatus, type ProposalIssue, type Trace, type SceneTrace } from './diagnostics';
@@ -109,7 +109,7 @@ const relativeTiming = (timing?: TimingChoice) => timing?.kind === 'this-scene' 
 
 type IdeaProposal = Extract<Proposal, { kind: 'idea' }>;
 const normalizedProposalText = (value: string) => value.trim().replace(/\s+/gu, ' ').toLowerCase();
-const sameIdeaWording = (idea: Idea, proposal: IdeaProposal) =>
+const sameIdeaWording = (idea: Pick<Idea, 'role' | 'text'>, proposal: IdeaProposal) =>
   idea.role === proposal.role && normalizedProposalText(idea.text) === normalizedProposalText(proposal.text);
 const timingIntent = (timing?: TimingChoice) =>
   timing && [timing.kind, timing.planId, timing.description && normalizedProposalText(timing.description)];
@@ -2703,8 +2703,7 @@ export class Session {
       }
       if (proposal.target && (!previous || previous.text !== proposal.before || (proposal.beforeState && previous.state !== proposal.beforeState) || (proposal.beforeRevision && previous.revision !== proposal.beforeRevision))) throw new Error('This idea changed. Review the current idea before applying.');
       const nextState = state ?? (proposal.role === 'director' && !proposal.timing ? 'now' : proposal.state);
-      const chosenDuration = duration ?? (proposal.role ? previous?.duration ?? 'few-turns' : proposal.duration ?? proposalIdeaDuration(previous));
-      const nextDuration = (proposal.role ? validDirectorDuration(chosenDuration, source) : chosenDuration)!;
+      const nextDuration = effectiveProposalDuration(proposal, source, previous, duration);
       const startsAfter = previous?.state === nextState && (previous.duration ?? 'permanent') === nextDuration ? previous.startsAfter : latest(source.turns)?.id ?? null;
       const idea: Idea = { ...previous, id: previous?.id ?? id(), text, state: nextState, duration: nextDuration, startsAfter, proposal: proposal.id, updated: Date.now(), source: origin,
         ideaType: proposal.state === 'done' ? previous?.ideaType : proposal.ideaType,
@@ -3706,7 +3705,9 @@ export class Session {
       items?.some(item => normalizedProposalText(item.text) === normalizedProposalText(proposal.text));
     const retained = (proposal: Proposal) => {
       if (proposal.kind === 'idea') {
-        return !proposal.target && !proposal.replaces && !proposal.timingReview && source.ideas.some(idea =>
+        const target = proposal.target ? byId(source.ideas, proposal.target) : undefined;
+        if (target) return alreadyAppliedIdeaEdit(proposal, target, source, this.state.derived);
+        return !proposal.replaces && !proposal.timingReview && source.ideas.some(idea =>
           sameIdeaWording(idea, proposal) && idea.state === proposal.state &&
           (idea.duration ?? 'permanent') === (proposal.duration ?? 'few-turns') &&
           same(timingIntent(idea.timing), timingIntent(proposal.timing)) && same(idea.timing?.origin, proposal.basis?.scene));
@@ -3792,6 +3793,7 @@ export class Session {
         let next = value;
         if (workspace === 'brainstorm') for (const idea of proposals) {
           if (idea.kind !== 'idea' || idea.role || idea.target || idea.state === 'done' ||
+              reply.undoneIdeas?.some(undone => sameIdeaWording(undone, idea)) ||
               next.ideas.some(saved => sameIdeaWording(saved, idea)) ||
               proposalPresentation(idea, next, this.state.derived).command.action === 'review') continue;
           try { next = this.receipt(next, idea, 'accepted', 'later', undefined, latest(current!.turns)?.version); }
@@ -3829,7 +3831,7 @@ export class Session {
     this.emit();
     const guard = () => !this.closing && !this.navigating && this.state.source?.id === scope &&
       !this.state.driveConflicts[sourceKey(scope)];
-    let retiredPosts: string[] = [];
+    const retiredPosts = new Set<string>();
     try {
       await this.saveSource(source => {
         const timeline = source[workspace];
@@ -3842,13 +3844,30 @@ export class Session {
           !later.slice(index + 1).some(next => next.kind === 'summary' && same(next.anchor, row.anchor)));
         const messages = [...removed, ...epochs].map(item => item.id);
         const retired = new Set(messages);
-        const recoverableTurns = workspace === 'writing' ? [...source.turns, ...this.rolledBack.get(scope)?.turns ?? [],
-          ...(this.state.drafts.removed ? [this.state.drafts.removed.turn] : [])] : [];
-        retiredPosts = [...removed.flatMap(item => item.post ? [item.post] : []),
-          ...recoverableTurns.flatMap(turn => turn.discussion && retired.has(turn.discussion) ? [turn.version] : [])];
-        return retainedConversation(source, { messages, posts: [...new Set(retiredPosts)] });
+        retiredPosts.clear();
+        for (const row of removed) if (row.post) retiredPosts.add(row.post);
+        if (workspace === 'writing') {
+          const recoverableTurns = [...source.turns, ...this.rolledBack.get(scope)?.turns ?? [],
+            ...(this.state.drafts.removed ? [this.state.drafts.removed.turn] : [])];
+          const related = recoverableTurns.filter(turn => turn.discussion && retired.has(turn.discussion));
+          const turnIds = new Set(related.map(turn => turn.id));
+          for (const turn of related) retiredPosts.add(turn.version);
+          for (const row of this.earlierReactions.get(scope) ?? []) {
+            if (row.post && (retired.has(row.id) || row.replyTo && retired.has(row.replyTo) || row.turnId && turnIds.has(row.turnId))) {
+              retiredPosts.add(row.post);
+            }
+          }
+        }
+        return retainedConversation(source, { messages, posts: [...retiredPosts] });
       }, { scope, guard });
-      if (this.observation?.scope === scope && retiredPosts.includes(this.observation.version)) this.clearObservation('expired');
+      if (workspace === 'writing' && retiredPosts.size) {
+        const keep = (row: Message) => !row.post || !retiredPosts.has(row.post);
+        const earlier = this.earlierReactions.get(scope);
+        if (earlier) this.earlierReactions.set(scope, earlier.filter(keep));
+        const recovery = this.rolledBack.get(scope);
+        if (recovery) recovery.writing = recovery.writing.filter(keep);
+      }
+      if (this.observation?.scope === scope && retiredPosts.has(this.observation.version)) this.clearObservation('expired');
       for (const message of removed) this.discussionInputs.delete(message.id);
       return true;
     } catch (error) { this.error(error); return false; }
