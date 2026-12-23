@@ -183,6 +183,21 @@ async function backup(page: Page, password: string, title: string) {
   await page.getByRole('checkbox', { name: 'I saved the encrypted recovery backup' }).check();
 }
 
+async function expectImportedFoundation(page: Page) {
+  const memory = page.getByRole('region', { name: 'Memory', exact: true });
+  const inline = memory.getByRole('textbox', { name: 'Foundation', exact: true });
+  const edit = memory.getByRole('button', { name: 'Edit foundation', exact: true });
+  await expect(inline.or(edit)).toBeVisible();
+  if (await inline.isVisible()) {
+    await expect(inline).toHaveValue(/Elara Voss distrusts strangers/);
+    return;
+  }
+  await edit.click();
+  const dialog = page.getByRole('dialog', { name: 'Edit foundation', exact: true });
+  await expect(dialog.getByRole('textbox', { name: 'Foundation', exact: true })).toHaveValue(/Elara Voss distrusts strangers/);
+  await dialog.getByRole('button', { name: 'Close dialog' }).click();
+}
+
 test('retained root and beta run independently, respect copy compatibility, and reopen offline', async ({ context, page }) => {
   const drive = new DriveFixture([stableNamespace, betaNamespace]);
   await routeDrive(context, drive);
@@ -313,7 +328,7 @@ test('retained root and beta run independently, respect copy compatibility, and 
   await importing.getByRole('button', { name: 'Review import' }).click();
   await importing.getByRole('button', { name: 'Save import' }).click();
   await expect(importing).toBeHidden();
-  await expect(memory.getByRole('textbox', { name: 'Foundation' })).toHaveValue(/Elara Voss distrusts strangers/);
+  await expectImportedFoundation(page);
   expect(await records(page, main)).toEqual(stableBefore);
   await page.getByRole('button', { name: 'Ideas', exact: true }).filter({ visible: true }).click();
   await page.getByRole('region', { name: 'Ideas', exact: true }).getByRole('article').filter({ hasText: 'A second bell' })
@@ -398,7 +413,7 @@ test('retained root and beta run independently, respect copy compatibility, and 
   await expect(page.getByText('Original main passage', { exact: true })).toBeVisible();
   await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm' }).click();
   await page.getByRole('button', { name: 'Memory', exact: true }).click();
-  await expect(memory.getByRole('textbox', { name: 'Foundation' })).toHaveValue(/Elara Voss distrusts strangers/);
+  await expectImportedFoundation(page);
 });
 
 test('main-to-beta copy warns about uncached items and copies the available library', async ({ page, context }) => {
