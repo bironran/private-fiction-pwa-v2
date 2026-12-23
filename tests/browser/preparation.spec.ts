@@ -382,10 +382,12 @@ test('Story Builder offers Retry and discussion rollback on a setup reply', asyn
     const setup = messages[0].content.includes('For this setup request');
     if (setup) setupPackets.push(messages[1].content);
     const number = setupPackets.length;
-    const response = setup ? { reply: 'Setup reply ' + number, changes: [
+    const changes = [
       { kind: 'foundation', text: 'A fresh charter ' + number }, { kind: 'opening', text: 'A fresh scene ' + number },
-    ] } : { reply: 'A later planning exchange.' };
-    return route.fulfill({ json: { choices: [{ message: { content: JSON.stringify(response) }, finish_reason: 'stop' }] } });
+    ];
+    const content = !setup ? JSON.stringify({ reply: 'A later planning exchange.' }) :
+      number === 1 ? JSON.stringify({ reply: 'Setup reply 1', changes }) : changes.map(change => JSON.stringify(change)).join(',');
+    return route.fulfill({ json: { choices: [{ message: { content }, finish_reason: 'stop' }] } });
   });
   await vault(page, true);
   await create(page, 'The test generator', 'generator');
@@ -398,7 +400,7 @@ test('Story Builder offers Retry and discussion rollback on a setup reply', asyn
   await expect(conversation.getByText('A later planning exchange.')).toBeVisible();
   await first.getByRole('button', { name: 'Reply actions' }).click();
   await conversation.getByRole('group', { name: 'Reply actions' }).getByRole('button', { name: 'Retry', exact: true }).click();
-  const fresh = conversation.locator('.message').filter({ hasText: 'Setup reply 2' });
+  const fresh = conversation.locator('.message').filter({ hasText: 'A fresh charter 2' });
   await expect(fresh.getByText('A fresh scene 2')).toBeVisible();
   expect(setupPackets).toHaveLength(2);
   expect(setupPackets[1]).not.toMatch(/Setup reply 1|Later request/);

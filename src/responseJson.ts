@@ -82,10 +82,15 @@ function unwrap(text: string) {
   return body.match(/^```(?:json5?)?\s*([\s\S]*?)\s*```$/iu)?.[1] ?? body;
 }
 
-function parse(text: string) {
+function parse(text: string, allowPair: boolean) {
   const parser = new ResponseParser(text);
-  const value = parser.value();
+  let value = parser.value();
   parser.space();
+  if (allowPair && object(value) && text[parser.offset] === ',') {
+    parser.take(',');
+    value = [value, parser.value()];
+    parser.space();
+  }
   if (parser.offset !== text.length) throw new Error('Extra content after JSON');
   return value;
 }
@@ -96,18 +101,24 @@ export class ResponseValidationError extends Error {
   constructor(message: string, readonly issues: ValidationIssue[], readonly malformed = false) { super(message); }
 }
 
-export function decodeObject(text: string, { strict = false } = {}): Record<string, unknown> {
+// Only the parser can mark a pair as arriving without a reply envelope.
+export const bareChangePair = Symbol('bareChangePair');
+
+export function decodeObject(text: string, { strict = false, allowChangePair = false } = {}): Record<string, unknown> {
   if (text.length > 128_000) throw new ResponseValidationError('Coauthor response exceeded the JSON limit', [
     { field: 'response', problem: 'Response exceeds the JSON size limit.', expected: 'Return one JSON object within 128,000 characters.' },
   ]);
   let value: unknown;
   try {
-    value = strict ? JSON.parse(unwrap(text)) : parse(unwrap(text));
-    if (!strict && typeof value === 'string') value = parse(unwrap(value));
+    value = strict ? JSON.parse(unwrap(text)) : parse(unwrap(text), allowChangePair);
+    if (!strict && typeof value === 'string') value = parse(unwrap(value), allowChangePair);
   } catch {
     throw new ResponseValidationError('Coauthor returned invalid JSON', [
       { field: 'response', problem: 'Response could not be parsed as JSON.', expected: 'Return one complete JSON object with valid syntax.' },
     ], true);
+  }
+  if (!strict && allowChangePair && Array.isArray(value) && value.length === 2 && value.every(object)) {
+    return { [bareChangePair]: true, reply: '', changes: value };
   }
   if (!object(value)) throw new ResponseValidationError('Coauthor returned an invalid response', [
     { field: 'response', problem: 'Response is not a JSON object.', expected: 'Return the requested fields in one JSON object.' },

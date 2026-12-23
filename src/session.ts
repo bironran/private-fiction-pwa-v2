@@ -29,7 +29,7 @@ import { backgroundInputBudget, completionAllowance, connectionTestAllowance, co
 import { customAddress, customAuthorizationStorageKey, mergeAISelection, parallelAnalysisLimit, providerIds, providerKey, providers,
   providerSecrets, validApiKey, validBinding, validatedModel } from './providerConfig';
 import { CustomAuthorization } from './customAuthorization';
-import { completeClosingDelimiters, decodeObject, formattingRepairSystem, formattingTokens, preservesFormatting, ResponseValidationError, type ValidationIssue } from './responseJson';
+import { bareChangePair, completeClosingDelimiters, decodeObject, formattingRepairSystem, formattingTokens, preservesFormatting, ResponseValidationError, type ValidationIssue } from './responseJson';
 import { packet, projectSuggestionRequest, type EditAttempt, type EditorialRequest, type Prompt } from './prompts';
 import { decodeInstructionAdvice, instructionAnalysisPacket, reviewReadError } from './instructionAnalysis';
 import { narrativeStyleVersion, resolveSystemPromptVersion, savedWritingInstructions, usesCharacterGuidance, type SystemPromptVersion } from './writingPrompts';
@@ -154,6 +154,7 @@ function replyFor(object: Record<string, unknown>, key: string, stage: Task, sta
   else if (reply.length > 24_000) issues.push({ field: 'reply', problem: 'Reply is too long.', expected });
   const action = stage === 'brainstorm' ? actionFor(state, author) : undefined;
   const projectSetup = action?.kind === 'setup';
+  const pair = bareChangePair in object;
   if (action?.kind === 'proposal-discussion') {
     if (issues.length || typeof reply !== 'string' || !reply.trim()) throw new ResponseValidationError('Coauthor returned no proposal discussion', [
       ...issues, { field: 'reply', problem: 'A nonempty proposal discussion is required.', expected },
@@ -216,7 +217,7 @@ function replyFor(object: Record<string, unknown>, key: string, stage: Task, sta
   for (const [index, entry] of changes.entries()) {
     if (reservedDirector(entry?.kind) || reservedDirector(entry?.role)) proposalIssues.push({ path: 'changes', index, code: 'misplaced Director' });
   }
-  if (typeof reply === 'string' && !reply.trim() && stage !== 'post' && (!replacement || projectSetup) &&
+  if (!pair && typeof reply === 'string' && !reply.trim() && stage !== 'post' && (!replacement || projectSetup) &&
       !proposals.some(proposal => proposal.kind === 'idea' && proposal.state !== 'done')) {
     issues.unshift({ field: 'reply', problem: 'Reply is blank.',
       expected: projectSetup ? 'Return a nonempty reply for project setup.' : 'Return a nonempty reply or a valid creative idea that answers the author.' });
@@ -229,11 +230,15 @@ function replyFor(object: Record<string, unknown>, key: string, stage: Task, sta
   if (originatingDocument) setupDocuments?.get(originatingDocument.kind)?.add(detailKey(originatingDocument.text));
   for (const entry of changes) {
     if (reservedDirector(entry?.kind) || reservedDirector(entry?.role)) continue;
+    if (pair) {
+      const fields = projectSetup ? ['kind', 'text'] : ['kind', 'text', 'before', 'target', 'references'];
+      if (Object.keys(entry).some(field => !fields.includes(field))) continue;
+    }
     const text = plain(entry?.text, 16_000);
     if (!text) continue;
     const proposalId = `${key}/change/${proposals.length}`;
     const exactBefore = typeof entry.before === 'string' ? entry.before : undefined;
-    const before = exactBefore;
+    const before = pair && entry.kind === 'foundation' && entry.before === undefined && !state.foundation ? '' : exactBefore;
     if (projectSetup) {
       const field = entry.kind === 'foundation' ? 'foundation' : entry.kind === 'opening' ? 'opening' : undefined;
       const earlier = field && setupDocuments?.get(field);
@@ -273,7 +278,12 @@ function replyFor(object: Record<string, unknown>, key: string, stage: Task, sta
           expected: `Return exactly one new complete document for each of ${fields.join(' and ')}.` },
       ]);
     }
+  } else if (pair && proposals.length !== changes.length) {
+    throw new ResponseValidationError('Coauthor returned an invalid change pair', [
+      { field: 'changes', problem: 'Both changes must be valid for this request.', expected: 'Return a reply and valid reviewable changes.' },
+    ]);
   }
+  if (pair) trace.detail = 'Recovered two Brainstorm changes without a reply envelope.';
   const detailIssues: NonNullable<Trace['detailIssues']> = [];
   const rows = decodeDetails(object.rememberedDetails, planning, key, state, derived, (index, reason) => detailIssues.push({ index, reason }), replacing)
     .filter(row => !proposals.some(proposal => proposal.kind === 'fact' && detailKey(proposal.text) === detailKey(row.text)));
@@ -3123,6 +3133,8 @@ export class Session {
     custom?: BackgroundPacket, captured?: CapturedConnection, preparation?: PreparationDispatch) {
     const { messages, dispatch, planning, fits } = this.prepareRequest(call, chain, source, undefined, current, extra, post && { post }, custom, captured, preparation);
     type Attempt = Awaited<ReturnType<typeof dispatch>>;
+    const allowChangePair = call.name === 'brainstorm' && !call.adaptationDiscussion &&
+      actionFor(source, current)?.kind !== 'proposal-discussion';
     const validate = (attempt: Attempt, verify?: (response: string) => boolean) => {
       try {
         if (attempt.incomplete) throw new ResponseValidationError('Provider response was incomplete', [
@@ -3131,7 +3143,7 @@ export class Session {
         if (verify && !verify(attempt.response)) throw new ResponseValidationError('Formatting repair changed the original content', [
           { field: 'response', problem: 'Formatting repair changed the original content or could not preserve it.', expected: 'Return a fresh complete response to the original task.' },
         ]);
-        const value = decode(decodeObject(attempt.response), attempt.trace.id, messages, attempt.trace, planning);
+        const value = decode(decodeObject(attempt.response, { allowChangePair }), attempt.trace.id, messages, attempt.trace, planning);
         return { value, trace: attempt.trace };
       } catch (error) {
         this.recordReplyFailure(attempt.trace, call.valid(), false, error);

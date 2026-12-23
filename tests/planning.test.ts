@@ -5,6 +5,7 @@ import { newBackgroundPart, requestTokens } from '../src/background';
 import { packet } from '../src/prompts';
 import { priorDraftMask, proposalReference, replaceDocument, uncoveredPlanning } from '../src/planning';
 import { activityKey, LocalDatabase, Repository, sourceKey } from '../src/repository';
+import { decodeObject, ResponseValidationError } from '../src/responseJson';
 import { Session } from '../src/session';
 import { discussionSummary } from '../src/preparationState';
 import { copyPortableStory, decodeTransfer, encodeTransfer } from '../src/transfer';
@@ -107,6 +108,82 @@ test('selected details save atomically and transfer independently of the summary
     expect(session.snapshot.source!.facts.map(row => row.text)).toEqual([note, appointment]);
     expect(session.snapshot.source!.brainstorm).toEqual([]);
     expect(session.snapshot.source!.writing).toEqual([]);
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test('a bare setup pair reaches review in one call and keeps both drafts independent', async () => {
+  const opening = '“Mark it },{ here,” she said.\nHe wrote "Dock [2]" instead.';
+  const pair = [{ kind: 'foundation', text: oldFoundation }, { kind: 'opening', text: opening }];
+  const response = pair.map(entry => JSON.stringify(entry)).join(',\n ');
+  const complete = vi.fn<Completion>(async () => response);
+  const { local, repo, session } = await generator(complete);
+  try {
+    await session.changeSource(source => ({ ...source, opening: oldOpening }));
+    expect(await session.suggestProject()).toBe(true);
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(session.diagnostics.list()[0]).toMatchObject({ outcome: 'admitted', response, detail: expect.stringContaining('Recovered') });
+    const saved = await repo.source(session.snapshot.source!.id);
+    expect(saved).toMatchObject({ foundation: '', opening: oldOpening, ideas: [], receipts: [] });
+    const reply = saved.brainstorm.at(-1)!;
+    expect(reply).toMatchObject({ text: '', proposals: [
+      { ...pair[0], before: '', whole: true }, { ...pair[1], before: oldOpening, whole: true },
+    ] });
+    complete.mockResolvedValue(response.replace(oldFoundation, 'A different charter.'));
+    expect(await session.retryReply(saved.id, 'brainstorm', reply)).toBe(false);
+    expect((await repo.source(saved.id)).brainstorm.at(-1)).toEqual(reply);
+    expect(await session.decide(reply.proposals![1], 'accepted')).toBe(true);
+    expect(await repo.source(saved.id)).toMatchObject({ foundation: '', opening });
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test('Brainstorm accepts a pair with or without brackets and keeps both changes reviewable', async () => {
+  const pair = [{ kind: 'opening', text: oldOpening }, { kind: 'foundation', text: oldFoundation }];
+  const complete = vi.fn<Completion>()
+    .mockResolvedValueOnce(JSON.stringify(pair).slice(1, -1))
+    .mockResolvedValueOnce(JSON.stringify('```json\n' + JSON.stringify([
+      { kind: 'fact', text: note }, { kind: 'fact', text: appointment },
+    ]) + '\n```'));
+  const { local, session } = await generator(complete);
+  try {
+    expect(await session.discuss('brainstorm', undefined, undefined, 'Suggest both documents.')).toBe(true);
+    expect(session.snapshot.source!.brainstorm.at(-1)).toMatchObject({ text: '', proposals: pair });
+    expect(await session.discuss('brainstorm', undefined, undefined, 'Keep the note and appointment.')).toBe(true);
+    expect(session.snapshot.source!.brainstorm.at(-1)?.proposals).toMatchObject([
+      { kind: 'fact', text: note }, { kind: 'fact', text: appointment },
+    ]);
+    expect(complete).toHaveBeenCalledTimes(2);
+    expect(session.snapshot.source).toMatchObject({ facts: [], ideas: [], foundation: '', opening: '' });
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test('pair recovery is opt-in and consumes the entire response with the bounded parser', () => {
+  const first = '{"kind":"foundation","text":"A"}';
+  const second = '{"kind":"opening","text":"B"}';
+  const pair = first + ',' + second;
+  expect(() => decodeObject(pair)).toThrow(ResponseValidationError);
+  expect(() => decodeObject('[' + pair + ']', { strict: true, allowChangePair: true })).toThrow(ResponseValidationError);
+  for (const invalid of [first + second, pair + ' prose', pair + ',' + second, pair.slice(0, -1),
+    first + ',null', first + ',{"kind":"opening","text":"B","text":"C"}', ' '.repeat(128_000) + pair]) {
+    expect(() => decodeObject(invalid, { allowChangePair: true })).toThrow(ResponseValidationError);
+  }
+});
+
+test('a bad sibling never admits a partial pair or replaces an existing Foundation without a target', async () => {
+  const first = JSON.stringify({ kind: 'foundation', text: 'A different coast.' });
+  const second = JSON.stringify({ kind: 'opening', text: nextOpening });
+  let response = first + ',' + second;
+  const { local, session } = await generator(async ({ task }) => task === 'brainstorm' ? response : '{"characters":[]}');
+  try {
+    await session.changeSource(source => ({ ...source, foundation: oldFoundation, opening: oldOpening }));
+    expect(await session.discuss('brainstorm', undefined, undefined, 'Suggest changes to both.')).toBe(false);
+    expect(await session.suggestProject('opening')).toBe(false);
+    for (response of [first + ',' + first, first + ',{"kind":"opening","text":" "}',
+      first + ',{"kind":"opening","text":"B","ideas":[{"text":"hidden"}]}',
+      '{"reply":"","changes":[' + first + ',' + second + ']}']) {
+      expect(await session.suggestProject()).toBe(false);
+    }
+    expect(session.snapshot.source!.brainstorm.some(row => row.kind === 'partner')).toBe(false);
+    expect(session.snapshot.source).toMatchObject({ foundation: oldFoundation, opening: oldOpening, ideas: [], receipts: [] });
   } finally { await session.lock(); local.db.close(); }
 });
 
