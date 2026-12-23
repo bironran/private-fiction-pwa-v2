@@ -17,7 +17,7 @@ import type { DriveSync, DriveConflict, Refresh } from './driveSync';
 import type { Stream } from './syncState';
 import { syncFailure, type SyncContext } from './syncDiagnostics';
 import {
-  anchorOf, authoredOpening, characterBackground, compatibleBatches, coveredMemory, currentSummaryRevision, eligibleVersions, emptyDerived, emptyDrafts, foundationFields, generatedReply, id, latest, limitedContinuity, memoryForPrompt, memoryPartOffset, memoryParts, protectedVersion, retainedConversation, summaryDiscussion, newSource, oneTurnDirection, proposalIdeaDuration, remapSourceIds, replaceUnique, same, storyIdRemapper, uniqueTitle, viewpoints,
+  anchorOf, authoredOpening, characterBackground, compatibleBatches, coveredMemory, currentSummaryRevision, eligibleVersions, emptyDerived, emptyDrafts, foundationFields, generatedReply, id, latest, limitedContinuity, memoryForPrompt, memoryPartOffset, memoryParts, protectedVersion, retainedConversation, retiredDiscussion, summaryDiscussion, newSource, oneTurnDirection, proposalIdeaDuration, remapSourceIds, replaceUnique, same, storyIdRemapper, uniqueTitle, viewpoints,
   type Activity, type Batch, type ComposerSlot, type Model, type MemoryChange, type Derived, type Drafts, type Entry, type Globals, type Idea, type IdeaDuration, type IdeaState, type Message, type Proposal, type Receipt, type RemovedTurn, type RevisionAction, type RevisionCapture, type Settings, type Source, type Task, type Turn, type Workspace,
 } from './domain';
 import { Diagnostics, type GuidanceTrace, type ObservationStatus, type ProposalIssue, type Trace, type SceneTrace } from './diagnostics';
@@ -107,6 +107,37 @@ const activateLinkedIdea = (author?: Message) => author?.idea &&
   /^\s*(?:use|activate)\s+(?:this|that|the linked idea)\s+now[.!]?\s*$/iu.test(author.text) ? author.idea : undefined;
 const relativeTiming = (timing?: TimingChoice) => timing?.kind === 'this-scene' || timing?.kind === 'next-scene';
 
+type IdeaProposal = Extract<Proposal, { kind: 'idea' }>;
+const normalizedProposalText = (value: string) => value.trim().replace(/\s+/gu, ' ').toLowerCase();
+const sameIdeaWording = (idea: Idea, proposal: IdeaProposal) =>
+  idea.role === proposal.role && normalizedProposalText(idea.text) === normalizedProposalText(proposal.text);
+const timingIntent = (timing?: TimingChoice) =>
+  timing && [timing.kind, timing.planId, timing.description && normalizedProposalText(timing.description)];
+
+const ideaProposalIntent = (proposal: IdeaProposal) => ({
+  target: proposal.target, before: proposal.before, beforeState: proposal.beforeState, beforeRevision: proposal.beforeRevision,
+  state: proposal.state, role: proposal.role, replaces: proposal.replaces,
+  duration: proposal.duration ?? (proposal.target ? undefined : 'few-turns'),
+  timing: timingIntent(proposal.timing), timingReview: proposal.timingReview, scene: proposal.basis?.scene, planRevision: proposal.planRevision,
+});
+
+function sameProposalIntent(left: Proposal, right: Proposal) {
+  if (left.kind !== right.kind) return false;
+  const exactWording = 'before' in left && left.kind !== 'idea';
+  const sameWording = exactWording ? left.text === right.text : normalizedProposalText(left.text) === normalizedProposalText(right.text);
+  if (!sameWording) return false;
+  if (left.kind === 'idea' && right.kind === 'idea') return same(ideaProposalIntent(left), ideaProposalIntent(right));
+  if ('before' in left && (!('before' in right) || left.before !== right.before)) return false;
+  if ('target' in left && (!('target' in right) || left.target !== right.target)) return false;
+  if (left.kind === 'background-brief' && right.kind === 'background-brief') {
+    return left.brief === right.brief && same(left.references, right.references) && same(left.basis, right.basis);
+  }
+  if (left.kind === 'background-replace' && right.kind === 'background-replace') {
+    return left.revision === right.revision && same(left.basis, right.basis);
+  }
+  return true;
+}
+
 type Reply = { text: string; proposals: Proposal[]; ideaTypes: ReturnType<typeof classifyIdea>[]; timingNormalization: { index: number; code: TimingNormalization }[]; importance: unknown };
 type Observation = { scope: string; version: string; text: string; trace: string; operation?: string };
 const samePostAuthority = (left: Source, right: Source) => left.id === right.id && left.foundation === right.foundation &&
@@ -153,7 +184,7 @@ function replyFor(object: Record<string, unknown>, key: string, stage: Task, sta
     if (role && entry.duration != null && !duration) { issue('invalid duration'); continue; }
     if (entry?.state === 'done') {
       if (!role && target?.state === 'now') proposals.push({ id: `${key}/idea/${proposals.length}`, kind: 'idea', text: target.text,
-        state: 'done', target: target.id, before: target.text, beforeState: target.state });
+        state: 'done', target: target.id, before: target.text, beforeState: target.state, beforeRevision: target.revision });
       else if (role) issue('invalid state');
       continue;
     }
@@ -2771,6 +2802,12 @@ export class Session {
         if (!idea || idea.proposal !== proposal.id || idea.text !== receipt.text) throw new Error('This idea changed after acceptance');
         const restored = idea.swap ? this.undoDirectorSwap(source, idea) : source;
         const previous = receipt.previous;
+        if (!proposal.target && !proposal.role) {
+          const origin = source.brainstorm.find(message => message.proposals?.some(item => item.id === proposal.id));
+          if (origin && !origin.undoneIdeas?.some(item => sameProposalIntent(item, proposal))) {
+            next.brainstorm = replaceItem(source.brainstorm, { ...origin, undoneIdeas: [...origin.undoneIdeas ?? [], proposal] });
+          }
+        }
         next.ideas = previous ? replaceItem(restored.ideas, previous.conditionDecision?.mode === 'auto'
           ? { ...previous, revision: id(), conditionDecision: undefined } : previous) : restored.ideas.filter(idea => idea.id !== receipt.object);
       } else if (proposal.kind === 'foundation' || proposal.kind === 'opening') {
@@ -3076,7 +3113,7 @@ export class Session {
     const combined = useRetry ? available.combined ?? '' : drafts.writing.trim();
     const input = useRetry ? available : { operation: id(), input: drafts.story.trim(), mode: drafts.mode, pov, after,
       draftStamp: drafts.draftStamps?.[drafts.mode], combinedDraftStamp: combined ? drafts.draftStamps?.writing : undefined };
-    const retired = input.discussion && source.discussionRetirements?.messages.includes(input.discussion);
+    const retired = retiredDiscussion(source, input.discussion);
     await this.runNarrative(source, retired ? { ...input, discussion: undefined, combined: undefined } : input, retired ? '' : combined, Boolean(useRetry));
   }
 
@@ -3090,16 +3127,17 @@ export class Session {
       return;
     }
     const instructions = draft?.text.trim() ?? '';
+    const discussion = retiredDiscussion(source, turn.discussion) ? undefined : turn.discussion;
     const previous = drafts.revisionRetry;
     const enriched = action === 'edit' && this.editAttempts.length > 0;
     const resume = previous?.storyId === source.id && previous.turnId === turn.id && previous.replace === turn.version &&
       previous.action === action && previous.instructions === instructions && previous.input === turn.input &&
-      previous.mode === turn.mode && previous.pov === turn.pov && previous.discussion === turn.discussion &&
+      previous.mode === turn.mode && previous.pov === turn.pov && previous.discussion === discussion &&
       Boolean(previous.enriched) === enriched && (!enriched ||
         (this.editRetry?.operation === previous.operation && this.editRetry.epoch === this.editEpoch));
     const revision: RevisionCapture = {
       storyId: source.id, turnId: turn.id, replace: turn.version, operation: resume ? previous.operation : id(),
-      input: turn.input, mode: turn.mode, pov: turn.pov, discussion: turn.discussion, action, instructions, draftStamp: draft?.stamp,
+      input: turn.input, mode: turn.mode, pov: turn.pov, discussion, action, instructions, draftStamp: draft?.stamp,
       ...(enriched && { enriched: true as const }),
     };
     await this.runNarrative(source, revision, '', false);
@@ -3577,9 +3615,9 @@ export class Session {
   }
 
   postStatus(turn: Turn) {
-    if (this.terminalPost === turn.version || this.state.source?.discussionRetirements?.posts.includes(turn.version) ||
-        this.state.source?.writing.some(message => message.post === turn.version)) return 'admitted';
     const source = this.state.source;
+    if (this.terminalPost === turn.version || (source && (source.discussionRetirements?.posts.includes(turn.version) || retiredDiscussion(source, turn.discussion))) ||
+        this.state.source?.writing.some(message => message.post === turn.version)) return 'admitted';
     const index = source?.turns.findIndex(item => item.version === turn.version) ?? -1;
     if (index >= 0 && this.state.derived.postReceipts?.some(item =>
       item.version === turn.version && item.predecessor === source?.turns[index - 1]?.version)) return 'admitted';
@@ -3637,7 +3675,8 @@ export class Session {
   private replyRequest(source: Source, workspace: Workspace, reply: Message) {
     const turnIndex = reply.post ? source.turns.findIndex(turn => turn.version === reply.post) : -1;
     const turn = source.turns[turnIndex];
-    const authorId = reply.post ? turn?.discussion : reply.replyTo;
+    const linkedDiscussion = reply.post ? turn?.discussion : reply.replyTo;
+    const authorId = reply.post && retiredDiscussion(source, linkedDiscussion) ? undefined : linkedDiscussion;
     const author = authorId ? byId(source[workspace], authorId) : undefined;
     const input = author && this.discussionInputs.get(author.id);
     const reason = reply.post && !turn ? 'The original passage is no longer retained.'
@@ -3658,25 +3697,32 @@ export class Session {
       (this.replyActionBlocked(workspace) ? 'Retry is unavailable while this discussion is busy or read-only.' : undefined);
   }
 
-  private retryProposals(proposals: Proposal[], source: Source) {
-    const normalize = (value: string) => value.trim().replace(/\s+/gu, ' ').toLowerCase();
-    const known = new Set<string>();
-    const key = (kind: Proposal['kind'], value: string) => kind + '/' + normalize(value);
-    for (const idea of source.ideas) known.add(key('idea', idea.text));
-    for (const fact of source.facts) known.add(key('fact', fact.text));
-    for (const direction of source.directions) known.add(key('next', direction.text));
-    for (const part of source.background ?? []) known.add(key('background-supplement', part.text));
-    for (const receipt of source.receipts) {
-      known.add(key(receipt.proposal.kind, receipt.proposal.text));
-      if (receipt.text) known.add(key(receipt.proposal.kind, receipt.text));
-    }
-    for (const message of [...source.writing, ...source.brainstorm]) {
-      for (const proposal of message.proposals ?? []) known.add(key(proposal.kind, proposal.text));
-    }
+  private retryProposals(proposals: Proposal[], source: Source, reply: Message, setup: boolean) {
+    const decided = source.receipts.map(receipt => receipt.proposal);
+    const otherCards = [...source.writing, ...source.brainstorm].filter(message => message.id !== reply.id)
+      .flatMap(message => message.proposals ?? []);
+    const known = [...decided, ...otherCards, ...reply.undoneIdeas ?? []];
+    const includesText = (items: { text: string }[] | undefined, proposal: Proposal) =>
+      items?.some(item => normalizedProposalText(item.text) === normalizedProposalText(proposal.text));
+    const retained = (proposal: Proposal) => {
+      if (proposal.kind === 'idea') {
+        return !proposal.target && !proposal.replaces && !proposal.timingReview && source.ideas.some(idea =>
+          sameIdeaWording(idea, proposal) && idea.state === proposal.state &&
+          (idea.duration ?? 'permanent') === (proposal.duration ?? 'few-turns') &&
+          same(timingIntent(idea.timing), timingIntent(proposal.timing)) && same(idea.timing?.origin, proposal.basis?.scene));
+      }
+      if (proposal.kind === 'fact') return includesText(source.facts, proposal);
+      if (proposal.kind === 'next') return includesText(source.directions, proposal);
+      if (proposal.kind === 'background-supplement') return includesText(source.background, proposal);
+      if (proposal.kind === 'foundation' || proposal.kind === 'opening') {
+        return replaceUnique(source[proposal.kind], proposal.before, proposal.text) === source[proposal.kind] ||
+          setup && includesText([...reply.proposals ?? [], ...decided].filter(item => item.kind === proposal.kind), proposal);
+      }
+      return false;
+    };
     return proposals.filter(proposal => {
-      const signature = key(proposal.kind, proposal.text);
-      if (known.has(signature)) return false;
-      known.add(signature);
+      if (retained(proposal) || known.some(item => sameProposalIntent(item, proposal))) return false;
+      known.push(proposal);
       return true;
     });
   }
@@ -3716,7 +3762,8 @@ export class Session {
       const { value: decoded, trace: accepted } = await this.invokeStructured(call, chain, promptSource, (response, key, messages, trace) => {
         const decoded = replyFor(call.adaptationDiscussion ? { ...response, ideas: [], changes: [] } : response,
           key, task, current!, author, messages, trace, undefined, true);
-        const proposals = this.retryProposals(decoded.proposals, current!);
+        const withBasis = decoded.proposals.map(proposal => proposal.kind === 'idea' && relativeTiming(proposal.timing) ? { ...proposal, basis } : proposal);
+        const proposals = this.retryProposals(withBasis, current!, reply, setup);
         if (setup && (!proposals.some(item => item.kind === 'foundation') || !proposals.some(item => item.kind === 'opening'))) {
           throw new ResponseValidationError('Coauthor did not supply a fresh setup pair', [
             { field: 'changes', problem: 'A fresh Foundation and Opening pair is missing.', expected: 'Return both proposals with fresh wording.' },
@@ -3735,7 +3782,7 @@ export class Session {
         if (decoded.importance !== undefined) trace.returnedImportance = this.diagnostics.clean(JSON.stringify(decoded.importance), this.providerSecrets);
       }
       const applied = reply.proposals?.filter(proposal => byId(current!.receipts, proposal.id)) ?? [];
-      const proposals = decoded.proposals.map(proposal => proposal.kind === 'idea' && relativeTiming(proposal.timing) ? { ...proposal, basis } : proposal);
+      const proposals = decoded.proposals;
       // The portable proposal envelope allows at most four cards per reply.
       // Older receipts remain independently authoritative if all slots are used.
       const replacement: Message = { ...reply, text: decoded.text, proposals: [...applied.slice(0, 4 - proposals.length), ...proposals],
@@ -3745,6 +3792,7 @@ export class Session {
         let next = value;
         if (workspace === 'brainstorm') for (const idea of proposals) {
           if (idea.kind !== 'idea' || idea.role || idea.target || idea.state === 'done' ||
+              next.ideas.some(saved => sameIdeaWording(saved, idea)) ||
               proposalPresentation(idea, next, this.state.derived).command.action === 'review') continue;
           try { next = this.receipt(next, idea, 'accepted', 'later', undefined, latest(current!.turns)?.version); }
           catch { /* An ineligible idea remains available for review. */ }
@@ -3752,6 +3800,7 @@ export class Session {
         return { ...next, [workspace]: replaceItem(next[workspace], replacement) };
       }, { scope, guard: () => call.valid() && this.discussionInputCurrent(author, input) });
       trace.outcome = 'admitted';
+      if (reply.post && this.observation?.scope === scope && this.observation.version === reply.post) this.clearObservation('expired');
       trace.after = 'replacement saved';
       return true;
     } catch (error) {
@@ -3793,8 +3842,10 @@ export class Session {
           !later.slice(index + 1).some(next => next.kind === 'summary' && same(next.anchor, row.anchor)));
         const messages = [...removed, ...epochs].map(item => item.id);
         const retired = new Set(messages);
+        const recoverableTurns = workspace === 'writing' ? [...source.turns, ...this.rolledBack.get(scope)?.turns ?? [],
+          ...(this.state.drafts.removed ? [this.state.drafts.removed.turn] : [])] : [];
         retiredPosts = [...removed.flatMap(item => item.post ? [item.post] : []),
-          ...(workspace === 'writing' ? source.turns.flatMap(turn => turn.discussion && retired.has(turn.discussion) ? [turn.version] : []) : [])];
+          ...recoverableTurns.flatMap(turn => turn.discussion && retired.has(turn.discussion) ? [turn.version] : [])];
         return retainedConversation(source, { messages, posts: [...new Set(retiredPosts)] });
       }, { scope, guard });
       if (this.observation?.scope === scope && retiredPosts.includes(this.observation.version)) this.clearObservation('expired');
@@ -4433,6 +4484,8 @@ export class Session {
     const retained = new Set(source.turns.map(turn => turn.version));
     const removed = this.removedTurnRecovery?.turn;
     return (this.earlierReactions.get(source.id) ?? []).filter(message => !retained.has(message.post!) &&
+      !source.discussionRetirements?.posts.includes(message.post!) &&
+      !retiredDiscussion(source, message.id) && !retiredDiscussion(source, message.replyTo) &&
       (!removed || message.turnId !== removed.id));
   }
 
@@ -4499,7 +4552,7 @@ export class Session {
     const guard = () => !this.closing && this.state.source?.id === scope && this.state.drafts.removed === removal;
     try {
       await this.settled();
-      await this.saveSource(value => restoreLatest(value, removal), { scope, guard });
+      await this.saveSource(value => this.retireRecoveredPosts(restoreLatest(value, removal), [removal.turn]), { scope, guard });
       if (guard()) {
         await this.continuity.forgetRevision(scope, removal.turn.id);
         await this.checkpointRecovery({ removed: undefined });
@@ -4510,6 +4563,11 @@ export class Session {
       this.resumeDriveRefresh();
       this.schedule();
     }
+  }
+
+  private retireRecoveredPosts(source: Source, turns: Turn[]) {
+    const posts = turns.filter(turn => retiredDiscussion(source, turn.discussion)).map(turn => turn.version);
+    return posts.length ? retainedConversation(source, { messages: [], posts }) : source;
   }
 
   async restore() {
@@ -4523,7 +4581,9 @@ export class Session {
         const changed = new Set(recovery.receipts.filter(receipt => !same(byId(source.receipts, receipt.id), receipt)).map(receipt => receipt.id));
         const writing = restoreRows(source.writing, recovery.order, recovery.writing.map(message => changed.size && message.proposals
           ? { ...message, proposals: message.proposals.filter(proposal => !changed.has(proposal.id)) } : message));
-        return { ...source, writing, turns: [...source.turns, ...recovery.turns], released: [...source.released, ...recovery.released] };
+        return this.retireRecoveredPosts({
+          ...source, writing, turns: [...source.turns, ...recovery.turns], released: [...source.released, ...recovery.released],
+        }, recovery.turns);
       }, { scope, guard });
       this.rolledBack.delete(scope);
       this.emit();

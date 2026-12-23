@@ -49,11 +49,12 @@ const ideaFields = z.object({ id: tag, text, state, proposal: tag.optional(), so
   role: z.literal('director').optional(), pendingReview: z.literal(true).optional(), replaces: replacement.nullable().optional(), replacedBy: tag.optional() });
 const idea = ideaFields.extend({ swap: z.object({ predecessor: ideaFields, retiredRevision: tag, successorRevision: tag }).optional() });
 const backgroundChange = z.object({ id: tag, text, basis });
-const proposal = z.discriminatedUnion('kind', [
-  z.object({ id: tag, kind: z.literal('idea'), text, target: tag.optional(), before: text.optional(), beforeState: state.optional(), state, ideaType, beforeRevision: tag.optional(),
+const ideaProposal = z.object({ id: tag, kind: z.literal('idea'), text, target: tag.optional(), before: text.optional(), beforeState: state.optional(), state, ideaType, beforeRevision: tag.optional(),
     timing: timingChoice.optional(), timingReview: z.literal(true).optional(), planRevision: tag.optional(),
     basis: z.object({ scene: sceneLink, end: scenePosition }).optional(), duration: z.enum(['few-turns', 'scene', 'permanent']).optional(),
-    role: z.literal('director').optional(), replaces: replacement.optional() }),
+    role: z.literal('director').optional(), replaces: replacement.optional() });
+const proposal = z.discriminatedUnion('kind', [
+  ideaProposal,
   z.object({ id: tag, kind: z.literal('foundation'), text, before: text }),
   z.object({ id: tag, kind: z.literal('opening'), text, before: text }),
   z.object({ id: tag, kind: z.literal('fact'), text }),
@@ -64,7 +65,7 @@ const proposal = z.discriminatedUnion('kind', [
 ]);
 const message = z.object({ id: tag, kind: z.enum(['author', 'partner', 'epoch', 'summary', 'imported']), text, at: z.number(),
   anchor: anchor.optional(), post: tag.optional(), proposals: z.array(proposal).max(4).optional(),
-  idea: tag.optional(), revision: text.optional(), replyTo: tag.optional(), turnId: tag.optional(),
+  undoneIdeas: z.array(ideaProposal).optional(), idea: tag.optional(), revision: text.optional(), replyTo: tag.optional(), turnId: tag.optional(),
   discussionSource: z.enum(['brief', 'adaptation', 'scene']).optional() });
 const sceneCut = z.object({ id: tag, ref: z.string().regex(/^(?:s\d+)?p\d+$/u).max(20).optional(),
   position: scenePosition, title: z.string().max(100).optional(), previousTitle: z.string().max(100).optional(),
