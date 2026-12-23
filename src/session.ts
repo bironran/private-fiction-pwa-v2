@@ -30,7 +30,7 @@ import { CustomAuthorization } from './customAuthorization';
 import { completeClosingDelimiters, decodeObject, formattingRepairSystem, formattingTokens, preservesFormatting, ResponseValidationError, type ValidationIssue } from './responseJson';
 import { packet, projectSuggestionRequest, type EditAttempt, type EditorialRequest, type Prompt } from './prompts';
 import { decodeInstructionAdvice, instructionAnalysisPacket, reviewReadError } from './instructionAnalysis';
-import { resolveSystemPromptVersion, savedWritingInstructions, usesCharacterGuidance, type SystemPromptVersion } from './writingPrompts';
+import { narrativeStyleVersion, resolveSystemPromptVersion, savedWritingInstructions, usesCharacterGuidance, type SystemPromptVersion } from './writingPrompts';
 import { normalizeNarrativeStyle, supportsNarrativeStyle, type NarrativeStyle } from './narrativeStyle';
 import { activityKey, activityRebuildLimit, derivedKey, draftKey, globalsKey, sourceKey, type Mutation, Repository } from './repository';
 import { SaveQueue } from './saveQueue';
@@ -3639,7 +3639,8 @@ export class Session {
       const current = this.state.source!;
       const basis = proposalBasis(current, this.state.derived);
       const writingSetup = task === 'brainstorm' && current.kind === 'project' && author.text === projectSuggestionRequest;
-      const promptSource = writingSetup ? { ...current, narrativeStyle: source.narrativeStyle } : current;
+      const captureStyle = writingSetup || call.systemPromptVersion === narrativeStyleVersion;
+      const promptSource = captureStyle ? { ...current, narrativeStyle: source.narrativeStyle } : current;
       const { value: decoded, trace: accepted } = await this.invokeStructured(call, author.operation ?? author.id, promptSource,
         (response, key, prompt, trace) => replyFor(call.adaptationDiscussion ? { ...response, ideas: [], changes: [] } : response, key, task, current, author, prompt, trace), author,
         reference ? { title: reference.title, ...sceneExcerpt(reference) } : undefined);
@@ -3675,6 +3676,19 @@ export class Session {
       this.finish(call);
       this.schedule();
     }
+  }
+
+  get planningStarter() {
+    if (this.systemPromptVersion !== narrativeStyleVersion || !this.state.source || this.state.drafts.brainstorm ||
+      this.discussingCandidate || this.discussingAdaptation) return;
+    return 'Find something in this story worth developing. Show me one way it could matter.';
+  }
+
+  askWhatStandsOut(scope: string) {
+    const request = this.planningStarter;
+    if (!request || this.state.source?.id !== scope || this.readOnly || this.closed || this.closing ||
+      this.navigating || this.busy('brainstorm') || this.busy('summary')) return;
+    return this.discuss('brainstorm', undefined, undefined, request);
   }
 
   suggestProject() {

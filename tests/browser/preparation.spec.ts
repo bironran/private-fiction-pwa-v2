@@ -280,3 +280,95 @@ test('generator style review preserves title and copy choices through the style 
   await review.getByRole('button', { name: 'Create independent story' }).click();
   await expect(titles(page)).toHaveText('Independent workshop');
 });
+
+for (const kind of ['generator', 'story'] as const) {
+  test('one planning question with no layout shift in ' + kind, async ({ page }) => {
+    await page.setViewportSize({ width: kind === 'generator' ? 320 : 1200, height: 820 });
+    await page.emulateMedia({ colorScheme: kind === 'generator' ? 'dark' : 'light' });
+    const question = 'Find something in this story worth developing. Show me one way it could matter.';
+    const premise = 'The mail boat visits each island in summer.';
+    const refusal = 'No crockery. She recognizes each engine by sound.';
+    const opening = 'The mail boat put in after the tide turned.';
+    const requests: { system: string; user: Record<string, unknown> }[] = [];
+    await page.route(/^https?:\/\/(?!127\.0\.0\.1:4197\/)/u, async route => {
+      if (route.request().url() !== 'https://api.venice.ai/api/v1/chat/completions') return route.abort();
+      const { messages } = route.request().postDataJSON();
+      const system = messages[0].content;
+      const user = JSON.parse(messages[1].content);
+      const names = system.startsWith('Extract only');
+      if (!names) requests.push({ system, user });
+      const content = JSON.stringify(names ? { characters: [] } : {
+        reply: user.currentAuthor === premise ? 'The islanders could leave tea on the landings.'
+          : user.currentAuthor === refusal ? 'She could recognize the boat before it clears the headland.'
+            : 'Give the boat a shelf for borrowed cups.',
+      });
+      return route.fulfill({ json: { choices: [{ message: { content }, finish_reason: 'stop' }] } });
+    });
+    await vault(page, true);
+    await page.getByLabel('App menu').click();
+    await button(page, 'Settings').click();
+    await page.getByRole('combobox', { name: 'System prompt version' }).selectOption('2.3');
+    await button(page, 'Save settings').click();
+    await create(page, 'June mail', kind);
+    const starter = button(page, 'What stands out?');
+    if (kind === 'generator') {
+      await dialog(page, 'Prepare your story').getByRole('button', { name: 'Discuss with Coauthor' }).click();
+    } else {
+      await dialog(page, 'Make it your story').getByRole('button', { name: 'Start writing' }).click();
+      await expect(starter).toHaveCount(0);
+      await button(page, 'Add passage').click();
+      const add = dialog(page, 'Add passage');
+      await add.locator('textarea').fill(opening);
+      await button(page, 'Save passage').click();
+      await expect(add).toBeHidden();
+      await button(page, 'Brainstorm').click();
+    }
+    await expect(starter).toBeVisible();
+    const before = await geometry(page);
+    const draftBox = page.getByRole('textbox', { name: 'Brainstorm draft' });
+    await draftBox.fill('Keep me');
+    await expect(starter).toHaveCount(0);
+    await expect(draftBox).toHaveValue('Keep me');
+    expect(await geometry(page)).toEqual(before);
+    expect(requests).toEqual([]);
+    const pane = page.getByRole('region', { name: 'Brainstorm Coauthor' });
+    if (kind === 'generator') {
+      await draftBox.fill(premise);
+      await button(page, 'Discuss').click();
+      await expect(pane.getByText('The islanders could leave tea on the landings.', { exact: true })).toBeVisible();
+      expect(requests.map(call => call.user.currentAuthor)).toEqual([premise]);
+      expect(requests[0].system).toContain('Connect a premise detail');
+    } else {
+      await draftBox.fill('');
+    }
+    await starter.focus();
+    await page.keyboard.press('Enter');
+    await expect(pane.getByText('Give the boat a shelf for borrowed cups.', { exact: true })).toBeVisible();
+    await expect(pane.getByText(question, { exact: true })).toHaveCount(1);
+    const sent = requests.at(-1)!;
+    expect(sent.user.currentAuthor).toBe(question);
+    expect(sent.system).toContain('Answer the request first.');
+    expect(sent.system).toContain('Respect ownership and refusals.');
+    if (kind === 'story') {
+      expect(requests.map(call => call.user.currentAuthor)).toEqual([question]);
+      expect(sent.system).toContain('Check the latest action and who knows what');
+      expect(JSON.stringify(sent.user)).toContain(opening);
+    }
+    await expect(draftBox).toHaveValue('');
+    expect(await geometry(page)).toEqual(before);
+    for (const width of [320, 390, 840, 1200]) {
+      await page.setViewportSize({ width, height: 820 });
+      await expect(starter).toBeInViewport({ ratio: 1 });
+      expect(await starter.evaluate(el => {
+        const r = el.getBoundingClientRect(), row = el.parentElement!.getBoundingClientRect();
+        return (innerWidth > 760 || r.height >= 44) && r.top >= row.top - 1 && r.bottom <= row.bottom + 1;
+      })).toBe(true);
+    }
+    await draftBox.fill(refusal);
+    await button(page, 'Discuss').click();
+    await expect(pane.getByText('She could recognize the boat before it clears the headland.', { exact: true })).toBeVisible();
+    expect(requests.map(call => call.user.currentAuthor)).toEqual(kind === 'generator' ? [premise, question, refusal] : [question, refusal]);
+    expect(JSON.stringify(requests.at(-1)?.user.workingDiscussion)).toContain('borrowed cups');
+    await expect(pane.getByRole('button', { name: 'Accept memory change' })).toHaveCount(0);
+  });
+}

@@ -491,3 +491,133 @@ test('an in-flight request keeps its captured style and a cancelled reply leaves
     db.db.close();
   }
 });
+
+test('the planning starter preserves drafts and retries one visible author message after cancellation', async () => {
+  const db = await LocalDatabase.open(id());
+  const repo = await Repository.create(db, 'synthetic planning starter');
+  const sent: Prompt[] = [];
+  let started!: () => void;
+  let respond!: (value: string) => void;
+  const dispatched = new Promise<void>(resolve => { started = resolve; });
+  const pending = new Promise<string>(resolve => { respond = resolve; });
+  const session = new Session(repo, await repo.globals(), await repo.read<Activity>(activityKey), async options => {
+    if (options.task === 'foundation') return '{"characters":[]}';
+    expect(options.task).toBe('brainstorm');
+    sent.push(options.messages);
+    if (sent.length === 1) {
+      started();
+      return pending;
+    }
+    return JSON.stringify({ reply: 'One village could keep a ledger of borrowed saucers.' });
+  });
+  try {
+    await session.settings({ ...settings, model, systemPromptVersion: '2.2', keys: { venice: 'synthetic-planning-key' } });
+    await session.create('The post boat', 'story');
+    const scope = session.snapshot.source!.id;
+    expect(session.planningStarter).toBeUndefined();
+    await session.settings({ ...session.snapshot.globals.settings, systemPromptVersion: '2.3' });
+    const text = session.planningStarter;
+    expect(text).toBe('Find something in this story worth developing. Show me one way it could matter.');
+    session.draft('story', 'Do not send this prose.');
+    session.draft('writing', 'Do not send this discussion.');
+    session.draft('brainstorm', ' ');
+    expect(session.planningStarter).toBeUndefined();
+    expect(await session.askWhatStandsOut(scope)).toBeFalsy();
+    session.draft('brainstorm', '');
+    expect(await session.askWhatStandsOut('stale')).toBeFalsy();
+    session.discussBackground('synthetic-brief-candidate');
+    session.draft('brainstorm', '');
+    expect(session.planningStarter).toBeUndefined();
+    expect(await session.askWhatStandsOut(scope)).toBeFalsy();
+    session.leaveBackground();
+    expect(sent).toHaveLength(0);
+    const first = session.askWhatStandsOut(scope);
+    const duplicate = session.askWhatStandsOut(scope);
+    session.draft('brainstorm', 'A new draft');
+    expect(await duplicate).toBeFalsy();
+    await dispatched;
+    session.cancel('brainstorm');
+    respond('{"reply":"This response arrived after cancellation."}');
+    expect(await first).toBeFalsy();
+    const interrupted = (await repo.source(scope)).brainstorm;
+    expect(interrupted.filter(message => message.kind === 'partner')).toHaveLength(0);
+    expect(await session.discuss('brainstorm', undefined, interrupted.find(message => message.kind === 'author')!)).toBe(true);
+    expect(sent).toHaveLength(2);
+    expect(JSON.parse(sent[0][1].content).currentAuthor).toBe(text);
+    expect(JSON.stringify(sent[0])).not.toMatch(/Do not send|A new draft/);
+    const saved = await repo.source(scope);
+    const authors = saved.brainstorm.filter(message => message.kind === 'author');
+    expect(authors.map(message => message.text)).toEqual([text]);
+    expect(saved.brainstorm.filter(message => message.replyTo === authors[0].id)).toHaveLength(1);
+    expect(saved.ideas).toHaveLength(0);
+    expect(saved.turns).toHaveLength(0);
+    expect(saved.writing).toHaveLength(0);
+    expect(saved.foundation).toBe('');
+    expect(session.snapshot.drafts).toMatchObject({
+      story: 'Do not send this prose.', writing: 'Do not send this discussion.', brainstorm: 'A new draft',
+    });
+  } finally {
+    respond('');
+    await session.lock();
+    db.db.close();
+  }
+});
+
+test('the conversational hint counts before Background allocation and overflow', () => {
+  const source = newSource('Island ferry', 'story', settings);
+  source.narrativeStyle = { profiles: narrativeProfiles.map(profile => profile.id) };
+  const question = { id: 'ask', text: 'What can we do with the ferry?', kind: 'author' as const, at: 2 };
+  const build = (backgroundBudget: number) => packet('brainstorm', source, emptyDerived(), undefined, question, undefined,
+    { systemPromptVersion: '2.3', model, backgroundBudget });
+  const size = requestTokens(JSON.stringify(build(40_000).messages));
+  expect(() => build(size + 79)).toThrow(/context budget|request budget/);
+  source.background = [newBackgroundPart('Timetable', 'Two boats berth after dark. '.repeat(3000), 'paste')];
+  const result = build(size + 3000);
+  expect(result.messages[0].content).toContain('In open exploration,');
+  expect(JSON.parse(result.messages[1].content).currentAuthor).toBe(question.text);
+  expect(requestTokens(JSON.stringify(result.messages))).toBeLessThanOrEqual(size + 3000);
+  expect(result.omitted.length).toBeGreaterThan(0);
+});
+
+test('planning stays separate and standalone Discuss reaches Writing by its existing transcript only', async () => {
+  const db = await LocalDatabase.open(id());
+  const repo = await Repository.create(db, 'synthetic conversation boundaries');
+  const calls: { task: string; messages: Prompt }[] = [];
+  const session = new Session(repo, await repo.globals(), await repo.read<Activity>(activityKey), async options => {
+    if (options.task === 'foundation') return '{"characters":[]}';
+    calls.push({ task: options.task, messages: options.messages });
+    if (options.task === 'brainstorm') return JSON.stringify({ reply: 'Perhaps the baker collects saucers.',
+      ideas: [{ text: 'A visit to the baker.', type: 'scene', target: null }] });
+    if (options.task === 'discuss') return JSON.stringify({ reply: 'The empty hook could be a good place to start.',
+      ideas: [{ text: 'The boat returns in fog.', type: 'scene', target: null }] });
+    return '{"reply":"","characters":[]}';
+  });
+  try {
+    await session.settings({ ...settings, model, systemPromptVersion: '2.3', keys: { venice: 'synthetic-conversation-key' } });
+    await session.create('Island post', 'story');
+    const scope = session.snapshot.source!.id;
+    session.draft('brainstorm', 'What might go on in this village?');
+    expect(await session.discuss('brainstorm')).toBe(true);
+    const planned = await repo.source(scope);
+    expect(planned.ideas).toMatchObject([{ text: 'A visit to the baker.', state: 'later' }]);
+    session.draft('story', 'I tie up the boat.');
+    session.draft('writing', 'Where could we begin?');
+    expect(await session.discuss('writing')).toBe(true);
+    expect(session.snapshot.drafts.story).toBe('I tie up the boat.');
+    expect(calls.map(call => call.task)).toEqual(['brainstorm', 'discuss']);
+    expect(calls[1].messages[0].content).toContain('In open exploration,');
+    expect(calls[1].messages[1].content).not.toContain('collects saucers');
+    const saved = await repo.source(scope);
+    expect(saved.ideas).toEqual(planned.ideas);
+    expect(saved.writing.at(-1)?.proposals).toMatchObject([{ kind: 'idea', text: 'The boat returns in fog.' }]);
+    expect(saved.turns).toEqual([]);
+    const [system, user] = packet('narrative', saved, session.snapshot.derived, { ...tinyAction, input: session.snapshot.drafts.story, pov: '' },
+      undefined, undefined, { systemPromptVersion: '2.3', model }).messages;
+    expect(system.content).not.toContain('In open exploration,');
+    expect(JSON.parse(user.content).recentCreativeDiscussion.at(-1).text).toContain('empty hook');
+    expect(user.content).not.toMatch(/collects saucers|returns in fog/);
+  } finally {
+    await session.lock();
+    db.db.close();
+  }
+});

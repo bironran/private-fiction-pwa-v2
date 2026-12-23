@@ -453,6 +453,7 @@ export function ConversationPane({ session, source, active, open, workspace, jum
     messages.slice(messages.findLastIndex(message => message.kind === 'summary') + 1).some(message => message.kind === 'partner');
   const task = brainstorm ? 'brainstorm' : 'discuss';
   const input = drafts[workspace];
+  const starter = brainstorm ? session.planningStarter : undefined;
   const canSummarize = brainstorm && !generator && !input.trim();
   const busySummary = brainstorm && session.busy('summary');
   const generatorSummary = generator ? discussionSummary(source, derived, busySummary, !!session.snapshot.summaryFailed) : undefined;
@@ -611,7 +612,12 @@ export function ConversationPane({ session, source, active, open, workspace, jum
       {summary && <SummaryEditor session={session} candidate={summary} current={summaryCurrent} busy={busySummary} />}
     </Reading>
     <form className="composer" onSubmit={event => { event.preventDefault(); void session.discuss(workspace); }}>
-      <div className="composer-tools"><strong className="accent truncate">Discuss with Coauthor</strong></div>
+      <div className="composer-tools">
+        <strong className="accent truncate">Discuss with Coauthor</strong>
+        {starter && <button type="button" className="preparation-link planning-starter" title={'Send to Coauthor — ' + starter}
+          disabled={session.readOnly || session.busy(task) || busySummary}
+          onClick={() => void session.askWhatStandsOut(source.id)}>What stands out?</button>}
+      </div>
       <textarea name={brainstorm ? 'brainstorm-draft' : 'writing-coauthor-draft'} className={inputClass} aria-label={brainstorm ? 'Brainstorm draft' : 'Writing Coauthor draft'} readOnly={session.readOnly} value={input}
         placeholder={brainstorm ? 'Explore. Ordinary ideas save automatically. Accept a summary for Writing…'
           : 'Discuss the story or guide the next reply. Review ideas here…'} onChange={event => session.draft(workspace, event.target.value)} onKeyDown={shortcuts} />
