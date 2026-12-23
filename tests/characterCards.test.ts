@@ -175,7 +175,9 @@ test('admits an existing import atomically, fences stale fields, and preserves o
   expect(await session.saveCharacterImport(original, plan)).toContain('Foundation edits');
   expect(session.materialInput('foundation')).toBe('Unsaved author draft');
   session.editMaterial('foundation', original.foundation);
-  const failed = vi.spyOn(repo, 'update').mockRejectedValueOnce(new DOMException('synthetic quota', 'QuotaExceededError'));
+  const update = repo.update.bind(repo);
+  const failed = vi.spyOn(repo, 'update').mockImplementation((key, operations) =>
+    key === `2.1/${original.id}` ? Promise.reject(new DOMException('synthetic quota', 'QuotaExceededError')) : update(key, operations));
   expect(await session.saveCharacterImport(original, plan)).toContain('storage limit');
   failed.mockRestore();
   expect(await repo.source(original.id)).toEqual(original);

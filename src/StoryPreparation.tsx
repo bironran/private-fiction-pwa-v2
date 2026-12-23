@@ -1,4 +1,6 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { coverageLabel, omittedReviewRange, type ReviewRange } from './planning';
+import { RememberedDetails } from './PlanningReview';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { backgroundStatus } from './BackgroundPane';
 import type { Source } from './domain';
 import { Icon, type IconName } from './Icon';
@@ -9,7 +11,7 @@ import { agreementStatus, coauthorStatus, discussionSummary, materialStatus, sam
 import type { Session } from './session';
 import { Dialog } from './ui';
 
-export type ReviewDraft = { title: string; options: StoryCopySelection; source: Source };
+export type ReviewDraft = { acknowledgment?: string; scrollTop?: number; opener?: string; title: string; options: StoryCopySelection; source: Source };
 type SummaryState = ReturnType<typeof discussionSummary>;
 
 export function PreparationRow({ icon, title, status, action, label, include }: {
@@ -32,8 +34,8 @@ export function PreparationRow({ icon, title, status, action, label, include }: 
 function SuggestButton({ session, source, suggest }: { session: Session; source: Source; suggest: () => void }) {
   return <>
     <button type="button" className="primary preparation-primary" disabled={session.readOnly || session.busy('brainstorm') || session.busy('summary')}
-      onClick={suggest}>{source.foundation.trim() || source.opening.trim() ? 'Suggest changes to foundation & opening' : 'Suggest foundation & opening'}</button>
-    {session.snapshot.drafts.brainstorm.trim() && <small className="preparation-note">Suggestions use saved discussion. Your draft stays in the composer.</small>}
+      onClick={suggest}>{source.foundation.trim() || source.opening.trim() ? 'Suggest fresh foundation & opening' : 'Suggest foundation & opening'}</button>
+    {session.snapshot.drafts.brainstorm.trim() && <small className="preparation-note">Uses saved planning and reference material. Earlier drafts and rewrite directions stay out of this request.</small>}
   </>;
 }
 
@@ -93,28 +95,50 @@ export function PrepareStory({ source, session, close, edit, discuss, ideas, sug
   </>;
 }
 
-export function ReviewStory({ source, session, close, edit, draft, change, created }: PreparationProps & {
+export function ReviewStory({ source, session, close, edit: drill, draft, change, created }: PreparationProps & {
   draft: ReviewDraft; change: (value: ReviewDraft) => void; created: () => void;
 }) {
   const [saving, setSaving] = useState(false);
   const [editingStyle, setEditingStyle] = useState(false);
   const [error, setError] = useState('');
   const submitting = useRef(false);
+  const body = useRef<HTMLFormElement>(null);
+  const initialPosition = useRef({ top: draft.scrollTop, opener: draft.opener });
+  useLayoutEffect(() => {
+    if (!body.current) return;
+    const { top, opener } = initialPosition.current;
+    if (top !== undefined) body.current.scrollTop = top;
+    const trigger = [...body.current.querySelectorAll<HTMLButtonElement>('button')].find(button => button.getAttribute('aria-label') === opener);
+    trigger?.focus({ preventScroll: true });
+  }, []);
+  const edit = (panel: Panel) => {
+    const opener = document.activeElement?.getAttribute('aria-label') ?? undefined;
+    change({ ...draft, opener, scrollTop: body.current?.scrollTop });
+    drill(panel);
+  };
   const { options } = draft;
+  const local = session.savedVersionAcknowledgment(options);
+  const needsAcknowledgment = local && local.token !== draft.acknowledgment;
+  const reviewedGroups = [
+    ...source.brainstorm.flatMap(row => row.detailReview?.rows ?? []),
+    ...(!source.brainstorm.some(row => row.id === session.snapshot.derived.summary?.id)
+      ? session.snapshot.derived.summary?.detailReview?.rows ?? [] : []),
+  ];
+  const pendingDetails = reviewedGroups.filter(row => !source.receipts.some(receipt => receipt.id === row.id)).length;
   const summary = discussionSummary(source, session.snapshot.derived, session.busy('summary'), !!session.snapshot.summaryFailed);
   const conflict = !!session.snapshot.driveConflicts[`2.1/${source.id}`];
   const changed = !sameReviewedGeneratorMaterial(source, draft.source, options);
   const include = (field: keyof StoryCopySelection, label: string, disabled = false) => ({
     label, checked: options[field] !== false, disabled: disabled || saving,
-    change: (value: boolean) => change({ ...draft, options: { ...options, [field]: value } }),
+    change: (value: boolean) => change({ ...draft, acknowledgment: undefined, options: { ...options, [field]: value } }),
   });
   async function create() {
-    if (submitting.current || !draft.title.trim() || session.readOnly || conflict || changed) return;
+    if (submitting.current || !draft.title.trim() || session.readOnly || conflict || changed || needsAcknowledgment) return;
     submitting.current = true;
     setSaving(true);
     setError('');
     try {
-      if (await session.copy(draft.title, 'story', undefined, options, draft.source)) created();
+      if (await session.copy(draft.title, 'story', undefined, options, draft.source, draft.acknowledgment)) created();
       else setError(session.snapshot.error || 'The story could not be created. Try again.');
     } finally { submitting.current = false; setSaving(false); }
   }
@@ -126,7 +150,7 @@ export function ReviewStory({ source, session, close, edit, draft, change, creat
   if (conflict) notice = 'Resolve the generator’s saved versions before creating a story.';
   if (error) notice = error;
   return <><Dialog title="Review & create story" className="preparation-sheet" close={() => { if (!submitting.current) close(); }}>
-    <form id="review-story-form" className="preparation-body" onSubmit={event => { event.preventDefault(); void create(); }}>
+    <form ref={body} id="review-story-form" className="preparation-body" onSubmit={event => { event.preventDefault(); void create(); }}>
       <label>Title<input name="title" value={draft.title} maxLength={180} required disabled={saving}
         onChange={event => change({ ...draft, title: event.target.value })} /></label>
       <p className="preparation-note">Edits here update the generator. Creation copies its saved material.</p>
@@ -140,7 +164,17 @@ export function ReviewStory({ source, session, close, edit, draft, change, creat
       <PreparationRow icon="pencil" title="Opening" status={`${materialStatus(source, 'opening', session.materialInput('opening'))}${options.opening ? '' : ' · Excluded from the copy'}`}
         label="Review" include={include('opening', 'Include the opening')} action={() => edit({ kind: 'opening-editor' })} />
       <PreparationRow icon="users" title="Coauthor" status={coauthorStatus(source)} label="Configure" action={() => edit({ kind: 'personality' })} />
+      {local && <section className="card">
+        <strong>Unsaved edits to {local.fields.join(' and ')}</strong>
+        {local.fields.map(field => <div key={field}><small>Saved {field}</small><p>{source[field].slice(0, 240) || 'Empty'}</p>
+          <button type="button" onClick={() => edit({ kind: field === 'foundation' ? 'foundation' : 'opening-editor' })}>Review {field} edits</button>
+        </div>)}
+        {needsAcknowledgment ? <button type="button" className="outline" onClick={() => change({ ...draft, acknowledgment: local.token })}>Use saved version</button>
+          : <p role="status">Creation will use the saved version. Your edits will stay with the generator.</p>}
+      </section>}
       <h3 className="eyebrow">Additional material</h3>
+      <PreparationRow icon="book" title="Remembered details" status={`${source.facts.length} saved · ${pendingDetails} to review`}
+        action={() => edit({ kind: 'remembered-review' })} />
       <PreparationRow icon="book" title="Background & Brief" status={options.background ? background : `Excluded from the copy · ${background}`}
         label="Review" include={include('background', 'Include background and its accepted brief')} action={() => edit({ kind: 'references' })} />
       {session.snapshot.sourceCollection && <p className="preparation-note">Original source collection and analysis stay on this device with the generator.</p>}
@@ -160,7 +194,7 @@ export function ReviewStory({ source, session, close, edit, draft, change, creat
         role={error || conflict ? 'alert' : changed || session.readOnly ? 'status' : undefined}>{notice}</small>
       {changed && !conflict && !session.readOnly
         ? <button type="button" className="outline" disabled={saving} onClick={() => { change({ ...draft, source }); setError(''); }}>Review current material</button>
-        : <button form="review-story-form" className="primary" type="submit" disabled={saving || session.readOnly || conflict || !draft.title.trim()}>
+        : <button form="review-story-form" className="primary" type="submit" disabled={saving || session.readOnly || conflict || !draft.title.trim() || !!needsAcknowledgment}>
           {saving ? 'Creating story…' : 'Create independent story'}
         </button>}
     </footer>
@@ -206,21 +240,30 @@ export function QuickStorySetup({ source, session, close, edit }: PreparationPro
   </Dialog>;
 }
 
-export function SummaryEditor({ session, candidate, current, busy, accepted }: {
-  session: Session; candidate: NonNullable<SummaryState['candidate']>; current: boolean; busy: boolean; accepted?: () => void;
+export function SummaryEditor({ session, candidate, current, busy, accepted, reviewOmitted }: {
+  session: Session; candidate: NonNullable<SummaryState['candidate']>; current: boolean; busy: boolean; accepted?: () => void; reviewOmitted?: () => void;
 }) {
   const draft = session.snapshot.drafts.summary;
   const text = draft?.id === candidate.id ? draft.text : candidate.text;
   const [saving, setSaving] = useState(false);
   return <article className="card summary-card">
     <span className="eyebrow accent">{busy ? 'Updating summary…' : current ? 'Current summary · for review' : 'Earlier summary · refresh to accept'}</span>
+    {candidate.coverage && <p className="muted">{coverageLabel(candidate.coverage)}</p>}
+    {!!candidate.coverage?.missing && reviewOmitted && <button type="button" className="preparation-link" onClick={reviewOmitted}>Review omitted discussion</button>}
     <textarea name="brainstorm-summary" aria-label="Review Brainstorm summary" value={text} readOnly={session.readOnly}
       onChange={event => session.editSummary({ id: candidate.id, text: event.target.value.slice(0, 12_000) })} />
-    <button className="primary" type="button" disabled={!current || busy || saving || session.readOnly || !text.trim()}
-      onClick={async () => {
-        setSaving(true);
-        try { if (await session.acceptSummary()) accepted?.(); } finally { setSaving(false); }
-      }}>Accept summary</button>
+    {session.snapshot.source && candidate.detailReview ?
+      <RememberedDetails source={session.snapshot.source} session={session} owner={candidate.id} review={candidate.detailReview}
+        summary={{ disabled: !current || busy || !text.trim(), accept: async selected => {
+          if (await session.acceptSummary(selected)) accepted?.();
+        } }} /> :
+      <button className="primary" type="button" disabled={!current || busy || saving || session.readOnly || !text.trim()}
+        onClick={async () => {
+          setSaving(true);
+          try { if (await session.acceptSummary()) accepted?.(); } finally { setSaving(false); }
+        }}>Accept summary</button>}
+    {draft?.id === candidate.id && draft.text !== candidate.text &&
+      <button type="button" onClick={() => session.discardSummaryEdits()}>Discard summary edits</button>}
     {draft && draft.id !== candidate.id && <details className="compact-card"><summary>Recover earlier summary edits</summary><p>{draft.text}</p>
       <button type="button" disabled={session.readOnly} onClick={() => session.editSummary({ id: candidate.id, text: draft.text })}>Use this text in current summary</button>
     </details>}
@@ -230,7 +273,18 @@ export function SummaryEditor({ session, candidate, current, busy, accepted }: {
 export function DiscussionSummaryReview({ source, session, close }: Pick<PreparationProps, 'source' | 'session' | 'close'>) {
   const busy = session.busy('summary');
   const attempt = useRef<AbortController | undefined>(undefined);
+  const [range, setRange] = useState<ReviewRange>();
   const state = discussionSummary(source, session.snapshot.derived, busy, !!session.snapshot.summaryFailed);
+  const rangeRows = range ? source.brainstorm.slice(source.brainstorm.findIndex(row => row.id === range.first),
+    source.brainstorm.findIndex(row => row.id === range.last) + 1).filter(row => state.uncovered.includes(row)) : [];
+  const launch = (scope?: ReviewRange) => {
+    if (attempt.current && !attempt.current.signal.aborted) return;
+    const controller = new AbortController();
+    attempt.current = controller;
+    void session.summarize(() => !controller.signal.aborted, scope).finally(() => {
+      if (attempt.current === controller) attempt.current = undefined;
+    });
+  };
   useEffect(() => () => {
     if (attempt.current && session.snapshot.source?.id === source.id) {
       attempt.current.abort();
@@ -249,8 +303,25 @@ export function DiscussionSummaryReview({ source, session, close }: Pick<Prepara
       {state.candidate && <SummaryEditor session={session} candidate={state.candidate} current={state.current} busy={busy} accepted={close} />}
       {state.accepted.map((message, index) => <details className="card preparation-detail" key={message.id}>
         <summary>Accepted summary {index + 1}{index + 1 < state.accepted.length ? ' · Earlier context' : ''}</summary>
-        <p>{message.text}</p>
+        <p>{message.text}</p><small>{coverageLabel(message.coverage)}</small>
+        {source.brainstorm.find(row => row.id === message.id)?.detailReview && <RememberedDetails source={source} session={session}
+          owner={message.id} review={source.brainstorm.find(row => row.id === message.id)!.detailReview!} />}
       </details>)}
+      {(state.accepted.length > 0 || Boolean(state.candidate?.coverage?.missing)) && state.uncovered.length > 0 && !range &&
+        <button type="button" className="outline" onClick={() => setRange(omittedReviewRange(source, state.uncovered))}>Review omitted discussion</button>}
+      {range && <section className="card">
+        <h3>Omitted discussion</h3>
+        <p>{rangeRows.length} messages in this range
+          {range.end !== undefined && ` · Characters ${(range.start ?? 0) + 1}–${range.end}`}</p>
+        {state.candidate && session.snapshot.drafts.summary?.id === state.candidate.id &&
+          session.snapshot.drafts.summary.text !== state.candidate.text && <p>Accept or discard the edited summary before starting this range.</p>}
+        {rangeRows.map(row => <p key={row.id}><small>{row.kind === 'author' ? 'You' : 'Coauthor'}</small> {row.text.slice(range.start ?? 0, Math.min(range.end ?? row.text.length, (range.start ?? 0) + 170))}</p>)}
+        <button type="button" onClick={() => setRange(undefined)}>Cancel range review</button>
+        <button type="button" className="primary" disabled={busy || !rangeRows.length || session.readOnly || Boolean(state.candidate &&
+          session.snapshot.drafts.summary?.id === state.candidate.id && session.snapshot.drafts.summary.text !== state.candidate.text)} onClick={() => {
+          launch(range); setRange(undefined);
+        }}>Summarize this range</button>
+      </section>}
     </div>
     <footer className="preparation-footer">
       {busy ? <button className="outline" type="button" onClick={() => {
@@ -258,14 +329,7 @@ export function DiscussionSummaryReview({ source, session, close }: Pick<Prepara
         session.cancel('summary');
       }}>Cancel summary</button> :
         state.canSummarize && <button className="primary" type="button" disabled={session.readOnly || session.busy('brainstorm')}
-          onClick={() => {
-            if (attempt.current && !attempt.current.signal.aborted) return;
-            const controller = new AbortController();
-            attempt.current = controller;
-            void session.summarize(() => !controller.signal.aborted).finally(() => {
-              if (attempt.current === controller) attempt.current = undefined;
-            });
-          }}>
+          onClick={() => launch()}>
           {session.snapshot.summaryFailed ? 'Retry summary' : state.candidate || state.accepted.length ? 'Update summary' : 'Summarize & review'}
         </button>}
       <button type="button" className="preparation-link" onClick={dismiss}>Back</button>

@@ -32,7 +32,7 @@ export type SceneTrace = { stage: 'marker' | 'memory' | 'review'; turn?: number;
   evidence?: SceneCandidateEvidence[]; review?: ReviewEvidence;
   skip?: 'budget' | 'insufficient evidence' | 'author decision' | 'stale' | 'save failed' | 'authority unavailable' | 'overflow' };
 
-export type Trace = { id: string; chain: string; task: DiagnosticTask; stage?: string; attempt?: 'format repair' | 'second chance'; model?: Pick<Model, 'provider' | 'id'>; started: number; providerStarted?: number; providerMs?: number; transport?: AttemptResult; estimatedInput?: number; allowance?: number; actionMs?: number; writingAnchor?: string; first?: number; ms?: number; outcome: string; omitted: string[]; before?: { turns: number; derivedBatches: number; founded: boolean }; request?: unknown; response?: string; after?: string; detail?: string; post?: PostTrace; timing?: TimingReport; scenes?: SceneTrace[]; timingNormalization?: { index: number; code: TimingNormalization }[]; proposalIssues?: ProposalIssue[]; guidance?: GuidanceTrace; returnedImportance?: string; background?: BackgroundCoverage; usage?: Usage };
+export type Trace = { id: string; chain: string; task: DiagnosticTask; stage?: string; attempt?: 'format repair' | 'second chance'; model?: Pick<Model, 'provider' | 'id'>; started: number; providerStarted?: number; providerMs?: number; transport?: AttemptResult; estimatedInput?: number; allowance?: number; actionMs?: number; writingAnchor?: string; first?: number; ms?: number; outcome: string; omitted: string[]; before?: { turns: number; derivedBatches: number; founded: boolean }; request?: unknown; response?: string; after?: string; detail?: string; post?: PostTrace; timing?: TimingReport; scenes?: SceneTrace[]; timingNormalization?: { index: number; code: TimingNormalization }[]; proposalIssues?: ProposalIssue[]; detailIssues?: { index?: number; reason: string }[]; guidance?: GuidanceTrace; returnedImportance?: string; background?: BackgroundCoverage; usage?: Usage };
 
 function decodedContainer(text: string): unknown {
   try {
@@ -198,7 +198,7 @@ export class Diagnostics {
         earlierOmitted: trace.timing.earlierOmitted, timingOnly: trace.timing.timingOnly,
         invalid: trace.timing.invalid, checks: trace.timing.checks, save: trace.timing.save,
       },
-      timingNormalization: trace.timingNormalization, proposalIssues: trace.proposalIssues, guidance: trace.guidance, background: trace.background, usage: trace.usage,
+      timingNormalization: trace.timingNormalization, proposalIssues: trace.proposalIssues, detailIssues: trace.detailIssues, guidance: trace.guidance, background: trace.background, usage: trace.usage,
       ...(content ? { request: trace.request, response: trace.response, detail: trace.detail, returnedImportance: trace.returnedImportance } : {}),
     })), null, 2);
   }

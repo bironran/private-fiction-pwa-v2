@@ -1,3 +1,4 @@
+import { acceptedPlanning, eligiblePlanning, planningWitness, type Coverage, type DetailReview, type DiscussionSpan, type PlanningAction, type ReviewRange } from './planning';
 import type { UsageSummary } from './usageSummary';
 import { remapIdeaTiming, remapTimingLink, resolveSceneLink, sceneAt, type IdeaActivation, type IdeaSwap, type IdeaTiming, type Replacement, type ProposalTiming, type ConditionDecision } from './ideaTiming';
 import type { IdeaOpportunity } from './ideaOpportunities';
@@ -135,7 +136,7 @@ export interface Fact { id: string; text: string; suppresses?: string; suppresse
 export type Proposal =
   | { id: string; kind: 'idea'; text: string; target?: string; before?: string; beforeState?: IdeaState; state: IdeaState; ideaType?: IdeaType; beforeRevision?: string;
       duration?: IdeaDuration; role?: 'director'; replaces?: Replacement } & ProposalTiming
-  | { id: string; kind: 'foundation' | 'opening'; before: string; text: string }
+  | { id: string; kind: 'foundation' | 'opening'; before: string; text: string; whole?: true }
   | { id: string; kind: 'fact' | 'next'; text: string }
   | BackgroundProposal;
 export interface Message {
@@ -152,9 +153,14 @@ export interface Message {
   revision?: string;
   replyTo?: string;
   turnId?: string;
+  planning?: PlanningAction;
+  rewriteDirections?: string;
+  detailReview?: DetailReview;
+  coverage?: Coverage;
   discussionSource?: 'brief' | 'adaptation' | 'scene';
 }
 export interface Receipt { id: string; proposal: Proposal; selection: 'accepted' | 'rejected'; object?: string; text?: string; previous?: Idea; source?: string; document?: { before: string; after: string }
+  reviewFrom?: DiscussionSpan[];
   backgroundUndo?: { revision: string; section?: BriefSection; correction?: BackgroundBrief['corrections'][number]; span?: { start: number; end: number } };
 }
 export interface Direction { id: string; text: string; consumed?: string }
@@ -199,6 +205,12 @@ export function usesSceneAuthority(source: Source) {
     source.writing.some(message => message.proposals?.some(extended)) ||
     source.brainstorm.some(message => message.proposals?.some(extended)) ||
     source.receipts.some(receipt => extended(receipt.proposal));
+}
+
+export function usesPlanningAuthority(source: Source) {
+  return [...source.writing, ...source.brainstorm].some(message => message.planning || message.rewriteDirections ||
+    message.detailReview || message.coverage || message.proposals?.some(item => 'whole' in item && item.whole)) ||
+    source.receipts.some(({ proposal, reviewFrom }) => reviewFrom || 'whole' in proposal && proposal.whole);
 }
 
 export function usesDiscussionAuthority(source: Source) {
@@ -251,11 +263,14 @@ export interface Derived {
   rebuilding?: true; // An unfinished rebuild saved by an earlier version.
   rebuildId?: string; // Identifies the rebuild that initialized this coverage.
   fields?: { foundation: string; characters: string[]; background?: CharacterBackground };
-  summary?: { id: string; revision: string; text: string; anchor: Anchor };
+  summary?: { id: string; revision: string; text: string; anchor: Anchor; coverage?: Coverage; detailReview?: DetailReview; range?: ReviewRange };
 }
 export type ComposerSlot = Mode | Workspace | 'revision';
 export type DraftStamps = Partial<Record<ComposerSlot, string>>;
+export type MaterialField = 'foundation' | 'opening';
+export type MaterialDraft = { text: string; base: string; stamp: string; recovered?: true };
 export interface Drafts {
+  materials?: Partial<Record<MaterialField, MaterialDraft>>;
   draftStamps?: DraftStamps;
   retiredDraftStamps?: DraftStamps;
   usageStats?: UsageSummary;
@@ -362,19 +377,22 @@ export function memoryForPrompt(source: Pick<Source, 'turns' | 'facts'>, derived
   }
   return { notes: notes.filter(note => chosen.has(note.id)), omitted: chosen.size < notes.length };
 }
-export const summaryDiscussion = (source: Pick<Source, 'brainstorm'>) => source.brainstorm.slice(-24);
-export const summaryUsesBackground = (source: Pick<Source, 'brainstorm' | 'background'>) =>
-  Boolean(source.background?.length && summaryDiscussion(source).slice(-6).some(message => /\b(?:background|brief)\b/iu.test(message.text)));
-export function currentSummaryRevision(source: Pick<Source, 'turns' | 'brainstorm' | 'foundation' | 'partnership' | 'facts' | 'background' | 'backgroundBrief'>, derived: Derived) {
+export const summaryDiscussion = (source: Pick<Source, 'kind' | 'brainstorm'>) => eligiblePlanning(source);
+export const summaryUsesBackground = (source: Pick<Source, 'kind' | 'brainstorm' | 'background'>) =>
+  Boolean(source.background?.length && summaryDiscussion(source).some(message => /\b(?:background|brief)\b/iu.test(message.text)));
+export function currentSummaryRevision(source: Omit<Source, 'id'>, derived: Derived, own?: string, omitFoundation = false) {
+  const ownIds = new Set(source.receipts.filter(receipt => receipt.source === own && own && receipt.selection === 'accepted' &&
+    receipt.proposal.kind === 'fact' && source.facts.some(fact => fact.id === receipt.object && fact.text === receipt.text))
+    .map(receipt => receipt.object));
   const turns = new Set(source.turns.map(turn => turn.version));
-  return JSON.stringify([
+  return planningWitness([
     source.turns.slice(-8).map(turn => turn.version),
-    summaryDiscussion(source).map(message => [message.id, message.anchor?.version ? turns.has(message.anchor.version) : null,
-      ...(message.kind === 'partner' && message.revision ? [message.revision] : [])]),
-    source.foundation.slice(0, 16_000), source.partnership.characters, source.facts,
-    memoryForPrompt(source, derived).notes.map(note => [note.id, note.event]),
-    ...(summaryUsesBackground(source) && source.backgroundBrief ? [[source.backgroundBrief.revision,
-      source.background?.map(part => [part.id, part.revision])]] : []),
+    summaryDiscussion(source).filter(message => message.id !== own).map(message => [message.id, message.kind, message.text, message.revision, message.anchor,
+      message.anchor?.version ? turns.has(message.anchor.version) : null]),
+    acceptedPlanning(source).filter(message => message.id !== own).map(message => [message.id, message.revision, message.text, message.coverage]),
+    omitFoundation ? undefined : source.foundation, source.partnership, source.facts.filter(fact => !ownIds.has(fact.id)),
+    memoryForPrompt(source, derived).notes.map(note => [note.id, note.event, note.text]),
+    source.backgroundBrief?.revision, source.background?.map(part => [part.id, part.revision]),
   ]);
 }
 export function ideaInScope(idea: Idea, source: Source, derived: Derived, revisingTurn?: string) {
@@ -474,6 +492,17 @@ export function remapSourceIds(source: Omit<Source, 'id'>, assign = storyIdRemap
     ...message, id: assign(message.id), post: optional(message.post), idea: optional(message.idea), replyTo: optional(message.replyTo),
     turnId: optional(message.turnId),
     operation: undefined,
+    revision: message.kind === 'partner' ? optional(message.revision) : undefined,
+    planning: message.planning && ('origin' in message.planning && message.planning.origin ? {
+      ...message.planning, origin: { message: assign(message.planning.origin.message),
+        revision: optional(message.planning.origin.revision), proposal: assign(message.planning.origin.proposal) },
+    } : message.planning),
+    coverage: message.coverage && { ...message.coverage, via: message.coverage.via.map(assign),
+      direct: message.coverage.direct.map(span => ({ ...span, message: assign(span.message), revision: optional(span.revision) })) },
+    detailReview: message.detailReview && { ...message.detailReview, basis: '', rows: message.detailReview.rows.map(row => ({
+      ...row, id: assign(row.id), compare: optional(row.compare),
+      from: row.from.map(span => ({ ...span, message: assign(span.message), revision: optional(span.revision) })),
+    })) },
     anchor: message.anchor && { ...message.anchor, version: message.anchor.version ? assign(message.anchor.version) : null },
     proposals: message.proposals?.map(remapProposal), undoneIdeas: message.undoneIdeas?.map(remapIdeaProposal),
   });
@@ -496,7 +525,9 @@ export function remapSourceIds(source: Omit<Source, 'id'>, assign = storyIdRemap
       messages: source.discussionRetirements.messages.map(assign), posts: source.discussionRetirements.posts.map(assign),
     } }),
     receipts: source.receipts.map(receipt => ({ ...receipt, id: assign(receipt.id), object: optional(receipt.object),
-      source: optional(receipt.source), backgroundUndo: receipt.backgroundUndo && {
+      source: optional(receipt.source), reviewFrom: receipt.reviewFrom?.map(span => ({
+        ...span, message: assign(span.message), revision: optional(span.revision),
+      })), backgroundUndo: receipt.backgroundUndo && {
         ...receipt.backgroundUndo, revision: assign(receipt.backgroundUndo.revision),
         section: receipt.backgroundUndo.section && {
           ...receipt.backgroundUndo.section, id: assign(receipt.backgroundUndo.section.id),

@@ -1069,3 +1069,17 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
 .narrative-style-controls details, .narrative-style-controls + details { margin-block: 12px; }
 .narrative-style-controls summary, .narrative-style-controls + details summary { cursor: pointer; }
 .narrative-style-preview { white-space: pre-line; overflow-wrap: anywhere; }
+
+.saved-material p, .detail-review-rows p, .detail-review-rows blockquote {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.detail-review-rows {
+  padding-inline-start: 1.5rem;
+}
+.detail-review-rows > li + li {
+  margin-block-start: 1rem;
+}
+.remembered-review textarea {
+  width: 100%;
+}

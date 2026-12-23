@@ -152,7 +152,7 @@ test('generator reads a comprehensive ZIP, admits an editable replay, and reuses
   await expect(preparation.getByRole('button', { name: 'Background & reference' })).toHaveAccessibleDescription(
     /Selected mode · Same characters, new plot.*Saved source analysis.*Reviewed direction · Replay the original story/);
   await screenshot(page, 'desktop-light-prepare');
-  await preparation.getByRole('button', { name: 'Suggest changes to foundation & opening' }).click();
+  await preparation.getByRole('button', { name: 'Suggest fresh foundation & opening' }).click();
   await expect.poll(() => requests.find(request => request.input.currentAuthor === 'Suggest story foundations and opening.')).toBeDefined();
   const setup = requests.find(request => request.input.currentAuthor === 'Suggest story foundations and opening.')!;
   expect(setup.system).toContain('Future source beats are conditional');
@@ -308,7 +308,7 @@ test('Custom intent survives contextual help and reaches the confirmed Automatic
   await page.keyboard.press('Escape');
   await btn(page, 'Continue brainstorming').click();
   await page.getByRole('navigation', { name: 'Panes' }).getByRole('button', { name: 'Memory' }).click();
-  await expect(page.getByLabel('Foundation', { exact: true })).toHaveValue(`Story adaptation · Custom story direction\n${edited}`);
+  await expect(page.getByLabel('Saved Foundation', { exact: true })).toContainText(edited.slice(0, 180));
 });
 
 test('an opening with only forum logistics still recommends reading part of the serial', async ({ page }) => {

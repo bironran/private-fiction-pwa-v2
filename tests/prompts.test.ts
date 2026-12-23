@@ -101,7 +101,7 @@ test('each wire task defines the supplied material and retains its authority bou
   };
   const narrative = request('narrative');
   expect(narrative.user).toMatchObject({ activeIdeas: ['Use the silence.'], currentDiscussion: author.text, nextReply: ['Use a short pause.'], mode: 'instruct',
-    optionalCreativeObservation: 'Maybe a soft echo.', recentCreativeDiscussion: [{ speaker: 'summary' }] });
+    optionalCreativeObservation: 'Maybe a soft echo.', acceptedSummaries: [{ speaker: 'summary' }] });
   expect(narrative.system).toContain('speculative inspiration for this one forward narrative');
   const continuous = packet('narrative', source, derived, { ...input, input: '', mode: 'instruct' });
   expect(JSON.parse(continuous.messages[1].content).mode).toBe('continue');
@@ -111,7 +111,7 @@ test('each wire task defines the supplied material and retains its authority bou
     expect(user.currentAuthor).toBe(author.text);
     expect(user.activeIdeas.map(({ id }: { id: string }) => id)).toEqual(['active']);
     expect(user.selectedIdea).toMatchObject({ id: 'later', state: 'later', eligibleNow: false });
-    expect(user.writingDiscussion).toMatchObject([{ speaker: 'summary' }]);
+    expect(user.acceptedSummaries).toMatchObject([{ speaker: 'summary' }]);
     expect(user).not.toHaveProperty('workingDiscussion');
     expect(user).not.toHaveProperty('optionalCreativeObservation');
     expect(user.recent).toMatchObject([{ mode: 'write', pov: 'Lena' }, { mode: 'instruct', pov: '' }]);
@@ -124,7 +124,7 @@ test('each wire task defines the supplied material and retains its authority bou
   source.opening = 'The clock struck twice.';
   author.text = projectSuggestionRequest;
   const project = request('brainstorm');
-  expect(project.system).toMatch(/one complete Foundation proposal and one Opening proposal.*no ideas/);
+  expect(project.system).toMatch(/complete documents in changes: foundation and opening.*no ideas/);
   expect(project.system).not.toContain('An explicit request to remember');
   expect(project.user).not.toHaveProperty('foundation');
   expect(project.user).not.toHaveProperty('openingDraft');
@@ -332,7 +332,7 @@ test.each(systemPromptVersions)('Director %s teaches the same explicit review ro
   const project = newSource('Generator', 'project', settings);
   const setup = packet('brainstorm', project, emptyDerived(), undefined, { ...author, text: projectSuggestionRequest }, undefined, { systemPromptVersion: version });
   expect(setup.messages[0].content).not.toContain('"role":"director"');
-  expect(setup.messages[0].content).toContain('and no ideas');
+  expect(setup.messages[0].content).toContain('Return no ideas');
   expect(packet('brainstorm', project, emptyDerived(), undefined, author, undefined, { systemPromptVersion: version }).messages[0].content).toContain('"role":"director"');
 });
 

@@ -1,3 +1,6 @@
+import { actionFor, coverageLabel, proposalReference, replaceDocument, resolveProposal, type ProposalReference } from './planning';
+import { RememberedDetails } from './PlanningReview';
+import { SavedMaterial } from './MaterialEditor';
 import { SituationReview } from './SituationReview';
 import { ideaTimingStatus, projectActivations, proposalPresentation, resolveSceneLink, timingOptions } from './ideaTiming';
 import { describedCondition, type IdeaOpportunity } from './ideaOpportunities';
@@ -10,7 +13,6 @@ import { anchorText, automaticNotes, compatibleBatches, currentSummaryRevision, 
 import type { Session } from './session';
 import type { GuideEntry } from './Guide';
 import { agreementStatus, discussionSummary } from './preparationState';
-import { projectSuggestionRequest } from './prompts';
 import { GeneratorShortcuts, PreparationRow, SummaryEditor } from './StoryPreparation';
 import { shortcuts } from './ui';
 
@@ -28,7 +30,7 @@ export type Panel = { kind: 'settings'; driveData?: boolean; savedBackup?: boole
   { kind: 'removed-text'; text: string } | { kind: 'scene'; mark?: SceneMark; remove?: boolean; rename?: boolean } |
   { kind: 'scene-plan'; plan?: PlannedScene } | { kind: 'scene-link' | 'scene-discussion'; reference: SceneReference } |
   { kind: 'revision-draft'; story: string; turn: Turn; draft: NonNullable<Session['snapshot']['drafts']['revision']> } |
-  { kind: 'idea'; idea?: Idea; role?: 'director'; reactivate?: boolean; opportunity?: IdeaOpportunity } | { kind: 'rebuild-memory' | 'unsaved-input' } | { kind: 'proposal'; proposal: Proposal } | { kind: 'diagnostics'; chain?: string } |
+  { kind: 'idea'; idea?: Idea; role?: 'director'; reactivate?: boolean; opportunity?: IdeaOpportunity } | { kind: 'rebuild-memory' | 'unsaved-input' } | { kind: 'proposal'; proposal: Proposal } | { kind: 'rewrite-directions'; origin: ProposalReference } | { kind: 'remembered-review' } | { kind: 'diagnostics'; chain?: string } |
   { kind: 'background'; panel: BackgroundPanel } |
   { kind: 'character-cards'; from: 'new'; creation: NewSourceDraft } |
   { kind: 'character-cards'; from: 'foundation' | 'background' } |
@@ -275,7 +277,13 @@ export function StoryPane({ session, source, active, open, sceneBack, sceneBackL
 
 const labelIdea = (state: Idea['state']) => state[0].toUpperCase() + state.slice(1);
 
-function ProposalCard({ proposal, source, session, open, old }: { proposal: Proposal; source: Source; session: Session; open: PaneProps['open']; old: boolean }) {
+function ProposalCard({ proposal, source, session, open, old, message, discuss }: {
+  proposal: Proposal; source: Source; session: Session; open: PaneProps['open']; old: boolean; message?: Message; discuss?: () => void;
+}) {
+  const reference = source.kind === 'project' && message &&
+    ((proposal.kind === 'foundation' && (proposal.whole || actionFor(source, source.brainstorm.find(row => row.id === message.replyTo))?.kind === 'setup')) ||
+    proposal.kind === 'opening') ? proposalReference(message, proposal) : undefined;
+  const startDiscussion = () => { if (reference && session.discussProposal(reference)) discuss?.(); };
   const material = proposal.kind === 'background-brief' || proposal.kind === 'background-replace' || proposal.kind === 'background-supplement' ? proposal : undefined;
   const receipt = source.receipts.find(item => item.id === proposal.id);
   const idea = source.ideas.find(value => value.id === receipt?.object);
@@ -305,7 +313,8 @@ function ProposalCard({ proposal, source, session, open, old }: { proposal: Prop
   const document = proposal.kind === 'foundation' || proposal.kind === 'opening' ? source[proposal.kind] : undefined;
   const before = proposal.kind === 'foundation' || proposal.kind === 'opening' ? proposal.before : '';
   const ideaTarget = proposal.kind === 'idea' && proposal.target ? source.ideas.find(item => item.id === proposal.target) : undefined;
-  const stale = (material !== undefined && !backgroundProposalCurrent(source, material)) || (document !== undefined && replaceUnique(document, before, proposal.text) === undefined) ||
+  const stale = (material !== undefined && !backgroundProposalCurrent(source, material)) ||
+    (document !== undefined && (proposal.kind === 'foundation' || proposal.kind === 'opening') && replaceDocument(document, proposal) === undefined) ||
     (proposal.kind === 'idea' && !!proposal.target && (!ideaTarget || ideaTarget.text !== proposal.before || ideaTarget.state !== proposal.beforeState));
   const markDone = proposal.kind === 'idea' && proposal.state === 'done';
   const presentation = proposal.kind === 'idea' && !markDone ? proposalPresentation(proposal, source, session.snapshot.derived) : undefined;
@@ -318,7 +327,8 @@ function ProposalCard({ proposal, source, session, open, old }: { proposal: Prop
     {material && 'before' in material && <div className="before"><small>Current wording</small><p>{material.before}</p></div>}
     {presentation && <small>{[presentation.timingLabel,
       presentation.duration === 'few-turns' ? `Active for ${presentation.durationLabel}` : presentation.durationLabel].filter(Boolean).join(' · ')}</small>}
-    <p>{proposal.text}</p>
+    {reference && source.brainstorm.some(row => row.planning?.kind === 'setup' && row.planning.origin?.proposal === proposal.id)
+      ? <details><summary>Earlier version</summary><p>{proposal.text}</p></details> : <p>{proposal.text}</p>}
     {material?.kind === 'background-brief' && material.references.map(ref => {
       const passage = resolveBackgroundReference(source, ref);
       return passage && <button key={`${ref.id}/${ref.passage}`} className="outline" type="button"
@@ -337,6 +347,10 @@ function ProposalCard({ proposal, source, session, open, old }: { proposal: Prop
             undefined, undefined, undefined, undefined, undefined, { action: 'save', state: 'later', timing: null })}>Save for later</button>}
       </> : <button type="button" className="primary" disabled={session.readOnly || stale} onClick={() => void session.decide(proposal, 'accepted')}>{proposal.kind === 'next' ? 'Use next reply' : proposal.kind === 'opening' ? 'Use as project opening' : material ? 'Accept' : 'Accept memory change'}</button>}
       {!markDone && !(proposal.kind === 'idea' && proposal.role) && <button type="button" disabled={session.readOnly || (material !== undefined && stale)} onClick={() => open({ kind: 'proposal', proposal })}>Edit</button>}
+      {reference && <button type="button" aria-label={`Discuss ${proposal.kind} proposal`} disabled={session.readOnly || session.busy('brainstorm')}
+        onClick={startDiscussion}>Discuss</button>}
+      {reference && <button type="button" disabled={session.readOnly || session.busy('brainstorm')}
+        onClick={() => open({ kind: 'rewrite-directions', origin: reference })}>Write directions</button>}
       <button type="button" disabled={session.readOnly} onClick={() => void session.decide(proposal, 'rejected')}>{material ? 'Reject' : 'Dismiss'}</button>
     </div>
   </article>;
@@ -503,16 +517,20 @@ export function ConversationPane({ session, source, active, open, workspace, jum
     return () => { clearTimeout(clear); announce(''); };
   }, [brainstorm, discovery]);
   const generator = brainstorm && source.kind === 'project';
-  const suggestion = generator ? messages.findLast(message => message.kind === 'author' && message.text === projectSuggestionRequest) : undefined;
+  const suggestion = generator ? messages.findLast(message => message.kind === 'author' && actionFor(source, message)?.kind === 'setup') : undefined;
   const readingMessage = messages.findLast(message => message.kind !== 'epoch' && message.kind !== 'summary' &&
     (message.text.trim() || (suggestion && message.replyTo === suggestion.id && message.proposals?.length)) &&
     (!message.post || source.turns.some(turn => turn.version === message.post)));
   const summary = brainstorm && derived.summary && !messages.some(message => message.id === derived.summary?.id) ? derived.summary : undefined;
-  const summaryCurrent = summary?.revision === currentSummaryRevision(source, derived);
+  const summaryCurrent = summary?.revision === currentSummaryRevision(source, derived, summary?.id);
   const summaryRecommended = brainstorm && !summaryCurrent &&
     messages.slice(messages.findLastIndex(message => message.kind === 'summary') + 1).some(message => message.kind === 'partner');
   const task = brainstorm ? 'brainstorm' : 'discuss';
-  const input = drafts[workspace];
+  const attached = generator ? session.proposalDiscussion : undefined;
+  const attachedCard = attached && resolveProposal(source, attached.ref);
+  const attachedVersion = attachedCard && source.brainstorm.slice(0, source.brainstorm.indexOf(attachedCard.message) + 1)
+    .filter(row => row.proposals?.some(proposal => proposal.kind === attachedCard.proposal.kind)).length;
+  const input = attached?.input ?? drafts[workspace];
   const starter = brainstorm ? session.planningStarter : undefined;
   const canSummarize = brainstorm && !generator && !input.trim();
   const busySummary = brainstorm && session.busy('summary');
@@ -620,19 +638,22 @@ export function ConversationPane({ session, source, active, open, workspace, jum
         : <p key={message.id} className="epoch">{anchorText(anchor, source)}</p>;
     }
     if (message.kind === 'summary') return <details key={message.id} className="card"><summary>Accepted Brainstorm summary</summary>
-      {message.anchor && <small>{anchorText(message.anchor, source)}</small>}<p>{message.text}</p></details>;
+      {message.anchor && <small>{anchorText(message.anchor, source)}</small>}<p>{message.text}</p>
+      <small>{coverageLabel(message.coverage)}</small>
+      {brainstorm && message.detailReview && <RememberedDetails session={session} source={source} owner={message.id} review={message.detailReview} />}
+    </details>;
     const old = Boolean(message.post && !source.turns.some(turn => turn.version === message.post));
     const proposals = message.proposals?.filter(proposal => !old || source.receipts.some(receipt => receipt.id === proposal.id));
     if (message.kind === 'partner' && !message.text.trim()) return proposals?.length
       ? <div key={message.id} className="message" data-reading-text={message === readingMessage ? '' : undefined}>
         <div className="proposal-reply-actions"><ReplyActions session={session} source={source} workspace={workspace} reply={message} open={open} /></div>
-        {proposals.map(proposal => <ProposalCard key={proposal.id} proposal={proposal} source={source} session={session} open={open} old={old} />)}
+        {proposals.map(proposal => <ProposalCard key={proposal.id} proposal={proposal} source={source} session={session} open={open} old={old} message={message} discuss={discuss} />)}
       </div> : null;
     const historical = !brainstorm && !!message.anchor?.version && !source.turns.some(turn => turn.version === message.anchor?.version);
     const direct = source.directions.find(direction => direction.id === message.id);
     const answered = messages.some(item => item.replyTo === message.id || (item.post && item.operation && item.operation === message.operation)) ||
       source.turns.some(turn => turn.discussion === message.id);
-    return <article key={message.id} className={`message ${message.kind === 'author' ? 'yours' : ''}`}>
+    return <article key={message.id} id={`discussion-${message.id}`} className={`message ${message.kind === 'author' ? 'yours' : ''}`}>
       <div className="message-heading"><span className="eyebrow">{message.kind === 'author' ? 'You' : message.kind === 'imported' ? 'Imported conversation' : message.post ? 'Coauthor · after the reply' : 'Coauthor'}</span>
         {message.kind === 'partner' ? <ReplyActions session={session} source={source} workspace={workspace} reply={message} open={open} />
           : message.operation && <button type="button" className="message-trace" aria-label="Discussion diagnostics" onClick={() => open({ kind: 'diagnostics', chain: message.operation })}>···</button>}
@@ -642,7 +663,19 @@ export function ConversationPane({ session, source, active, open, workspace, jum
         ? <p data-reading-text={message === readingMessage ? '' : undefined}>{message.text}</p> : null}
       {direct && <small className="accent">Next reply{direct.consumed ? ' · used' : ''}</small>}
       {message.idea && <small>Linked idea</small>}
-      {proposals?.map(proposal => <ProposalCard key={proposal.id} proposal={proposal} source={source} session={session} open={open} old={old} />)}
+      {message.kind === 'partner' && message.planning?.kind === 'proposal-discussion' && (() => {
+        const origin = message.planning.origin;
+        const proposal = resolveProposal(source, origin)?.proposal;
+        return proposal && <div className="card">
+          <strong>Directions for a new {proposal.kind}</strong>
+          {message.rewriteDirections && <p>{message.rewriteDirections}</p>}
+          <button type="button" onClick={() => open({ kind: 'rewrite-directions', origin })}>{message.rewriteDirections ? 'Edit directions' : 'Write directions'}</button>
+        </div>;
+      })()}
+      {brainstorm && message.detailReview && <RememberedDetails session={session} source={source} owner={message.id} review={message.detailReview} />}
+      {brainstorm && message.planning?.kind === 'setup' && message.planning.origin && <button type="button" className="preparation-link"
+        onClick={() => document.getElementById(`discussion-${message.planning?.kind === 'setup' && message.planning.origin?.message}`)?.scrollIntoView({ block: 'nearest' })}>Compare earlier version</button>}
+      {proposals?.map(proposal => <ProposalCard key={proposal.id} proposal={proposal} source={source} session={session} open={open} old={old} message={message} discuss={discuss} />)}
       {message.kind === 'author' && !answered && !session.busy(task) && message.operation && drafts.retry?.discussion !== message.id && !source.turns.some(turn => turn.discussion === message.id) &&
         <button type="button" className="outline" disabled={session.readOnly} onClick={() => void session.discuss(workspace, undefined, message)}>Retry reply</button>}
     </article>;
@@ -671,22 +704,28 @@ export function ConversationPane({ session, source, active, open, workspace, jum
         <p>Idea moved to Someday / Maybe.</p>
         <OpportunityControls source={source} idea={session.dismissedOpportunity} session={session} timing={{ state: 'wait' }} open={open} notice={setDecisionNotice} />
       </aside>}
-      {summary && <SummaryEditor session={session} candidate={summary} current={summaryCurrent} busy={busySummary} />}
+      {summary && <SummaryEditor session={session} candidate={summary} current={summaryCurrent} busy={busySummary}
+        reviewOmitted={() => open({ kind: 'discussion-summary' })} />}
     </Reading>
     <form className="composer" onSubmit={event => { event.preventDefault(); void session.discuss(workspace); }}>
       <div className="composer-tools">
-        <strong className="accent truncate">Discuss with Coauthor</strong>
+        {attachedCard ? <><button type="button" className="preparation-link truncate" onClick={() =>
+          document.getElementById(`discussion-${attachedCard.message.id}`)?.scrollIntoView({ block: 'nearest' })}>Discussing {attachedCard.proposal.kind === 'foundation' ? 'Foundation' : 'Opening'} · version {attachedVersion}</button>
+          <button type="button" className="preparation-link" aria-label="Remove proposal attachment" onClick={() => session.detachProposal()}>×</button></>
+          : <strong className="accent truncate">Discuss with Coauthor</strong>}
         {starter && <button type="button" className="preparation-link planning-starter" title={'Send to Coauthor — ' + starter}
           disabled={session.readOnly || session.busy(task) || busySummary}
           onClick={() => void session.askWhatStandsOut(source.id)}>What stands out?</button>}
       </div>
       <textarea name={brainstorm ? 'brainstorm-draft' : 'writing-coauthor-draft'} className={inputClass} aria-label={brainstorm ? 'Brainstorm draft' : 'Writing Coauthor draft'} readOnly={session.readOnly} value={input}
         placeholder={brainstorm ? 'Explore. Ordinary ideas save automatically. Accept a summary for Writing…'
-          : 'Discuss the story or guide the next reply. Review ideas here…'} onChange={event => session.draft(workspace, event.target.value)} onKeyDown={shortcuts} />
+          : 'Discuss the story or guide the next reply. Review ideas here…'} onChange={event => attached ? session.editProposalDiscussion(event.target.value) : session.draft(workspace, event.target.value)} onKeyDown={shortcuts} />
       <div className={generator ? 'composer-actions generator-composer-actions' : 'composer-actions'}>
         {generatorSummary ? <div className="generator-summary-action">
-          {generatorSummary.canSummarize && <button type="button" className="preparation-link"
+          {!attached && generatorSummary.canSummarize && <button type="button" className="preparation-link"
             disabled={session.readOnly || session.busy(task)} onClick={() => void session.summarize()}>Summarize</button>}
+          {!attached && !generatorSummary.canSummarize && generatorSummary.accepted.length > 0 && generatorSummary.uncovered.length > 0 &&
+            <button type="button" className="preparation-link" onClick={() => open({ kind: 'discussion-summary' })}>Review omitted discussion</button>}
         </div> : canSummarize && summaryRecommended && !busySummary ? <span id="summary-recommendation" className="summary-hint">Summary recommended</span>
           : <span className="keyboard-hint">Ctrl / ⌘ + Enter to submit</span>}
         <div className="aux">{(session.busy(task) || busySummary || !brainstorm && session.retryingReaction) &&
@@ -699,27 +738,6 @@ export function ConversationPane({ session, source, active, open, workspace, jum
       </div>
     </form>
   </section>;
-}
-
-export function MaterialEditor({ session, field, extracted, saved }: {
-  session: Session; field: 'foundation' | 'opening'; extracted?: () => void; saved?: () => void;
-}) {
-  const foundation = field === 'foundation';
-  const title = foundation ? 'Foundation' : 'Opening';
-  const text = session.materialInput(field);
-  const canSave = !session.readOnly && text !== session.snapshot.source?.[field];
-  return <form onSubmit={event => {
-    event.preventDefault();
-    if (canSave) void session.saveMaterial(field).then(ok => { if (ok) saved?.(); });
-  }}>
-    <textarea name={field} aria-label={title} className={foundation ? 'foundation' : undefined} readOnly={session.readOnly}
-      maxLength={32_000} value={text} onChange={event => session.editMaterial(field, event.target.value)} onKeyDown={shortcuts}
-      placeholder={foundation ? 'Premise\n\nWorld and setting\n\nCharacters\n\nWriting preferences' : undefined} />
-    <div className="material-editor-actions">
-      {extracted && <a href="#extracted-foundation" onClick={event => { event.preventDefault(); extracted(); }}>Show extracted information</a>}
-      <button type="submit" className="outline" aria-label={`Save ${field}`} disabled={!canSave}>Save</button>
-    </div>
-  </form>;
 }
 
 export function DevelopmentPane({ session, source, active, open, view, choose, foundationView, selectFoundation, sceneJump, openSituationReview }: PaneProps & {
@@ -798,10 +816,11 @@ export function DevelopmentPane({ session, source, active, open, view, choose, f
         <section className="memory-group">
           <h3>Story foundation</h3>
           <p className="background-intro">The premise, starting circumstances and writing preferences for this story.</p>
-          <MaterialEditor session={session} field="foundation" extracted={() => open({ kind: 'extracted-foundation' })} />
+          <SavedMaterial session={session} source={source} field="foundation" edit={() => open({ kind: 'foundation' })} />
+          <button type="button" className="preparation-link" onClick={() => open({ kind: 'extracted-foundation' })}>Show extracted information</button>
           <button type="button" className="outline" disabled={session.readOnly} onClick={() => open({ kind: 'character-cards', from: 'foundation' })}>Import character card…</button>
         </section>
-        {source.kind === 'project' && <section className="memory-group"><h3>Opening</h3><MaterialEditor session={session} field="opening" />
+        {source.kind === 'project' && <section className="memory-group"><h3>Opening</h3><SavedMaterial session={session} source={source} field="opening" edit={() => open({ kind: 'opening-editor' })} />
           <button type="button" className="preparation-link" disabled={session.readOnly} onClick={() => open({ kind: 'project-text' })}>Use existing text</button>
         </section>}
         <details className="memory-group memory-disclosure" open={foundationView !== 'foundation'} onToggle={event => {
@@ -810,7 +829,7 @@ export function DevelopmentPane({ session, source, active, open, view, choose, f
           <summary><strong>Background &amp; reference</strong><small>{backgroundStatus(source, session)}</small></summary>
           {foundationView !== 'foundation' && <BackgroundReference source={source} session={session} open={panel => open({ kind: 'background', panel })} help={() => open({ kind: 'guide', entry: 'existing-material' })} diagnostics={chain => open({ kind: 'diagnostics', chain })} />}
         </details>
-        <details className="memory-group memory-disclosure">
+        <details className="memory-group memory-disclosure" id="remembered-details">
         <summary><strong>Remembered details</strong><small>{source.facts.length} saved by you</small></summary>
         <p className="background-intro">Facts and changes established in this story.</p>
         <SceneMemory source={source} session={session} open={open} jump={sceneJump} review={openSituationReview} />

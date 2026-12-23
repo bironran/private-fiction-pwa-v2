@@ -4,7 +4,7 @@ import { environment } from './environment';
 import { customAuthorizationStorageKey } from './providerConfig';
 import { appendPublication, publicationKey, summarizePublication, syncKey, syncStream, type Publication, type PublicationWrites, type Snapshot, type SyncState, type PackRef, type Stream } from './syncState';
 import { makeVault, unlockVault, VaultCipher, type Envelope, type Header } from './crypto';
-import { emptyDerived, emptyDrafts, initialGlobals, retainedConversation, same, usesDiscussionAuthority, usesSceneAuthority, type Activity, type Derived, type Drafts, type Globals, type Source } from './domain';
+import { emptyDerived, emptyDrafts, initialGlobals, retainedConversation, same, usesDiscussionAuthority, usesPlanningAuthority, usesSceneAuthority, type Activity, type Derived, type Drafts, type Globals, type Source } from './domain';
 import { SyncDiagnostics, syncFailure, type PendingStream, type SyncContext } from './syncDiagnostics';
 import { decodeRecord, encodeRecord } from './recordWire';
 import { corpusRecordKeys, restoreAdaptationOptions, type CorpusManifest, type CorpusRecord, type CorpusSnapshot } from './sourceAdaptation';
@@ -847,7 +847,9 @@ export class Repository {
     const protectedCatalog = key === globalsKey && (value as Globals).entries.some(entry =>
       entry.folder !== undefined || entry.favorite !== undefined || entry.archived !== undefined);
     const protectedSource = Boolean(packs && (usesSceneAuthority(value as Source) || usesDiscussionAuthority(value as Source)));
-    records.push([key, await this.cipher.seal(key, revision, packs ? { packs } : value, protectedCatalog || protectedSource ? 2 : undefined)]);
+    const planningSource = Boolean(packs && usesPlanningAuthority(value as Source));
+    records.push([key, await this.cipher.seal(key, revision, packs ? { packs } : value,
+      planningSource ? 3 : protectedCatalog || protectedSource ? 2 : undefined)]);
     return { records, next: { revision, value, packs } };
   }
 

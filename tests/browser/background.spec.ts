@@ -40,7 +40,7 @@ async function provider(page: Page, mixed: boolean) {
       : system.startsWith('Extract only') ? 'foundation'
       : system.startsWith('Summarize this') ? 'summary'
       : system.includes('After writing') ? 'post'
-      : system.includes('Develop the story together') ? 'brainstorm' : 'discuss';
+      : (system.includes('Develop the story together') || system.includes('For this setup request')) ? 'brainstorm' : 'discuss';
     captured.push({ stage, input, system, bytes: Buffer.byteLength(route.request().postData()!), output });
     const firstAnchor = input.background?.parts?.[0]?.passages[0]?.anchor ?? 'Source1:P1';
     const dialogue = input.background?.parts?.find(part => part.passages.some(passage => passage.text.includes('optional original dialogue examples'))) ??
@@ -340,7 +340,7 @@ test('mixed Background and Brief survive generator setup and reach first writing
   await brainstorm(page, reveal);
   await expect(page.getByText('One other option would be to let her place the voice immediately.', { exact: true })).toBeVisible();
   await brainstorm(page, style);
-  await page.getByRole('button', { name: /^Suggest (changes to )?foundation & opening$/ }).click();
+  await page.getByRole('button', { name: /^Suggest (fresh )?foundation & opening$/ }).click();
   await expect(button(page, 'Use as project opening')).toBeVisible();
   const setupRequest = mock.captured.find(item => item.input.currentAuthor === 'Suggest story foundations and opening.')!;
   expect(setupRequest.system).toMatch(/durable charter.*confirmed premise/);
@@ -353,28 +353,31 @@ test('mixed Background and Brief survive generator setup and reach first writing
     voice: expect.stringContaining('same configured'), viewpointKnowledge: expect.stringContaining('Limit narration') });
   expect(fullText(setupRequest.input.background!)).toEqual(exact);
   expect(setupRequest.input.backgroundBrief.sections).toHaveLength(3);
-  await expect(page.getByLabel('Foundation', { exact: true })).toHaveValue('');
+  await expect(page.getByLabel('Saved Foundation', { exact: true })).toHaveText('No saved foundation.');
   await button(page, 'Accept memory change').click();
-  await expect(page.getByLabel('Foundation', { exact: true })).toHaveValue(charter);
-  await expect(page.getByLabel('Opening', { exact: true })).toHaveValue('');
+  await expect(page.getByLabel('Saved Foundation', { exact: true })).toContainText(charter.slice(0, 200));
+  await expect(page.getByLabel('Saved Opening', { exact: true })).toHaveText('No saved opening.');
   await chooseMaterial(page, 'Background');
   await expect(memory(page).getByText('Accepted Brief · v3')).toBeVisible();
   await expect(memory(page).locator('.background-hub .card .warning')).toHaveCount(0);
   await button(page, 'Use as project opening').click();
-  await expect(page.getByLabel('Opening', { exact: true })).toHaveValue(opening);
+  await expect(page.getByLabel('Saved Opening', { exact: true })).toContainText(opening.slice(0, 200));
   await brainstorm(page, 'Change only Iria’s private voice line.');
   const scoped = mock.captured.find(item => item.input.currentAuthor?.startsWith('Change only Iria'))!;
   expect(scoped.system).toMatch(/focused edit, preserve the rest/);
   expect(scoped.system).not.toContain('one complete Foundation proposal');
   await button(page, 'Accept memory change').click();
-  const foundationEditor = page.getByLabel('Foundation', { exact: true });
+  await memory(page).getByRole('button', { name: 'Edit foundation', exact: true }).click();
+  const documentEditor = dialog(page, 'Edit foundation');
+  const foundationEditor = documentEditor.getByLabel('Foundation', { exact: true });
   const revisedCharter = charter.replace('Keep Iria direct in private.', 'Keep Iria terse in private.');
   await expect(foundationEditor).toHaveValue(revisedCharter);
   const departure = 'In this story the council waived the sound toll. The old obligation still matters to Iria.';
   const latestFoundation = revisedCharter + '\n\n' + departure;
   await foundationEditor.fill(latestFoundation);
   await expect(foundationEditor).toHaveValue(latestFoundation);
-  await memory(page).getByRole('button', { name: 'Save foundation' }).click();
+  await documentEditor.getByRole('button', { name: 'Save foundation' }).click();
+  await expect(documentEditor).toBeHidden();
   await chooseMaterial(page, 'Background');
   await expect(memory(page).getByText('Accepted Brief · v3')).toBeVisible();
   await expect(memory(page).locator('.background-hub .card .warning')).toHaveCount(0);

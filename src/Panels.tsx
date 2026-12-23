@@ -4,10 +4,13 @@ import { PlannedSceneEditor, SceneDiscussion, SceneEditor, SceneLinkEditor } fro
 import { environment } from './environment';
 import { acceptedBriefSourceStatus, briefTokens, sourceTokens } from './background';
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { conversationModes, coveredMemory, defaultParticipation, eligibleVersions, memoryParts, foundationFields, id, partnershipVoiceProblem, ideaModes, replaceUnique, same, samples, storyVoices, uniqueTitle, viewpoints, type Entry, type Participation, type Settings, type Source, type Workspace } from './domain';
+import { conversationModes, coveredMemory, defaultParticipation, eligibleVersions, memoryParts, foundationFields, id, partnershipVoiceProblem, ideaModes, same, samples, storyVoices, uniqueTitle, viewpoints, type Entry, type Participation, type Settings, type Source, type Workspace } from './domain';
 import { formatDiagnosticRequest, type Trace } from './diagnostics';
 import type { Panel } from './Panes';
-import { MaterialEditor } from './Panes';
+import { MaterialEditorDialog } from './MaterialEditor';
+import { RememberedDetails, RewriteDirections } from './PlanningReview';
+import { actionFor, replaceDocument } from './planning';
+import type { MaterialField } from './domain';
 import type { Session } from './session';
 import { AIConnection, useAIConnection } from './AIConnection';
 import { CharacterCardDialog } from './CharacterCardDialog';
@@ -26,7 +29,7 @@ import { NarrativeStyleDialog } from './NarrativeStyleDialog';
 import { narrativeStyleLabel } from './narrativeStyle';
 import { defaultSystemPromptVersion, resolveSystemPromptVersion, savedWritingInstructions, systemPromptLabel, systemPromptVersions, usesCharacterGuidance, type SystemPromptVersion } from './writingPrompts';
 
-type Props = { panel: Panel; open: (panel: Panel) => void; drill: (panel: Panel) => void; close: () => void; session: Session; title?: string;
+type Props = { panel: Panel; open: (panel: Panel) => void; drill: (panel: Panel) => void; close: () => void; materialSaved: (field: MaterialField) => void; session: Session; title?: string;
   currentWorkspace?: Workspace; previewWorkspace?: Workspace; lock: () => Promise<void>; switchWorkspace: (workspace: Workspace) => void; onCreated: (scope: string, after?: Panel) => void };
 const button = (label: string, disabled = false) => <button type="submit" className="primary" disabled={disabled}>{label}</button>;
 const field = (data: FormData, name: string) => data.get(name)?.toString() ?? '';
@@ -623,6 +626,64 @@ function CopyTextPanel({ title, value, close }: { title: string; value: string; 
   </Dialog>;
 }
 
+function ProposalReview({ source, session, proposal, close }: {
+  source: Source; session: Session; proposal: Exclude<import('./domain').Proposal, { kind: 'idea' }>; close: () => void;
+}) {
+  const documentField = proposal.kind === 'foundation' || proposal.kind === 'opening' ? proposal.kind : undefined;
+  const [base, setBase] = useState(() => documentField ? source[documentField] : undefined);
+  const [wording, setWording] = useState(proposal.text);
+  const [guard, setGuard] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const submitting = useRef(false);
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  const document = documentField ? source[documentField] : undefined;
+  const manual = documentField && session.materialDraft(documentField);
+  const producer = source.brainstorm.find(row => row.proposals?.some(item => item.id === proposal.id));
+  const setup = actionFor(source, source.brainstorm.find(row => row.id === producer?.replyTo))?.kind === 'setup';
+  const exact = proposal.kind === 'opening' || proposal.kind === 'foundation' && (proposal.whole || setup);
+  const changed = document !== base;
+  const staleTarget = document !== undefined && (proposal.kind === 'foundation' || proposal.kind === 'opening') &&
+    !exact && replaceDocument(document, proposal) === undefined;
+  const disabled = session.readOnly || saving || Boolean(changed || manual || staleTarget || session.snapshot.driveConflicts[`2.1/${source.id}`]);
+  const dismiss = () => { if (!submitting.current) wording === proposal.text ? close() : setGuard(true); };
+  const keep = () => { setGuard(false); requestAnimationFrame(() => textarea.current?.focus({ preventScroll: true })); };
+  const save = async () => {
+    if (disabled || submitting.current || !wording.trim()) return;
+    submitting.current = true;
+    setSaving(true);
+    try {
+      const compared = exact && base !== undefined ? { ...proposal, before: base } : proposal;
+      if (await session.decide(compared, 'accepted', undefined, wording)) close();
+      else { setGuard(false); setError(session.snapshot.error || 'The local save failed. Your wording is still available.'); }
+    } finally { submitting.current = false; setSaving(false); }
+  };
+  return <>
+    <Dialog title="Review proposal" close={dismiss}><form onSubmit={event => { event.preventDefault(); void save(); }}>
+      {'before' in proposal && <div className="card"><small>Current wording</small><p>{exact ? document || 'Empty' : proposal.before || 'Empty'}</p></div>}
+      {changed && <div className="card"><p>The saved wording changed. Compare it with your proposal before replacing it.</p>
+        {exact && <button type="button" onClick={() => setBase(document)}>Review against this saved version</button>}</div>}
+      {staleTarget && <p role="status">The original passage has changed. Use the Foundation editor to review the current document.</p>}
+      {manual && <p role="status">Save or discard the manual edit before accepting this proposal.</p>}
+      <label>Proposed wording<textarea ref={textarea} autoFocus name="wording" value={wording} maxLength={32_000}
+        readOnly={session.readOnly || saving} onChange={event => setWording(event.target.value)} onKeyDown={shortcuts} /></label>
+      {error && <p role="alert">{error}</p>}
+      <div className="actions">
+        <button type="button" onClick={dismiss}>Cancel</button>
+        <button type="button" onClick={() => void navigator.clipboard.writeText(wording)}>Copy text</button>
+        {button(saving ? 'Saving…' : 'Accept wording', disabled || !wording.trim())}
+      </div>
+    </form></Dialog>
+    {guard && <Dialog title="Save this proposed wording?" close={keep}>
+      <div className="actions">
+        <button type="button" data-dialog-focus onClick={keep}>Keep editing</button>
+        <button type="button" disabled={saving} onClick={close}>Discard changes</button>
+        <button type="button" className="primary" disabled={disabled} onClick={() => void save()}>Accept wording</button>
+      </div>
+    </Dialog>}
+  </>;
+}
+
 export function Panels(props: Props) {
   const { panel, session, open, drill, close, switchWorkspace, onCreated } = props;
   const source = session.snapshot.source;
@@ -673,26 +734,26 @@ export function Panels(props: Props) {
           source.foundation.trim() ? 'No extraction is available for the current foundation.' : 'Add a foundation to extract character names.'}</p>}
     </Dialog>;
   }
-  if (panel.kind === 'foundation') return <Dialog title="Edit foundation" close={close}>
-    <MaterialEditor session={session} field="foundation" saved={close} extracted={() => drill({ kind: 'extracted-foundation' })} />
-    <button type="button" className="outline" disabled={session.readOnly}
-      onClick={() => drill({ kind: 'character-cards', from: 'foundation' })}>Import character card…</button>
-    {source.facts.length > 0 && <details className="card preparation-detail"><summary>Saved remembered details</summary>
-      <ul>{source.facts.map(fact => <li key={fact.id}>{fact.text}</li>)}</ul></details>}
-  </Dialog>;
-  if (panel.kind === 'opening-editor' && source.kind === 'project') return <Dialog title="Edit opening" close={close}>
-    <MaterialEditor session={session} field="opening" saved={close} />
-    <button type="button" className="outline" disabled={session.readOnly} onClick={() => drill({ kind: 'project-text' })}>Use existing text</button>
-  </Dialog>;
-  if (panel.kind === 'project-text' && source.kind === 'project') return <Dialog title="Use existing text" close={close}><form onSubmit={event => {
-    event.preventDefault();
-    const opening = field(new FormData(event.currentTarget), 'opening');
-    session.editMaterial('opening', opening);
-    void session.saveMaterial('opening').then(saved => { if (saved) close(); });
-  }}><p>Paste prose to use as the project opening and as context for Coauthor’s suggestions.</p>
-    <label>Existing text<textarea name="opening" autoFocus className="foundation" maxLength={32_000}
-      defaultValue={session.materialInput('opening')} onKeyDown={shortcuts} readOnly={session.readOnly} /></label>
-    {button('Save project text', session.readOnly)}</form></Dialog>;
+  if (panel.kind === 'foundation') return <MaterialEditorDialog source={source} session={session} field="foundation" close={close}
+    saved={() => props.materialSaved('foundation')} extracted={() => drill({ kind: 'extracted-foundation' })}
+    importCard={() => drill({ kind: 'character-cards', from: 'foundation' })} />;
+  if ((panel.kind === 'opening-editor' || panel.kind === 'project-text') && source.kind === 'project') {
+    return <MaterialEditorDialog source={source} session={session} field="opening" close={close}
+      saved={() => props.materialSaved('opening')} existing={panel.kind === 'project-text'}
+      paste={panel.kind === 'opening-editor' ? () => drill({ kind: 'project-text' }) : undefined} />;
+  }
+  if (panel.kind === 'rewrite-directions') return <RewriteDirections source={source} session={session} origin={panel.origin} close={close} />;
+  if (panel.kind === 'remembered-review') {
+    const groups = source.brainstorm.filter(message => message.detailReview);
+    const candidate = session.snapshot.derived.summary;
+    return <Dialog title="Remembered details" close={close}>
+      <p>{source.facts.length} saved</p>
+      {candidate?.detailReview && !groups.some(group => group.id === candidate.id) &&
+        <RememberedDetails source={source} session={session} owner={candidate.id} review={candidate.detailReview} />}
+      {groups.map(group => <RememberedDetails key={group.id} source={source} session={session} owner={group.id} review={group.detailReview!} />)}
+      {source.facts.map(fact => <p key={fact.id}>{fact.text}</p>)}
+    </Dialog>;
+  }
   if (panel.kind === 'partnership') return <PartnershipPanel {...props} source={source} />;
   if (panel.kind === 'viewpoints') return <Dialog title="Viewpoints" close={close}>
     <div className="viewpoint-list">{['', ...viewpoints(source)].map(name => <button key={name} type="button" className="outline"
@@ -757,20 +818,7 @@ export function Panels(props: Props) {
   if (panel.kind === 'proposal') {
     const proposal = panel.proposal;
     if (proposal.kind === 'idea') return <IdeaEditor session={session} source={source} proposal={proposal} close={close} />;
-    const document = proposal.kind === 'foundation' || proposal.kind === 'opening' ? source[proposal.kind] : undefined;
-    const current = proposal.kind === 'foundation' || proposal.kind === 'opening'
-      ? replaceUnique(document!, proposal.before, proposal.text) !== undefined ? proposal.before : document
-      : 'before' in proposal && proposal.kind.startsWith('background-') ? proposal.before : undefined;
-    return <Dialog title="Review proposal" close={close}><form onSubmit={event => {
-      event.preventDefault();
-      const data = new FormData(event.currentTarget);
-      const compared = proposal.kind === 'foundation' || proposal.kind === 'opening' ? { ...proposal, before: current ?? '' } : proposal;
-      void session.decide(compared, 'accepted', undefined, field(data, 'wording')).then(ok => { if (ok) close(); });
-    }}>
-      {current !== undefined && <div className="card"><small>Current wording</small><p>{current || 'Empty foundation'}</p></div>}
-      <label>Proposed wording<textarea autoFocus name="wording" defaultValue={proposal.text} required={proposal.kind !== 'foundation'} /></label>
-      {button('Accept wording', session.readOnly)}
-    </form></Dialog>;
+    return <ProposalReview key={proposal.id} source={source} session={session} proposal={proposal} close={close} />;
   }
   if (panel.kind === 'revision-draft') {
     const review = (reuse: boolean) => {

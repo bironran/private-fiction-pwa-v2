@@ -83,13 +83,13 @@ test('only Narrative and generator setup get the style block, with the existing 
     expectFixedVoiceChange(messages, build('narrative', '2.2', revision).messages);
     expect(messages[0].content).toContain(narrativeStyleGuidance(blend));
   }
-  for (const task of ['discuss', 'post', 'brainstorm'] as const) {
+  for (const task of ['discuss', 'post', 'brainstorm', 'summary'] as const) {
     const { messages } = build(task, '2.3');
     const parent = build(task, '2.2').messages;
     expect(messages[0]).toEqual(parent[0]);
     expectFixedVoiceChange(messages, parent);
   }
-  for (const task of ['summary', 'memory', 'foundation', 'situation-marker'] as const) {
+  for (const task of ['memory', 'foundation', 'situation-marker'] as const) {
     expect(build(task, '2.3').messages).toEqual(build(task, '2.2').messages);
   }
   const analysis = instructionAnalysisPacket(source, '2.3', 'Keep it outdoors.', model);

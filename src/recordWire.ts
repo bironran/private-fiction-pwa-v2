@@ -17,7 +17,7 @@ function binary(value: unknown, limit: number) {
   for (let index = 0; index < decoded.length; index++) result[index] = decoded.charCodeAt(index);
   return result;
 }
-export type WireEnvelope = { format?: 2; key: string; revision: number; iv: string; data: string };
+export type WireEnvelope = { format?: 2 | 3; key: string; revision: number; iv: string; data: string };
 export type WireHeader = { version: 1; vault: string; salt: string; iv: string; wrapped: string };
 export const recordLimit = 80_000_000;
 export const encodeRecord = ({ key, revision, iv, data, format }: Envelope): WireEnvelope => ({ key, revision, iv: base64(iv), data: base64(data), ...(format && { format }) });
@@ -31,7 +31,7 @@ export function decodeRecord(value: WireEnvelope): Envelope {
   const iv = binary(value.iv, 12);
   const data = binary(value.data, recordLimit);
   if (iv.length !== 12 || data.length < 16) throw new Error('Invalid encrypted record');
-  if (value.format !== undefined && value.format !== 2) throw new Error('This record requires a newer version of Private Fiction.');
+  if (value.format !== undefined && value.format !== 2 && value.format !== 3) throw new Error('This record requires a newer version of Private Fiction.');
   return { key: value.key, revision: value.revision, iv, data: data.buffer, ...(value.format && { format: value.format }) };
 }
 export function decodeHeader(value: WireHeader): Header {

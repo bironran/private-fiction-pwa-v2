@@ -1,5 +1,8 @@
 # Engineering status
 
+- Brainstorm can review grouped remembered details independently of setup or summary. Requests budget complete discussion and facts with visible omissions. Generator setup supports proposal feedback, independent rewrites and whole-document comparisons. Foundation and Opening use one guarded editor and encrypted device draft recovery. Creating a story copies reviewed saved material.
+- Story and library JSON format 4, encrypted backup format 7, and protected author-stream head format 3 preserve planning authority. Earlier portable formats remain readable. Direct beta-to-main copy requires compatible storage contracts.
+
 - Profile overlap and preview use the actual prose and conversational renderers. Stale background attachments stop blocking ordinary planning. The planning starter uses its ordinary request path.
 - Writing Coauthor, Brainstorm and Story Builder replies offer Retry, discussion rollback and available Diagnostics. A replacement keeps its position and gets a fresh generation identity. Retry presents changed scheduling for an undone Brainstorm idea for explicit acceptance and omits targeted updates that already match the saved idea. Retrying a Post retires its matching hidden observation once the replacement saves. Discussion rollback preserves independent decisions, accepted summaries and passages while retiring reactions for each linked passage version.
 - Rolled-back story passages and superseded Posts remain recoverable in the unlocked session. Associated reactions return with restored passages if the discussion has not retired them. Encrypted device recovery still supports **Recover removed turn**, interrupted generation and drafts. Portable JSON format 3 and encrypted backup format 6 preserve discussion metadata when present. Older files remain readable. Direct beta-to-main copying requires compatible storage contracts.
@@ -43,6 +46,8 @@
 - Settings keeps v2.1 as the app default and offers v2.2 and v2.3 Beta. v2.3 adds Natural and optional saved profiles and technique overrides. The prose style guidance applies to Narrative and the generator’s proposed Opening. Ordinary Story Builder, Brainstorm and standalone Writing Discuss use a short conversational cue drawn from the saved techniques. In Story Builder and Brainstorm, **What stands out?** sends one ordinary question when the draft is empty. Saved story-only custom instructions and their optional AI review keep their existing scope. Encrypted backup format 5 preserves style, and plaintext exports omit it. The storage contract protects direct copies to older main readers.
 
 ## Verification
+
+Planning and story setup passed the build and 404 offline tests with one opt-in benchmark skipped. Of 89 intercepted Chromium journeys, 88 passed in the full sweep. The remaining journey passed on a focused rerun after its assertion was scoped to the authored detail field. The checks used synthetic fixtures and mocked services. They cover scoped rewrite requests, independent fact and summary saves, encrypted device recovery, creation from saved versions and incremental sync.
 
 The latest reply repairs passed the production build, 395 offline tests and all 86 intercepted Chromium journeys with the synthetic Drive configuration. The opt-in outbox benchmark was skipped. All 360 ordinary request fingerprints matched the preceding revision. Synthetic regressions cover Undo across changed schedules and portable copies, repeated targeted updates, and removal of earlier reactions after Edit or Retry, including when a passage is recovered.
 

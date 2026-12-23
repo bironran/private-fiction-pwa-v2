@@ -1,6 +1,7 @@
 import { requestTokens } from './background';
 import { generatedReply, latest, oneTurnDirection, type Derived, type Drafts, type Settings, type Source, type Workspace } from './domain';
 import { projectActivations } from './ideaTiming';
+import { projectSuggestionRequest } from './planning';
 import { packet, type EditorialRequest } from './prompts';
 import { backgroundInputBudget, resolveModel } from './provider';
 import { turnDiscussion } from './turnRevision';
@@ -10,12 +11,12 @@ const categories = {
   'Foundation and background': ['foundation', 'background', 'backgroundBrief'],
   'Facts and memory': ['memory', 'corrections', 'recoverableLegacyMaterial'],
   'Recent narrative': ['recent'],
-  'Coauthor discussion': ['recentCreativeDiscussion', 'writingDiscussion', 'workingDiscussion', 'currentDiscussion', 'currentAuthor', 'optionalCreativeObservation'],
+  'Coauthor discussion': ['recentCreativeDiscussion', 'writingDiscussion', 'workingDiscussion', 'acceptedSummaries', 'currentDiscussion', 'currentAuthor', 'optionalCreativeObservation'],
   'Active ideas': ['activeIdeas'],
   'Director instructions': ['directorInstructions'],
   'Next-reply guidance': ['nextReply'],
   'Current contribution': ['currentAuthorContribution'],
-  'Current revision': ['revision'],
+  'Current revision': ['revision', 'authorReviewedDirections', 'keepTheseExactWords', 'attachedProposal'],
 } as const;
 
 export function previewRequest({ source, derived, drafts, settings, workspace, observation, viewpoint, privateRevision, allowConditionAuto }: {
@@ -48,7 +49,7 @@ export function previewRequest({ source, derived, drafts, settings, workspace, o
   const author = task === 'discuss' ? drafts.writing.trim() : task === 'brainstorm' ? drafts.brainstorm.trim() : '';
   try {
     const model = resolveModel(settings, task);
-    const built = packet(task, scoped, derived, input, author ? { id: 'preview', kind: 'author', text: author, at: 0 } : undefined, undefined, {
+    const built = packet(task, scoped, derived, input, author ? { id: 'preview', kind: 'author', text: author, at: 0, planning: task === 'brainstorm' && author === projectSuggestionRequest ? { kind: 'ordinary' } : undefined } : undefined, undefined, {
       revision, revisionTurn: revision && target?.id, observation: revision ? undefined : observation, currentViewpoint: viewpoint,
       systemPromptVersion: settings.systemPromptVersion, model, backgroundBudget: backgroundInputBudget(model, task),
     });

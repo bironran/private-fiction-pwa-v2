@@ -127,6 +127,7 @@ test('preparation keeps generator discussion direct and review keeps copy choice
   await review.getByRole('button', { name: 'Opening', exact: true }).click();
   await dialog(page, 'Edit opening').getByLabel('Opening', { exact: true }).fill('Unsaved opening.');
   await page.keyboard.press('Escape');
+  await dialog(page, 'Save changes to the opening?').getByRole('button', { name: 'Discard changes' }).click();
   await expect(review.getByLabel('Title')).toHaveValue('The independent house');
   await expect(review.getByRole('checkbox', { name: 'Include the opening' })).not.toBeChecked();
   await expect(review.getByRole('button', { name: 'Create independent story' })).toBeInViewport({ ratio: 1 });
@@ -408,4 +409,142 @@ test('Story Builder offers Retry and discussion rollback on a setup reply', asyn
   await confirm.getByRole('button', { name: 'Remove messages' }).click();
   await expect(conversation.getByText('A later planning exchange.')).toHaveCount(0);
   await expect(fresh).toBeVisible();
+});
+
+test('generator recovery keeps saved text visible and requires consent to copy it while editing', async ({ page }) => {
+  await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/u, route => route.abort());
+  await page.setViewportSize({ width: 320, height: 660 });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await vault(page);
+  await button(page, 'New story generator').click();
+  const fresh = dialog(page, 'New story generator');
+  await fresh.getByLabel('Title', { exact: true }).fill('Train generator');
+  await fresh.getByLabel('Existing text').fill('The last train left without a whistle.');
+  await fresh.getByRole('button', { name: 'Create generator', exact: true }).click();
+  await dialog(page, 'Prepare your story').getByRole('button', { name: 'Continue brainstorming' }).click();
+
+  const review = dialog(page, 'Review & create story');
+  await page.getByRole('button', { name: 'Review & create story' }).click();
+  await review.getByRole('button', { name: 'Opening', exact: true }).click();
+  const editor = dialog(page, 'Edit opening');
+  const input = editor.getByRole('textbox', { name: 'Opening', exact: true });
+  await input.fill('A local alternative waits in the station.');
+  await page.keyboard.press('Escape');
+  const guard = dialog(page, 'Save changes to the opening?');
+  await expect(guard.getByRole('button', { name: 'Keep editing' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue('A local alternative waits in the station.');
+  await page.waitForTimeout(600);
+  await page.reload();
+  await page.getByLabel('Vault passphrase').fill(password);
+  await button(page, 'Unlock').click();
+  await page.getByRole('button', { name: 'Review & create story' }).click();
+  await expect(review.getByText('Unsaved edits to opening')).toBeVisible();
+  await expect(review.getByRole('button', { name: 'Create independent story' })).toBeDisabled();
+  await review.getByRole('button', { name: 'Use saved version' }).click();
+  await expect(review.getByRole('button', { name: 'Create independent story' })).toBeEnabled();
+  await review.getByRole('checkbox', { name: 'Include the opening' }).uncheck();
+  await review.getByRole('checkbox', { name: 'Include the opening' }).check();
+  await expect(review.getByRole('button', { name: 'Create independent story' })).toBeDisabled();
+  await review.getByRole('button', { name: 'Use saved version' }).click();
+  await review.getByRole('button', { name: 'Create independent story' }).click();
+  await expect(page.getByTestId('story-pane').getByText('The last train left without a whistle.')).toBeVisible();
+  await expect(page.getByTestId('story-pane').getByText('A local alternative waits in the station.')).toHaveCount(0);
+});
+
+test('proposal discussion keeps an ordinary draft and rewrites only the opening', async ({ page }) => {
+  const draftOpening = 'The inspector saluted Mara and called her by name at the ferry gate.';
+  const newOpening = 'He held out his ticket and asked Mara where she might find herself.';
+  const requests: Record<string, unknown>[] = [];
+  await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/u, async route => {
+    if (!route.request().url().startsWith('https://api.venice.ai/api/v1/chat/completions')) return route.abort();
+    const { messages } = route.request().postDataJSON();
+    if (messages[0].content.startsWith('Extract only')) {
+      return route.fulfill({ json: { choices: [{ message: { content: '{"characters":[]}' }, finish_reason: 'stop' }] } });
+    }
+    const data = JSON.parse(messages[1].content);
+    requests.push(data);
+    const response = data.attachedProposal ? { reply: 'He can ask her to help find herself.', directions: 'Mara alone recognizes him. Leave his purpose open.' } :
+      data.authorReviewedDirections ? { reply: 'A new opening.', changes: [{ kind: 'opening', text: newOpening }] } :
+        { reply: 'An initial pair.', changes: [{ kind: 'foundation', text: 'Mara is on duty at the ferry gate.' }, { kind: 'opening', text: draftOpening }] };
+    return route.fulfill({ json: { choices: [{ message: { content: JSON.stringify(response) }, finish_reason: 'stop' }] } });
+  });
+  await page.setViewportSize({ width: 360, height: 650 });
+  await vault(page, true);
+  await create(page, 'Outer ferry', 'generator');
+  await dialog(page, 'Prepare your story').getByRole('button', { name: 'Suggest foundation & opening', exact: true }).click();
+  const pane = page.getByRole('region', { name: 'Brainstorm Coauthor' });
+  const input = pane.getByRole('textbox', { name: 'Brainstorm draft' });
+  const fixed = await geometry(page);
+  await expect(pane.getByText(draftOpening)).toBeVisible();
+  await input.fill('An independent ordinary draft.');
+  await pane.getByRole('button', { name: 'Discuss opening proposal', exact: true }).click();
+  await expect(input).toHaveValue('');
+  expect(await geometry(page)).toEqual(fixed);
+  await input.fill('Why does he recognize her?');
+  await pane.locator('.composer').getByRole('button', { name: 'Discuss', exact: true }).click();
+  await expect(pane.getByText('He can ask her to help find herself.')).toBeVisible();
+  await pane.getByRole('button', { name: 'Edit directions' }).click();
+  const directions = dialog(page, 'Directions for a new opening');
+  await directions.getByRole('textbox', { name: 'Directions', exact: true }).fill('Mara recognizes him. He stays courteous. His purpose is open.');
+  await directions.getByRole('button', { name: 'Regenerate opening' }).click();
+  await expect(pane.getByText(newOpening)).toBeVisible();
+  await pane.getByRole('button', { name: 'Remove proposal attachment' }).click();
+  await expect(input).toHaveValue('An independent ordinary draft.');
+  expect(requests[1].attachedProposal).toMatchObject({ text: draftOpening });
+  expect(JSON.stringify(requests[2])).not.toMatch(/saluted Mara|Why does he recognize|An independent ordinary draft/);
+  expect(requests[2].authorReviewedDirections).toContain('He stays courteous.');
+});
+
+test('remembered detail review saves only checked wording and copies it without the summary', async ({ page }) => {
+  const note = 'Spare key is in the blue teapot. Take it out before Mum comes.';
+  const plan = 'Friday at 4 pm is the print inspection.';
+  const requests: string[] = [];
+  await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/u, async route => {
+    if (!route.request().url().startsWith('https://api.venice.ai/api/v1/chat/completions')) return route.abort();
+    const { messages } = route.request().postDataJSON();
+    const data = JSON.parse(messages[1].content);
+    const summary = messages[0].content.startsWith('Summarize this');
+    requests.push(summary ? 'summary' : 'brainstorm');
+    const partner = data.workingDiscussion?.find((row: { speaker: string }) => row.speaker === 'partner');
+    const result = summary ? { text: 'The inspection time is still provisional.' } : partner
+      ? { reply: 'These are ready to review.', rememberedDetails: [
+        { text: note, from: ['a0', partner.alias], verbatim: true },
+        { text: plan, from: ['a0', partner.alias] },
+      ] } : { reply: `${plan}\n\n${note}` };
+    return route.fulfill({ json: { choices: [{ message: { content: JSON.stringify(result) }, finish_reason: 'stop' }] } });
+  });
+  await vault(page, true);
+  await create(page, 'Cinema generator', 'generator');
+  await dialog(page, 'Prepare your story').getByRole('button', { name: 'Continue brainstorming' }).click();
+  const pane = page.getByRole('region', { name: 'Brainstorm Coauthor' });
+  const input = pane.getByRole('textbox', { name: 'Brainstorm draft' });
+  const send = pane.locator('.composer').getByRole('button', { name: 'Discuss', exact: true });
+  await input.fill('Give me a time for the inspection and one note to leave on the kitchen table.');
+  await send.click();
+  await expect(pane.getByText(note, { exact: false })).toBeVisible();
+  await input.fill('Keep the note exactly. Put the appointment up for review.');
+  await send.click();
+  const group = pane.locator('.remembered-review');
+  await expect(group.getByRole('button', { name: 'Save selected details (0)' })).toBeDisabled();
+  await expect(group.getByRole('checkbox')).toHaveCount(2);
+  await group.getByRole('checkbox', { name: 'Select detail 1' }).check();
+  await group.getByRole('button', { name: 'Save selected details (1)' }).click();
+  await expect(group.getByText('Remembered details · 1 saved · 1 to review')).toBeVisible();
+  await pane.getByRole('button', { name: 'Summarize', exact: true }).click();
+  await pane.getByRole('button', { name: 'Accept summary', exact: true }).click();
+  await page.getByRole('button', { name: 'Review & create story' }).click();
+  const review = dialog(page, 'Review & create story');
+  await review.getByRole('checkbox', { name: 'Include accepted Brainstorm summaries' }).uncheck();
+  await review.getByRole('button', { name: 'Create independent story' }).click();
+  await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm' }).click();
+  await page.getByRole('button', { name: 'Memory', exact: true }).click();
+  const memory = page.getByRole('region', { name: 'Memory', exact: true });
+  await memory.locator('#remembered-details > summary').click();
+  const remembered = memory.getByRole('textbox', { name: 'Remembered detail', exact: true });
+  await expect(remembered).toHaveCount(1);
+  await expect(remembered).toHaveValue(note);
+  await expect(pane.getByText('The inspection time is still provisional.')).toHaveCount(0);
+  expect(requests).toEqual(['brainstorm', 'brainstorm', 'summary']);
 });
