@@ -899,6 +899,10 @@ test('planning review authority survives encrypted incremental publication and r
     replyTo: author.id, detailReview: { basis: '', rows: [{ id: id(), text: author.text, from: [discussionSpan(author)] }] } };
   const snapshot: import('../src/domain').Message = { id: id(), kind: 'summary', at: 3, text: 'The usher has private knowledge.',
     coverage: { direct: [discussionSpan(author)], via: [], missing: 1 } };
+  const groupRow = partner.detailReview!.rows[0];
+  const fact = { id: id(), text: 'Only the projectionist knows the bell is cracked.' };
+  const receipt = { id: groupRow.id, proposal: { id: groupRow.id, kind: 'fact' as const, text: groupRow.text },
+    selection: 'accepted' as const, object: fact.id, text: fact.text, source: partner.id, reviewFrom: groupRow.from };
   try {
     await a.update(stream, [{ apply: value => ({ ...value as Source, brainstorm: [author, partner, snapshot], writing: [snapshot] }) }]);
     expect(await left.flush()).toEqual([]);
@@ -908,9 +912,10 @@ test('planning review authority survives encrypted incremental publication and r
 
     await a.update(stream, [{ apply: value => ({
       ...value as Source, brainstorm: (value as Source).brainstorm.filter(row => row.id !== partner.id),
+      facts: [fact], receipts: [receipt],
     }) }]);
     expect(await left.flush()).toEqual([]);
     expect(await right.refresh(stream)).toMatchObject({ changed: true });
-    expect(await b.source(selected.id)).toMatchObject({ brainstorm: [author, snapshot], writing: [snapshot], facts: [] });
+    expect(await b.source(selected.id)).toMatchObject({ brainstorm: [author, snapshot], writing: [snapshot], facts: [fact], receipts: [receipt] });
   } finally { left.close(); right.close(); a.clear(); b.clear(); a.local.db.close(); b.local.db.close(); }
 });

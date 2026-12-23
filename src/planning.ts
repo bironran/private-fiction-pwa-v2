@@ -12,7 +12,7 @@ export type DiscussionSpan = { message: string; revision?: string; witness: stri
 export type ReviewRange = { first: string; last: string; start?: number; end?: number };
 export type Coverage = { direct: DiscussionSpan[]; via: string[]; missing: number; copied?: true };
 export type Detail = { id: string; text: string; from: DiscussionSpan[]; compare?: string; wordingCheck?: true };
-export type DetailReview = { basis: string; rows: Detail[]; partial?: true };
+export type DetailReview = { basis: string; rows: Detail[]; partial?: true; reviewSummaryEdit?: true };
 export type PlanningProjection = { coverage: Coverage; aliases: Map<string, DiscussionSpan>; facts: Map<string, string> };
 
 export const setupFields = (scope: SetupScope): ('foundation' | 'opening')[] => scope === 'both' ? ['foundation', 'opening'] : [scope];
@@ -55,6 +55,20 @@ export function priorSetupDocuments(source: Source, field: 'foundation' | 'openi
     ...source.receipts.filter(receipt => receipt.proposal.kind === field)
       .flatMap(receipt => receipt.document ? [receipt.document.before, receipt.document.after] :
         receipt.text && (field === 'opening' || 'whole' in receipt.proposal && receipt.proposal.whole) ? [receipt.text] : [])].map(detailKey));
+}
+
+// Reconstruct the draft evidence available to the author before this request.
+// The full source still supplies the separate quotation and output filters.
+export function setupDirectionSource(prefix: Source, full: Source): Source {
+  if (prefix === full) return full;
+  const retained = new Set(prefix.brainstorm.map(message => message.id));
+  const later = new Set(full.brainstorm.filter(message => !retained.has(message.id))
+    .flatMap(message => (message.proposals ?? []).map(proposal => proposal.id)));
+  const historicalDocument = (kind: 'foundation' | 'opening') => full.receipts.reduceRight((text, receipt) =>
+    later.has(receipt.id) && receipt.proposal.kind === kind && receipt.document?.after === text
+      ? receipt.document.before : text, full[kind]);
+  return { ...prefix, foundation: historicalDocument('foundation'), opening: historicalDocument('opening'),
+    receipts: prefix.receipts.filter(receipt => !later.has(receipt.id)) };
 }
 
 export function replaceDocument(value: string, proposal: Extract<Proposal, { kind: 'foundation' | 'opening' }>, edited = proposal.text) {
@@ -335,7 +349,36 @@ export function selectPlanning({ source, task, current, mask, range, cite, facts
 
 export function detailReviewMatches(source: Source, derived: Derived, owner: string, review: DetailReview) {
   const message = source.brainstorm.find(row => row.id === owner);
-  return currentSummaryRevision(source, derived, owner, message?.planning?.kind === 'setup') === review.basis;
+  return !review.reviewSummaryEdit && detailReviewBasis(source, derived, owner, message) === review.basis;
+}
+
+export function detailReviewBasis(source: Source, derived: Derived, owner: string, message = source.brainstorm.find(row => row.id === owner)) {
+  return currentSummaryRevision(source, derived, owner, message?.planning?.kind === 'setup');
+}
+
+export function detailEvidenceCurrent(source: Source, row: Detail) {
+  return row.from.every(ref => source.brainstorm.some(message => sameSpan(ref, message)));
+}
+
+export function summaryForDetailRecheck(source: Source, derived: Derived, owner: string, review: DetailReview) {
+  const latest = acceptedPlanning(source).at(-1);
+  if (!latest || detailReviewMatches(source, derived, owner, review)) return;
+  if (review.reviewSummaryEdit) {
+    if (latest.id === owner && detailReviewBasis(source, derived, owner) === review.basis) return latest;
+    return;
+  }
+  const before = { ...source, brainstorm: source.brainstorm.filter(row => row.id !== latest.id),
+    writing: source.writing.filter(row => row.id !== latest.id) };
+  if (detailReviewMatches(before, derived, owner, review)) return latest;
+}
+
+export function supersededDetail(source: Source, key: string) {
+  for (const receipt of source.receipts) {
+    if (receipt.selection !== 'accepted' || receipt.proposal.kind !== 'fact' ||
+        ![receipt.proposal.text, receipt.text].some(text => text !== undefined && detailKey(text) === key)) continue;
+    const fact = source.facts.find(fact => fact.id === receipt.object);
+    if (fact && !fact.legacy && detailKey(fact.text) !== key) return { fact, evidence: receipt.reviewFrom };
+  }
 }
 
 export function decodeDetails(value: unknown, projection: PlanningProjection | undefined, generation: string,
@@ -349,12 +392,6 @@ export function decodeDetails(value: unknown, projection: PlanningProjection | u
   const result: Detail[] = [];
   const seen = new Set(source.facts.filter(fact => !fact.legacy).map(fact => detailKey(fact.text)));
   const decided = new Set(source.receipts.map(receipt => receipt.id));
-  for (const receipt of source.receipts) {
-    if (receipt.selection !== 'accepted' || receipt.proposal.kind !== 'fact' ||
-        !source.facts.some(fact => fact.id === receipt.object)) continue;
-    seen.add(detailKey(receipt.proposal.text));
-    if (receipt.text) seen.add(detailKey(receipt.text));
-  }
   for (const reply of [...source.brainstorm, ...source.writing]) if (reply.id !== replacing &&
       (!reply.post || source.turns.some(turn => turn.version === reply.post))) {
     for (const proposal of reply.proposals ?? []) {
@@ -362,7 +399,7 @@ export function decodeDetails(value: unknown, projection: PlanningProjection | u
     }
     if (reply.detailReview?.rows.some(item => !decided.has(item.id)) && detailReviewMatches(source, derived, reply.id, reply.detailReview)) {
       for (const item of reply.detailReview.rows) {
-        if (!decided.has(item.id) && item.from.every(ref => source.brainstorm.some(row => sameSpan(ref, row)))) seen.add(detailKey(item.text));
+        if (!decided.has(item.id) && detailEvidenceCurrent(source, item)) seen.add(detailKey(item.text));
       }
     }
   }
@@ -378,6 +415,9 @@ export function decodeDetails(value: unknown, projection: PlanningProjection | u
     const refs = [...new Set<string>(from)].map(alias => projection.aliases.get(alias)!);
     const key = detailKey(text);
     if (seen.has(key)) continue;
+    const superseded = supersededDetail(source, key);
+    if (superseded && (!superseded.evidence || refs.some(span => superseded.evidence?.some(ref =>
+      ref.message === span.message && ref.revision === span.revision && ref.witness === span.witness)))) continue;
     const dismissed = source.receipts.some(receipt => receipt.selection === 'rejected' && receipt.reviewFrom &&
       detailKey(receipt.proposal.text) === key && receipt.reviewFrom.length === refs.length &&
       refs.every(span => receipt.reviewFrom?.some(ref => ref.message === span.message && ref.revision === span.revision &&
@@ -387,7 +427,7 @@ export function decodeDetails(value: unknown, projection: PlanningProjection | u
     const wordingCheck = verbatim === true && !refs.some(ref => source.brainstorm.find(message => message.id === ref.message)
       ?.text.slice(ref.start, ref.end).includes(text));
     if (wordingCheck) issue(index, 'Verbatim wording needs comparison against its source');
-    result.push({ id: `${generation}/detail/${index}`, text, from: refs, compare: projection.facts.get(compare),
+    result.push({ id: `${generation}/detail/${index}`, text, from: refs, compare: superseded?.fact.id ?? projection.facts.get(compare),
       wordingCheck: wordingCheck ? true : undefined });
   }
   return result;

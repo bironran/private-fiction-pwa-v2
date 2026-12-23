@@ -76,7 +76,7 @@ const discussionSpan = z.object({ message: tag, revision: tag.optional(), witnes
 const reviewCoverage = z.object({ direct: z.array(discussionSpan), via: z.array(tag), missing: z.number().int().nonnegative(),
   copied: z.literal(true).optional() });
 const reviewRange = z.object({ first: tag, last: tag, start: z.number().int().nonnegative().optional(), end: z.number().int().positive().optional() });
-const detailReview = z.object({ basis: z.string().max(256), partial: z.literal(true).optional(),
+const detailReview = z.object({ basis: z.string().max(256), partial: z.literal(true).optional(), reviewSummaryEdit: z.literal(true).optional(),
   rows: z.array(z.object({ id: tag, text: z.string().min(1).max(1200), from: z.array(discussionSpan).min(1).max(4), compare: tag.optional(), wordingCheck: z.literal(true).optional() })).max(16)
     .refine(rows => new Set(rows.map(row => row.id)).size === rows.length),
 });

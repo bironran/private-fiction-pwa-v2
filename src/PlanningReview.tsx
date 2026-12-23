@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { detailKey, priorDraftMask, resolveProposal, sameSpan, type DetailReview, type ProposalReference } from './planning';
+import { detailEvidenceCurrent, detailKey, priorDraftMask, resolveProposal, sameSpan, summaryForDetailRecheck, supersededDetail, type DetailReview, type ProposalReference } from './planning';
 import type { Source } from './domain';
 import type { Session } from './session';
 import { Dialog } from './ui';
@@ -14,15 +14,20 @@ export function RememberedDetails({ session, source, owner, review, summary }: {
   const pending = useRef(false);
   const current = session.detailReviewCurrent(owner, review);
   const rows = review.rows.map((row, index) => {
-    const fact = source.facts.find(fact => row.compare === fact.id);
     const input = inputs[row.id] ?? { text: row.text, selected: false };
+    const superseded = supersededDetail(source, detailKey(input.text));
+    const fact = superseded?.fact ?? source.facts.find(fact => row.compare === fact.id);
     const duplicate = source.facts.some(fact => !fact.legacy && detailKey(fact.text) === detailKey(input.text));
     const receipt = source.receipts.find(receipt => receipt.id === row.id);
-    return { ...row, ...input, original: row.text, index, fact, duplicate, receipt };
+    return { ...row, ...input, original: row.text, index, fact, duplicate, superseded, receipt, cited: detailEvidenceCurrent(source, row) };
   });
-  const selectable = rows.filter(row => current && !row.duplicate && (!row.fact || row.compared) && !row.receipt && (!row.wordingCheck || row.wordingApproved) && row.text.trim());
+  const selectable = rows.filter(row => current && row.cited && !row.duplicate && !row.superseded && (!row.fact || row.compared) &&
+    !row.receipt && (!row.wordingCheck || row.wordingApproved) && row.text.trim());
   const selected = selectable.filter(row => row.selected).map(({ id, text }) => ({ id, text }));
-  const open = rows.filter(row => !row.receipt && !row.duplicate).length;
+  const open = rows.filter(row => !row.receipt && !row.duplicate);
+  const ready = current ? open.filter(row => row.cited).length : 0;
+  const earlier = open.length - ready;
+  const changedSummary = !current && open.some(row => row.cited) && summaryForDetailRecheck(source, session.snapshot.derived, owner, review);
   const saved = rows.filter(row => row.receipt?.selection === 'accepted').length;
   const disabled = saving || session.readOnly || session.busy('summary') || session.busy('brainstorm');
   async function act(save: () => Promise<unknown>) {
@@ -35,8 +40,13 @@ export function RememberedDetails({ session, source, owner, review, summary }: {
     [row.id, { text: row.text, selected: checked && selectable.includes(row), wordingApproved: row.wordingApproved, compared: row.compared }])));
   return <>
     {(rows.length > 0 || review.partial) && <details className="card remembered-review" open={rows.length < 5 || undefined}>
-      <summary>Remembered details · {saved} saved · {current ? `${open} to review` : `${open} from earlier review`}</summary>
-      {!current && open > 0 && <p role="status">Earlier review · Update before saving</p>}
+      <summary>Remembered details · {saved} saved · {current ? `${ready} to review` : `${earlier} from earlier review`}</summary>
+      {earlier > 0 && <p role="status">Earlier review · Update before saving</p>}
+      {changedSummary && <details><summary>Review against the accepted summary</summary>
+        <blockquote>{changedSummary.text}</blockquote>
+        <button type="button" disabled={disabled}
+          onClick={() => void act(() => session.recheckDetailReview(owner, review, changedSummary))}>Review details again</button>
+      </details>}
       {review.partial && <p role="status">Some suggested details could not be reviewed. See the response diagnostics.</p>}
       {!!selectable.length && <div className="actions">
         <button type="button" disabled={disabled} onClick={() => select(true)}>Select all</button>
@@ -63,7 +73,7 @@ export function RememberedDetails({ session, source, owner, review, summary }: {
                 event.preventDefault();
                 window.dispatchEvent(new CustomEvent('pf-review-memory', { detail: source.id }));
               }}>Review existing detail</a>
-              {detailKey(row.text) !== detailKey(row.original) && <button type="button" disabled={disabled || row.compared}
+              {!row.superseded && detailKey(row.text) !== detailKey(row.original) && <button type="button" disabled={disabled || row.compared}
                 onClick={() => session.editDetailInputs(owner, {
                   ...inputs, [row.id]: { text: row.text, selected: false, wordingApproved: row.wordingApproved, compared: true },
                 })}>{row.compared ? 'Compared with saved detail' : 'Use as a separate detail'}</button>}

@@ -467,6 +467,8 @@ test('proposal discussion keeps an ordinary draft and rewrites only the opening'
   const excerpt = 'a paper ticket between her two fingers until the bell had finished ringing';
   const draftOpening = 'At twelve minutes to three, Mara held ' + excerpt + ' and the clerk folded his ledger like a wing.';
   const newOpening = 'He held out his ticket and asked Mara where she might find herself.';
+  const authored = 'Only Mara knows that the keeper is actually her father.';
+  const borrowed = 'The pier belongs to a family trust.';
   const requests: Record<string, unknown>[] = [];
   await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/u, async route => {
     if (!route.request().url().startsWith('https://api.venice.ai/api/v1/chat/completions')) return route.abort();
@@ -477,7 +479,9 @@ test('proposal discussion keeps an ordinary draft and rewrites only the opening'
     const data = JSON.parse(messages[1].content);
     requests.push(data);
     const response = data.attachedProposal ? { reply: 'He can ask her to help find herself.', directions: 'Reuse “' + excerpt + '” in the new scene.' } :
-      data.authorReviewedDirections ? { reply: 'A new opening.', changes: [{ kind: 'opening', text: newOpening }] } :
+      data.authorReviewedDirections ? { reply: 'A new opening.', changes: [{
+        kind: 'opening', text: requests.filter(request => request.authorReviewedDirections).length === 1 ? authored + ' ' + borrowed : newOpening,
+      }] } :
         { reply: 'An initial pair.', changes: [{ kind: 'foundation', text: 'Mara is on duty at the ferry gate.' }, { kind: 'opening', text: draftOpening }] };
     return route.fulfill({ json: { choices: [{ message: { content: JSON.stringify(response) }, finish_reason: 'stop' }] } });
   });
@@ -501,32 +505,51 @@ test('proposal discussion keeps an ordinary draft and rewrites only the opening'
   await expect(directions.getByRole('alert')).toHaveText(/Describe the creative change in new words/);
   await expect(directions.getByRole('button', { name: 'Regenerate opening' })).toBeDisabled();
   await expect(directions.getByRole('textbox', { name: 'Keep these exact words' })).toHaveValue('');
-  await directions.getByRole('textbox', { name: 'Directions', exact: true }).fill('Mara recognizes him. He stays courteous. His purpose is open.');
+  await directions.getByRole('textbox', { name: 'Directions', exact: true }).fill(authored);
   await directions.getByRole('textbox', { name: 'Keep these exact words' }).fill('paper ticket');
   await directions.getByRole('button', { name: 'Regenerate opening' }).click();
-  await expect(pane.getByText(newOpening)).toBeVisible();
+  await expect(pane.getByText(borrowed, { exact: false })).toBeVisible();
   await pane.getByRole('button', { name: 'Remove proposal attachment' }).click();
   await expect(input).toHaveValue('An independent ordinary draft.');
   expect(requests[1].attachedProposal).toMatchObject({ text: draftOpening });
   expect(JSON.stringify(requests[2])).not.toMatch(/between her two fingers|Why does he recognize|An independent ordinary draft/);
   expect(requests[2].keepTheseExactWords).toBe('paper ticket');
-  expect(requests[2].authorReviewedDirections).toContain('He stays courteous.');
+  expect(requests[2].authorReviewedDirections).toBe(authored);
   await pane.getByRole('button', { name: 'Edit directions' }).click();
   await expect(directions.getByRole('textbox', { name: 'Keep these exact words' })).toHaveValue('');
+  await page.reload();
+  await page.getByLabel('Vault passphrase').fill(password);
+  await button(page, 'Unlock').click();
+  await expect(pane.getByText(borrowed, { exact: false })).toBeVisible();
+  const rewrite = pane.getByRole('button', { name: 'Reply actions' }).last();
+  await rewrite.click();
+  await pane.getByRole('group', { name: 'Reply actions' }).getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(pane.getByText(newOpening)).toBeVisible();
+  const retried = requests.at(-1);
+  expect(retried).toMatchObject({ authorReviewedDirections: authored, keepTheseExactWords: 'paper ticket' });
+  expect(JSON.stringify(retried)).not.toContain(borrowed);
 });
 
 test('remembered detail review saves only checked wording and copies it without the summary', async ({ page }) => {
   const note = 'Spare key is in the blue teapot. Take it out before Mum comes.';
   const plan = 'Friday at 4 pm is the print inspection.';
   const requests: string[] = [];
+  let nextDiscuss: Record<string, unknown> | undefined;
   await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/u, async route => {
     if (!route.request().url().startsWith('https://api.venice.ai/api/v1/chat/completions')) return route.abort();
     const { messages } = route.request().postDataJSON();
     const data = JSON.parse(messages[1].content);
     const summary = messages[0].content.startsWith('Summarize this');
+    if (data.currentAuthor === 'What do we know about the spare key?') {
+      nextDiscuss = data;
+      return route.fulfill({ json: { choices: [{ message: { content: '{"reply":"The spare key is in the blue teapot."}' }, finish_reason: 'stop' }] } });
+    }
     requests.push(summary ? 'summary' : 'brainstorm');
     const partner = data.workingDiscussion?.find((row: { speaker: string }) => row.speaker === 'partner');
-    const result = summary ? { text: 'The inspection time is still provisional.' } : partner
+    const result = summary ? { text: 'The inspection time is still provisional.', rememberedDetails: [{
+      text: note, from: data.discussion.filter((row: { text: string }) =>
+        row.text.includes(note) || row.text.startsWith('Keep the note')).map((row: { alias: string }) => row.alias), verbatim: true,
+    }] } : partner
       ? { reply: 'These are ready to review.', rememberedDetails: [
         { text: note, from: ['a0', partner.alias], verbatim: true },
         { text: plan, from: ['a0', partner.alias] },
@@ -548,12 +571,21 @@ test('remembered detail review saves only checked wording and copies it without 
   await expect(group.getByRole('button', { name: 'Save selected details (0)' })).toBeDisabled();
   await expect(group.getByRole('checkbox')).toHaveCount(2);
   await group.getByRole('checkbox', { name: 'Select detail 1' }).check();
-  await group.getByRole('button', { name: 'Save selected details (1)' }).click();
-  await expect(group.getByText('Remembered details · 1 saved · 1 to review')).toBeVisible();
   await pane.getByRole('button', { name: 'Summarize', exact: true }).click();
   await pane.getByRole('button', { name: 'Accept summary', exact: true }).click();
+  await expect(group.getByText('Remembered details · 0 saved · 2 to review')).toBeVisible();
+  await expect(group.getByRole('checkbox', { name: 'Select detail 1' })).toBeChecked();
+  await page.getByLabel('App menu').click();
+  await button(page, 'Lock vault').click();
+  await page.getByLabel('Vault passphrase').fill(password);
+  await button(page, 'Unlock').click();
+  await expect(group.getByText('Remembered details · 0 saved · 2 to review')).toBeVisible();
+  await group.getByRole('checkbox', { name: 'Select detail 1' }).check();
+  await group.getByRole('button', { name: 'Save selected details (1)' }).click();
+  await expect(group.getByText('Remembered details · 1 saved · 1 to review')).toBeVisible();
   await page.getByRole('button', { name: 'Review & create story' }).click();
   const review = dialog(page, 'Review & create story');
+  await expect(review.getByText(/1 saved · 1 to review/)).toBeVisible();
   await review.getByRole('checkbox', { name: 'Include accepted Brainstorm summaries' }).uncheck();
   await review.getByRole('button', { name: 'Create independent story' }).click();
   await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm' }).click();
@@ -564,6 +596,12 @@ test('remembered detail review saves only checked wording and copies it without 
   await expect(remembered).toHaveCount(1);
   await expect(remembered).toHaveValue(note);
   await expect(pane.getByText('The inspection time is still provisional.')).toHaveCount(0);
+  await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Writing' }).click();
+  const coauthor = page.getByRole('region', { name: 'Writing Coauthor' });
+  await coauthor.getByRole('textbox', { name: 'Writing Coauthor draft' }).fill('What do we know about the spare key?');
+  await coauthor.getByRole('button', { name: 'Discuss', exact: true }).click();
+  await expect.poll(() => nextDiscuss?.corrections).toEqual([note]);
+  expect(JSON.stringify(nextDiscuss)).not.toContain(plan);
   expect(requests).toEqual(['brainstorm', 'brainstorm', 'summary']);
 });
 
@@ -625,4 +663,55 @@ test('summary coverage warns after reply replacement and can be refreshed after 
   await summary.getByRole('button', { name: 'Accept summary' }).click();
   await expect(review.getByText(/Earlier discussion falls outside the accepted coverage/)).toHaveCount(0);
   await expect(review.getByText('2 accepted summaries')).toBeVisible();
+});
+
+test('editing a proposed detail keeps a later summary from offering the superseded claim', async ({ page }) => {
+  const original = 'Only Mara knows the bell is cracked.';
+  const corrected = 'Only Silas knows the bell is cracked.';
+  let outgoing: Record<string, unknown> | undefined;
+  await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/u, async route => {
+    if (!route.request().url().startsWith('https://api.venice.ai/api/v1/chat/completions')) return route.abort();
+    const { messages } = route.request().postDataJSON();
+    const data = JSON.parse(messages[1].content);
+    const summary = messages[0].content.startsWith('Summarize this');
+    if (summary) outgoing = data;
+    const result = summary ? { text: 'The secret stays private.', rememberedDetails: [{
+      text: original, from: [data.discussion.find((row: { text: string }) => row.text === original).alias],
+    }] } : data.currentAuthor === original ? { reply: 'That stays private.', rememberedDetails: [{ text: original, from: ['a0'] }] }
+      : { reply: 'There is a tram at six.' };
+    return route.fulfill({ json: { choices: [{ message: { content: JSON.stringify(result) }, finish_reason: 'stop' }] } });
+  });
+  await page.setViewportSize({ width: 360, height: 700 });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await vault(page, true);
+  await create(page, 'Bell generator', 'generator');
+  await dialog(page, 'Prepare your story').getByRole('button', { name: 'Continue brainstorming' }).click();
+  const pane = page.getByRole('region', { name: 'Brainstorm Coauthor' });
+  const input = pane.getByLabel('Brainstorm draft');
+  const send = pane.locator('.composer').getByRole('button', { name: 'Discuss', exact: true });
+  const fixed = await geometry(page);
+  await input.fill(original);
+  await send.click();
+  const group = pane.locator('.remembered-review');
+  await group.getByRole('button', { name: 'Edit', exact: true }).click();
+  await group.getByRole('textbox', { name: 'Detail 1 wording' }).fill(corrected);
+  await group.getByRole('button', { name: 'Done editing' }).click();
+  await group.getByRole('checkbox', { name: 'Select detail 1' }).check();
+  await group.getByRole('button', { name: 'Save selected details (1)' }).click();
+  await expect(group.getByText('Remembered details · 1 saved · 0 to review')).toBeVisible();
+  await expect(group.getByText(corrected)).toBeVisible();
+  await page.reload();
+  await page.getByLabel('Vault passphrase').fill(password);
+  await button(page, 'Unlock').click();
+  await expect(group.getByText(corrected)).toBeVisible();
+  await input.fill('When is the tram?');
+  await send.click();
+  await expect(pane.getByText('There is a tram at six.')).toBeVisible();
+  await button(page, 'Summarize').click();
+  await expect(pane.getByLabel('Review Brainstorm summary')).toHaveValue('The secret stays private.');
+  await expect(group).toHaveCount(1);
+  await expect(pane.getByRole('checkbox', { name: 'Select detail 1' })).toHaveCount(0);
+  await button(page, 'Accept summary').click();
+  expect(outgoing?.corrections).toEqual([corrected]);
+  expect(await geometry(page)).toEqual(fixed);
 });

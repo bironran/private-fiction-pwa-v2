@@ -1,4 +1,4 @@
-import { actionFor, decodeDetails, detailKey, detailReviewMatches, priorDraftMask, priorSetupDocuments, replaceDocument, resolveProposal, sameSpan, setupFields,
+import { actionFor, decodeDetails, detailEvidenceCurrent, detailKey, detailReviewBasis, detailReviewMatches, priorDraftMask, priorSetupDocuments, replaceDocument, resolveProposal, setupFields, summaryForDetailRecheck, supersededDetail,
   type DetailReview, type PlanningAction, type PlanningProjection, type ProposalReference, type ReviewRange, type SetupScope } from './planning';
 import { markerTimingEvidence, situationMarkerPacket } from './situationMarker';
 import { previewRequest } from './requestPreview';
@@ -272,7 +272,10 @@ function replyFor(object: Record<string, unknown>, key: string, stage: Task, sta
         if (part && listed.passages.some((passage: { text: string }) => passage.text.includes(exactBefore)) &&
             replaceUnique(part.text, exactBefore, text) !== undefined) proposals.push({ ...shared, kind: entry.kind, target: part.id, revision: part.revision, before: exactBefore });
       }
-    } else if (entry.kind === 'fact' || entry.kind === 'next') proposals.push({ id: proposalId, kind: entry.kind, text });
+    } else if (entry.kind === 'fact' || entry.kind === 'next') {
+      if (entry.kind === 'fact' && supersededDetail(state, detailKey(text))) continue;
+      proposals.push({ id: proposalId, kind: entry.kind, text });
+    }
   }
   if (projectSetup) {
     const fields = setupFields(action.scope);
@@ -2856,6 +2859,9 @@ export class Session {
         receipt.backgroundUndo = { revision: part.revision };
       }
     } else if (proposal.kind === 'fact') {
+      if (supersededDetail(source, detailKey(text))) {
+        throw new Error('This wording was superseded. Review the existing detail in Memory to change it.');
+      }
       receipt.object = id();
       next.facts = [...source.facts, { id: receipt.object, text }];
     } else {
@@ -4355,6 +4361,23 @@ export class Session {
     return this.commitPlanningReview(owner, reviewed, selected, false);
   }
 
+  async recheckDetailReview(owner: string, reviewed: DetailReview, summary: Message) {
+    const scope = this.state.source?.id;
+    if (!scope || this.readOnly || this.closing || this.navigating || this.busy('summary') || this.busy('brainstorm')) return false;
+    try {
+      await this.saveSource(value => {
+        const message = byId(value.brainstorm, owner);
+        if (!message?.detailReview || !same(message.detailReview, reviewed) ||
+            !same(summaryForDetailRecheck(value, this.state.derived, owner, reviewed), summary)) {
+          throw new Error('The summary or detail review changed. Review the current material before saving.');
+        }
+        const detailReview = { ...reviewed, reviewSummaryEdit: undefined, basis: detailReviewBasis(value, this.state.derived, owner) };
+        return { ...value, brainstorm: replaceItem(value.brainstorm, { ...message, detailReview }) };
+      }, { scope, guard: () => !this.state.driveConflicts[sourceKey(scope)] });
+      return true;
+    } catch (error) { this.error(error); return false; }
+  }
+
   async dismissDetail(owner: string, reviewed: DetailReview, rowId: string) {
     const scope = this.state.source?.id;
     if (!scope || this.readOnly || this.closing) return false;
@@ -4402,7 +4425,7 @@ export class Session {
             summary.revision !== basis || this.state.drafts.summary !== local)) throw new Error('Summarize the current discussion before accepting.');
         const unique = new Set<string>();
         const words = new Set(value.facts.filter(fact => !fact.legacy).map(fact => detailKey(fact.text)));
-        const decisions: { id: string; text: string }[] = [];
+        const decisions: { row: DetailReview['rows'][number]; text: string }[] = [];
         for (const item of selected) {
           const row = review?.rows.find(row => row.id === item.id);
           if (!row || unique.has(item.id)) throw new Error('This detail selection changed.');
@@ -4410,23 +4433,34 @@ export class Session {
           const receipt = byId(value.receipts, item.id);
           if (receipt?.selection === 'accepted' && receipt.source === owner && receipt.text === item.text &&
               byId(value.facts, receipt.object ?? '')?.text === item.text) continue;
-          if (receipt || basis !== review?.basis || row.wordingCheck && (!inputs?.[row.id]?.wordingApproved ||
+          if (receipt || review?.reviewSummaryEdit || basis !== review?.basis || row.wordingCheck && (!inputs?.[row.id]?.wordingApproved ||
               inputs[row.id].text !== item.text) || (row.compare && byId(value.facts, row.compare) &&
               (!inputs?.[row.id]?.compared || inputs[row.id].text !== item.text || detailKey(item.text) === detailKey(row.text))) ||
-              !row.from.every(ref => value.brainstorm.some(message => sameSpan(ref, message)))) {
+              !detailEvidenceCurrent(value, row)) {
             throw new Error('Review the current discussion or existing detail before saving.');
           }
           const key = detailKey(item.text);
           if (!key || item.text.length > 1200 || words.has(key)) throw new Error('A selected detail is empty, too long, or already saved.');
           words.add(key);
-          decisions.push(item);
+          decisions.push({ row, text: item.text });
         }
         let next = value;
-        for (const item of decisions) next = this.receipt(next, { ...item, kind: 'fact' }, 'accepted', undefined, item.text, owner);
+        for (const { row, text } of decisions) {
+          next = this.receipt(next, { id: row.id, text: row.text, kind: 'fact' }, 'accepted', undefined, text, owner);
+          next.receipts.at(-1)!.reviewFrom = row.from;
+        }
         if (accept && !message && summary && text) {
+          const edited = text !== summary.text;
           const snapshot: Message = { id: owner, kind: 'summary', at: Date.now(), anchor: summary.anchor, revision: summary.revision,
-            text, coverage: summary.coverage };
-          next = { ...next, writing: [...next.writing, snapshot], brainstorm: [...next.brainstorm, { ...snapshot, detailReview: review }] };
+            text, coverage: summary.coverage,
+            detailReview: review && { ...review, reviewSummaryEdit: edited || undefined } };
+          next = { ...next, writing: [...next.writing, { ...snapshot, detailReview: undefined }], brainstorm: [...next.brainstorm, snapshot] };
+          if (!edited && !decisions.length) next.brainstorm = next.brainstorm.map(row => {
+            // Accepting this unchanged snapshot is the only authority change.
+            // Keep the current card and its draft edits where the author left them.
+            if (row.id === owner || !row.detailReview || !detailReviewMatches(value, this.state.derived, row.id, row.detailReview)) return row;
+            return { ...row, detailReview: { ...row.detailReview, basis: detailReviewBasis(next, this.state.derived, row.id, row) } };
+          });
         }
         return next;
       }, { scope, guard: () => !this.state.driveConflicts[sourceKey(scope)] });

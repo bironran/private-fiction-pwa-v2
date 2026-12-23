@@ -1,4 +1,4 @@
-import { actionFor, priorDraftMask, projectSuggestionRequest, resolveProposal, selectPlanning, setupFields,
+import { actionFor, priorDraftMask, projectSuggestionRequest, resolveProposal, selectPlanning, setupDirectionSource, setupFields,
   type PlanningProjection, type ReviewRange } from './planning';
 import { conversationCraft } from './conversationCraft';
 import { creativeVocabularyGuidance } from './creativeVocabulary';
@@ -276,8 +276,14 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
   const cite = Boolean(setup || ordinaryPlanning || task === 'summary');
   const allPlanning = context?.planningSource ?? source;
   const maskDraft = setup ? priorDraftMask(allPlanning, setup.origin) : undefined;
-  if (setup?.directions && maskDraft?.(setup.directions) !== setup.directions) {
-    throw new Error('Rewrite the directions without draft passages, or put the exact words to retain in their separate field.');
+  if (setup?.origin && (!resolveProposal(allPlanning, setup.origin) || !resolveProposal(source, setup.origin))) {
+    throw new Error('The original setup proposal is no longer available.');
+  }
+  if (setup?.directions) {
+    const directionMask = context?.planningSource ? priorDraftMask(setupDirectionSource(source, allPlanning), setup.origin) : maskDraft!;
+    if (directionMask(setup.directions) !== setup.directions) {
+      throw new Error('Rewrite the directions without draft passages, or put the exact words to retain in their separate field.');
+    }
   }
   const firstDraft = maskDraft && allPlanning.brainstorm.findIndex(message => message.id !== current?.id &&
     (actionFor(source, message)?.kind === 'setup' ||
