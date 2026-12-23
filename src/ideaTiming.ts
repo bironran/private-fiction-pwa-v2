@@ -59,11 +59,15 @@ export function proposalBasis(source: Source, derived: Derived) {
   return scene && end ? { scene, end } : undefined;
 }
 
+export function effectiveProposalDuration(proposal: IdeaProposal, source: Source, target?: Idea, chosen?: IdeaDuration) {
+  return proposal.role
+    ? validDirectorDuration(chosen ?? target?.duration ?? 'few-turns', source)!
+    : chosen ?? proposal.duration ?? proposalIdeaDuration(target);
+}
+
 export function proposalPresentation(proposal: IdeaProposal, source: Source, derived: Derived) {
   const target = source.ideas.find(idea => idea.id === proposal.target);
-  const duration = proposal.role
-    ? validDirectorDuration(target?.duration ?? 'few-turns', source)!
-    : proposal.duration ?? proposalIdeaDuration(target);
+  const duration = effectiveProposalDuration(proposal, source, target);
   const timing = proposal.timing;
   const relative = timing?.kind === 'this-scene' || timing?.kind === 'next-scene';
   const scenes = resolveScenes(source, derived);
@@ -109,6 +113,24 @@ export function proposalPresentation(proposal: IdeaProposal, source: Source, der
   return { duration, durationLabel: ideaDurations[duration], timingLabel,
     label, command, explanation, needsStart, replacementChanged, reviewTiming, reviewState: reviewNow || !reviewTiming && !needsStart && source.kind === 'story'
       ? 'now' as const : 'later' as const };
+}
+
+export function alreadyAppliedIdeaEdit(proposal: IdeaProposal, target: Idea, source: Source, derived: Derived) {
+  const { timing } = proposal;
+  if (proposal.timingReview || target.pendingReview || proposal.text !== target.text || proposal.role !== target.role ||
+      (timing ? 'later' : proposal.state) !== target.state ||
+      effectiveProposalDuration(proposal, source, target) !== (target.duration ?? 'permanent') ||
+      (proposal.ideaType !== undefined && proposal.ideaType !== target.ideaType) ||
+      (proposal.replaces !== undefined && !same(proposal.replaces, target.replaces))) return false;
+  // An update without a start preserves the saved schedule. A repeated start
+  // must match the same situation or plan. Author approval and the scheduling
+  // timestamp are not part of the model's proposed change.
+  if (!timing) return true;
+  const saved = target.timing;
+  if (!saved || timing.kind !== saved.kind || timing.description !== saved.description || timing.planId !== saved.planId) return false;
+  const presentation = proposalPresentation(proposal, source, derived);
+  return !presentation.needsStart && !presentation.replacementChanged && presentation.reviewState === 'later' &&
+    ((timing.kind !== 'this-scene' && timing.kind !== 'next-scene') || same(saved.origin, proposal.basis?.scene));
 }
 
 export function authorTiming(source: Source, derived: Derived, choice: TimingChoice): IdeaTiming {

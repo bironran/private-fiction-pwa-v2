@@ -114,6 +114,25 @@ test('proposal timing recovers a single exact tag without granting permission', 
   }
 });
 
+test('an applied targeted plan keeps its author schedule and a different or revised plan remains reviewable', async () => {
+  const { alreadyAppliedIdeaEdit } = await import('../src/ideaTiming');
+  const source = newSource('The crossing', 'story', initialGlobals().settings);
+  const derived = emptyDerived();
+  source.plannedScenes = [
+    { id: 'station', revision: 'station-v2', title: 'At the station' },
+    { id: 'pier', revision: 'pier-v1', title: 'At the pier' },
+  ];
+  const target = { id: 'guidance', text: 'Put the receipt in view.', role: 'director', state: 'later',
+    updated: 1, duration: 'few-turns', timing: { kind: 'upcoming', planId: 'station', automatic: true } } as const;
+  source.ideas = [target];
+  const proposal = { kind: 'idea', id: 'offer', target: target.id, text: target.text, state: target.state, role: target.role,
+    planRevision: 'station-v2', timing: { kind: 'upcoming', planId: 'station' } } as const;
+  expect(alreadyAppliedIdeaEdit(proposal, target, source, derived)).toBe(true);
+  expect(alreadyAppliedIdeaEdit({ ...proposal, planRevision: 'station-v1' }, target, source, derived)).toBe(false);
+  expect(alreadyAppliedIdeaEdit({ ...proposal, timing: { kind: 'upcoming', planId: 'pier' }, planRevision: 'pier-v1' }, target, source, derived)).toBe(false);
+  expect(alreadyAppliedIdeaEdit({ ...proposal, role: undefined }, target, source, derived)).toBe(false);
+});
+
 test('the first retained start survives dense Post candidates and optional assessment failures stay distinguishable', () => {
   const source = newSource('The axle', 'story', initialGlobals().settings);
   const prior = { id: 'a', version: 'a', input: '', prose: 'The axle snapped.', mode: 'write', pov: '' } as const;

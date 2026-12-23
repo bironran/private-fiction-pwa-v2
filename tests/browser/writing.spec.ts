@@ -2356,3 +2356,49 @@ test('rolled-back passages and earlier reactions disappear on reload', async ({ 
   await expect(coauthor.getByText('Any thoughts on this passage?')).toBeVisible();
   expect(mock.calls).toHaveLength(calls);
 });
+
+test('discussion rollback dismisses both versions of a combined reaction and recovery keeps them retired', async ({ page }) => {
+  const mock = await fakeProvider(page);
+  await setup(page, 'Combined reaction rollback');
+  await addPassage(page, 'The retained beginning.');
+  const story = page.getByTestId('story-pane');
+  const coauthor = page.getByRole('region', { name: 'Writing Coauthor' });
+  const author = 'Any thoughts on this passage?';
+  const reaction = 'I want the radio to go quiet before she answers.';
+  await coauthor.getByRole('textbox').fill('What should we keep in view?');
+  await coauthor.getByRole('button', { name: 'Discuss', exact: true }).click();
+  await expect(coauthor.getByText('A quiet arrival would make room for her answer.')).toBeVisible();
+  await coauthor.getByRole('textbox').fill(author);
+  await story.getByLabel('Story draft').fill('She set down the radio.');
+  await story.locator('.submit').click();
+  await expect(coauthor.getByText(reaction)).toBeVisible();
+  await story.getByRole('button', { name: 'Revise', exact: true }).click();
+  await story.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(coauthor.getByText('Earlier reaction', { exact: true })).toBeVisible();
+  await expect(coauthor.getByText(reaction)).toHaveCount(2);
+  await story.getByLabel('Actions for turn 1').click();
+  await story.getByRole('button', { name: 'Roll back here' }).click();
+  await page.getByRole('dialog', { name: 'Roll back story' }).getByRole('button', { name: 'Roll back here' }).click();
+  await expect(coauthor.getByText('Earlier reaction', { exact: true })).toHaveCount(2);
+
+  const preview = async () => {
+    await coauthor.getByRole('button', { name: 'Reply actions' }).first().click();
+    await coauthor.getByRole('button', { name: 'Rollback to here' }).click();
+  };
+  const dialog = page.getByRole('dialog', { name: 'Rollback to here' });
+  await preview();
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(coauthor.getByText(author)).toBeVisible();
+  await expect(coauthor.getByText('Earlier reaction', { exact: true })).toHaveCount(2);
+  await preview();
+  await dialog.getByRole('button', { name: 'Remove message', exact: true }).click();
+  await expect(coauthor.getByText(author)).toHaveCount(0);
+  await expect(coauthor.getByText('Earlier reaction', { exact: true })).toHaveCount(0);
+  await expect(coauthor.getByText(reaction)).toHaveCount(0);
+  const posts = mock.calls.filter(call => call.task === 'post').length;
+  await story.getByText('Recover rolled-back passages', { exact: true }).click();
+  await story.getByRole('button', { name: 'Restore passages' }).click();
+  await expect(story.getByText('Orla folded the map. The radio stayed quiet.')).toBeVisible();
+  await expect(coauthor.getByText(reaction)).toHaveCount(0);
+  expect(mock.calls.filter(call => call.task === 'post')).toHaveLength(posts);
+});

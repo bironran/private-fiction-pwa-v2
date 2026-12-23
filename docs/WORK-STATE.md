@@ -1,7 +1,7 @@
 # Engineering status
 
 - Profile overlap and preview use the actual prose and conversational renderers. Stale background attachments stop blocking ordinary planning. The planning starter uses its ordinary request path.
-- Writing Coauthor, Brainstorm and Story Builder replies offer Retry, discussion rollback and available Diagnostics. A replacement keeps the original conversation position and has its own generation identity. Brainstorm Undo survives repeated Retry and reopening. Retrying a Post retires its matching hidden observation once the replacement saves. Discussion rollback preserves independent decisions, accepted summaries and story passages, including when passages are recovered or revised.
+- Writing Coauthor, Brainstorm and Story Builder replies offer Retry, discussion rollback and available Diagnostics. A replacement keeps its position and gets a fresh generation identity. Retry presents changed scheduling for an undone Brainstorm idea for explicit acceptance and omits targeted updates that already match the saved idea. Retrying a Post retires its matching hidden observation once the replacement saves. Discussion rollback preserves independent decisions, accepted summaries and passages while retiring reactions for each linked passage version.
 - Rolled-back story passages and superseded Posts remain recoverable in the unlocked session. Associated reactions return with restored passages if the discussion has not retired them. Encrypted device recovery still supports **Recover removed turn**, interrupted generation and drafts. Portable JSON format 3 and encrypted backup format 6 preserve discussion metadata when present. Older files remain readable. Direct beta-to-main copying requires compatible storage contracts.
 - Diagnostics supports immediate content or redacted clipboard copying for the current action or multiple visible selections. Changing the action-type filter clears those selections.
 
@@ -44,7 +44,7 @@
 
 ## Verification
 
-The reply repairs matched all 360 ordinary request fingerprints against the previous release. Regressions exercise successive Retry across reopen, proposal changes and pending cards, hidden Post observation expiry in the next Narrative request, recovery and revision after discussion rollback, and filtered Diagnostics clipboard copying.
+The latest reply repairs passed the production build, 395 offline tests and all 86 intercepted Chromium journeys with the synthetic Drive configuration. The opt-in outbox benchmark was skipped. All 360 ordinary request fingerprints matched the preceding revision. Synthetic regressions cover Undo across changed schedules and portable copies, repeated targeted updates, and removal of earlier reactions after Edit or Retry, including when a passage is recovered.
 
 The reply actions and recovery update passed `npm run build`, the full offline test suite and 84 intercepted Chromium journeys on Node 24.19.0. The optional outbox benchmark was skipped. The update matched 360 ordinary request fingerprints against the preceding release, including Narrative, automatic Post, direct setup and combined submissions. Synthetic tests exercised replace-in-place admission, failed and cancelled replacements, stale candidate attachments, session recovery, encrypted transfers and stale-device sync.
 
