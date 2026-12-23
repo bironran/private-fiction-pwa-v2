@@ -1,4 +1,4 @@
-import { coverageLabel, omittedReviewRange, type ReviewRange } from './planning';
+import { coverageLabel, detailEvidenceCurrent, detailKey, omittedReviewRange, type ReviewRange } from './planning';
 import { RememberedDetails } from './PlanningReview';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { backgroundStatus } from './BackgroundPane';
@@ -120,9 +120,12 @@ export function ReviewStory({ source, session, close, edit: drill, draft, change
   const local = session.savedVersionAcknowledgment(options);
   const needsAcknowledgment = local && local.token !== draft.acknowledgment;
   const summary = discussionSummary(source, session.snapshot.derived, session.busy('summary'), !!session.snapshot.summaryFailed);
+  const savedDetails = new Set(source.facts.filter(fact => !fact.legacy).map(fact => detailKey(fact.text)));
+  const decided = new Set(source.receipts.map(receipt => receipt.id));
   const pendingDetails = [...source.brainstorm, ...(summary.candidate ? [summary.candidate] : [])].reduce((count, row) =>
     count + (row.detailReview && session.detailReviewCurrent(row.id, row.detailReview) ?
-      row.detailReview.rows.filter(item => !source.receipts.some(receipt => receipt.id === item.id)).length : 0), 0);
+      row.detailReview.rows.filter(item => !decided.has(item.id) && detailEvidenceCurrent(source, item) &&
+        !savedDetails.has(detailKey(session.detailInputs(row.id)[item.id]?.text ?? item.text))).length : 0), 0);
   const conflict = !!session.snapshot.driveConflicts[`2.1/${source.id}`];
   const changed = !sameReviewedGeneratorMaterial(source, draft.source, options);
   const include = (field: keyof StoryCopySelection, label: string, disabled = false) => ({

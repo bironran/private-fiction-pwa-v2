@@ -3,7 +3,7 @@ import { expect, test, vi } from 'vitest';
 import { currentSummaryRevision, emptyDerived, id, initialGlobals, newSource, type Activity, type Message } from '../src/domain';
 import { newBackgroundPart, requestTokens } from '../src/background';
 import { packet } from '../src/prompts';
-import { priorDraftMask, proposalReference, replaceDocument, uncoveredPlanning } from '../src/planning';
+import { priorDraftMask, proposalReference, replaceDocument, summaryForDetailRecheck, uncoveredPlanning } from '../src/planning';
 import { activityKey, LocalDatabase, Repository, sourceKey } from '../src/repository';
 import { decodeObject, ResponseValidationError } from '../src/responseJson';
 import { Session } from '../src/session';
@@ -614,5 +614,249 @@ test('replacing a reply in place leaves an accepted snapshot but opens a summary
     expect(status().warning).toBeUndefined();
     expect(status().canSummarize).toBe(false);
     expect(session.snapshot.source!.writing[0]).toEqual(accepted);
+  } finally { await session.lock(); local.db.close(); }
+});
+
+const bellClaim = 'Only Mara knows the bell is cracked.';
+const repeatedClaim: Completion = async ({ task, messages }) => {
+  if (task === 'brainstorm') {
+    const data = JSON.parse(messages[1].content);
+    return JSON.stringify(data.currentAuthor === bellClaim
+      ? { reply: 'Her secret.', rememberedDetails: [{ text: bellClaim, from: ['a0'] }] }
+      : { reply: 'At six.' });
+  }
+  if (task === 'summary') {
+    const data = JSON.parse(messages[1].content);
+    const author = data.discussion.find((r: { text: string }) => r.text === bellClaim);
+    return JSON.stringify({ text: 'Keep the bell a private matter.',
+      rememberedDetails: [{ text: bellClaim, from: [author.alias] }] });
+  }
+  return '{"characters":[]}';
+};
+
+test('accepting a summary leaves one supported review of a pending fact after unlock', async () => {
+  const { local, session } = await generator(repeatedClaim);
+  let active = session;
+  try {
+    expect(await session.discuss('brainstorm', undefined, undefined, bellClaim)).toBe(true);
+    const first = session.snapshot.source!.brainstorm.at(-1)!;
+    expect(session.detailReviewCurrent(first.id, first.detailReview!)).toBe(true);
+    await session.summarize();
+    expect(await session.acceptSummary()).toBe(true);
+    const scope = session.snapshot.source!.id;
+    await session.lock();
+    const repo = await Repository.unlock(local, 'synthetic setup only');
+    active = new Session(repo, await repo.globals(), await repo.read<Activity>(activityKey), repeatedClaim);
+    await active.open(active.snapshot.globals.entries.find(e => e.id === scope));
+    const saved = active.snapshot.source!;
+    expect(saved.facts).toHaveLength(0);
+    expect(saved.writing.filter(r => r.kind === 'summary')).toHaveLength(1);
+    const ready = saved.brainstorm.flatMap(m => {
+      const review = m.detailReview;
+      if (!review || !active.detailReviewCurrent(m.id, review)) return [];
+      return review.rows.filter(r => r.text === bellClaim && !saved.receipts.some(d => d.id === r.id))
+        .map(item => ({ owner: m.id, review, item }));
+    });
+    expect(ready).toHaveLength(1);
+    const { owner, review, item } = ready[0];
+    expect(await active.saveDetailReview(owner, review, [item])).toBe(true);
+    expect(await active.saveDetailReview(owner, review, [item])).toBe(true);
+    const stored = await repo.source(scope);
+    expect(stored.facts.map(r => r.text)).toEqual([bellClaim]);
+    expect(stored.receipts.filter(d => d.id === item.id)).toHaveLength(1);
+  } finally { await active.lock(); local.db.close(); }
+});
+
+test('accepting a summary with no matching group keeps current setup details reviewable', async () => {
+  const { local, session } = await generator(async request => {
+    if (request.task === 'summary') return '{"text":"The bell stays private."}';
+    if (request.task !== 'brainstorm') return '{"characters":[]}';
+    const data = JSON.parse(request.messages[1].content);
+    if (data.currentAuthor === bellClaim) return '{"reply":"That stays private."}';
+    const prior = data.workingDiscussion.find((row: { text: string }) => row.text === bellClaim);
+    return JSON.stringify({ reply: 'Two drafts for review.',
+      changes: [{ kind: 'foundation', text: oldFoundation }, { kind: 'opening', text: oldOpening }],
+      rememberedDetails: [{ text: bellClaim, from: [prior.alias] }],
+    });
+  });
+  try {
+    await session.discuss('brainstorm', undefined, undefined, bellClaim);
+    expect(await session.suggestProject()).toBe(true);
+    const setup = session.snapshot.source!.brainstorm.at(-1)!;
+    expect(setup.planning?.kind).toBe('setup');
+    const item = setup.detailReview!.rows[0];
+    session.editDetailInputs(setup.id, { [item.id]: { selected: true, text: 'Only Silas knows the bell is cracked.' } });
+    await session.summarize();
+    expect(await session.acceptSummary()).toBe(true);
+    const saved = session.snapshot.source!.brainstorm.find(row => row.id === setup.id)!;
+    expect(session.detailReviewCurrent(saved.id, saved.detailReview!)).toBe(true);
+    expect(session.detailInputs(saved.id)[item.id]).toEqual({ selected: true, text: 'Only Silas knows the bell is cracked.' });
+    expect(session.snapshot.source!.facts).toEqual([]);
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test('an edited group preserves the correction against the original unchanged citation', async () => {
+  const corrected = 'Only Silas knows the bell is cracked.';
+  let nextDiscuss: Record<string, unknown> | undefined;
+  const complete: Completion = request => {
+    if (request.task === 'discuss') {
+      nextDiscuss = JSON.parse(request.messages[1].content);
+      return Promise.resolve('{"reply":"Silas alone knows."}');
+    }
+    return repeatedClaim(request);
+  };
+  const { local, session, repo } = await generator(complete);
+  let active = session;
+  try {
+    expect(await session.discuss('brainstorm', undefined, undefined, bellClaim)).toBe(true);
+    const reply = session.snapshot.source!.brainstorm.at(-1)!;
+    const review = reply.detailReview!;
+    const item = review.rows[0];
+    session.editDetailInputs(reply.id, { [item.id]: { text: corrected, selected: true } });
+    expect(await session.saveDetailReview(reply.id, review, [{ id: item.id, text: corrected }])).toBe(true);
+    const stored = await repo.source(session.snapshot.source!.id);
+    expect(stored.facts.map(f => f.text)).toEqual([corrected]);
+    const receipt = stored.receipts.find(r => r.id === item.id)!;
+    expect(receipt).toMatchObject({
+      proposal: { id: item.id, kind: 'fact', text: bellClaim }, text: corrected,
+      source: reply.id, object: stored.facts[0].id, reviewFrom: item.from,
+    });
+    const isolated = copyPortableStory({ source: stored });
+    expect(isolated.receipts[0]).toMatchObject({ object: isolated.facts[0].id,
+      reviewFrom: [{ message: isolated.brainstorm.find(message => message.text === bellClaim)!.id }] });
+    await session.lock();
+    const unlocked = await Repository.unlock(local, 'synthetic setup only');
+    active = new Session(unlocked, await unlocked.globals(), await unlocked.read<Activity>(activityKey), complete);
+    await active.open(active.snapshot.globals.entries.find(entry => entry.id === stored.id));
+    expect(await active.discuss('brainstorm', undefined, undefined, 'When is the tram?')).toBe(true);
+    await active.summarize();
+    const candidate = active.snapshot.derived.summary!;
+    expect(candidate.text).toBe('Keep the bell a private matter.');
+    expect(candidate.detailReview?.rows.some(r => r.text === bellClaim && !r.compare) ?? false).toBe(false);
+    expect(await active.acceptSummary()).toBe(true);
+    expect(await active.copy('Ferry story', 'story', undefined, { summaries: false, ideas: false, opening: false })).toBe(true);
+    expect(await active.discuss('writing', undefined, undefined, 'Who knows about the bell?')).toBe(true);
+    expect(nextDiscuss?.corrections).toEqual([corrected]);
+    expect(JSON.stringify(nextDiscuss)).not.toContain(bellClaim);
+  } finally { await active.lock(); local.db.close(); }
+});
+
+test('an edited snapshot requires re-review before saving a pending detail', async () => {
+  const { local, session } = await generator(repeatedClaim);
+  try {
+    await session.discuss('brainstorm', undefined, undefined, bellClaim);
+    const reply = session.snapshot.source!.brainstorm.at(-1)!;
+    const review = reply.detailReview!;
+    const item = review.rows[0];
+    session.editDetailInputs(reply.id, { [item.id]: { text: item.text, selected: true } });
+    await session.summarize();
+    session.editSummary({ id: session.snapshot.derived.summary!.id, text: 'Only Silas knows the bell is cracked.' });
+    expect(await session.acceptSummary()).toBe(true);
+    expect(await session.saveDetailReview(reply.id, review, [item])).toBe(false);
+    const accepted = summaryForDetailRecheck(session.snapshot.source!, session.snapshot.derived, reply.id, review)!;
+    expect(accepted.text).toBe('Only Silas knows the bell is cracked.');
+    expect(await session.recheckDetailReview(reply.id, review, accepted)).toBe(true);
+    expect(session.snapshot.source!.facts).toEqual([]);
+    expect(session.detailInputs(reply.id)[item.id]?.selected).toBe(true);
+    const refreshed = session.snapshot.source!.brainstorm.find(row => row.id === reply.id)!.detailReview!;
+    expect(session.detailReviewCurrent(reply.id, refreshed)).toBe(true);
+    expect(await session.dismissDetail(reply.id, refreshed, item.id)).toBe(true);
+    expect(await session.saveDetailReview(reply.id, refreshed, [item])).toBe(false);
+    expect(session.snapshot.source!.facts).toEqual([]);
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test('a summary saves the chosen row, keeps the remainder pending, and supports Undo', async () => {
+  const { local, session } = await generator(async ({ task, messages }) => {
+    if (task !== 'summary') return '{"reply":"I follow."}';
+    const data = JSON.parse(messages[1].content);
+    const cite = data.discussion.find((row: { speaker: string }) => row.speaker === 'author').alias;
+    return JSON.stringify({ text: 'The bell and tram both matter.', rememberedDetails: [
+      { text: bellClaim, from: [cite] }, { text: 'The tram runs at six.', from: [cite] },
+    ] });
+  });
+  try {
+    await session.discuss('brainstorm', undefined, undefined, bellClaim + ' The tram runs at six.');
+    await session.summarize();
+    const candidate = session.snapshot.derived.summary!;
+    const [chosen, remainder] = candidate.detailReview!.rows;
+    expect(await session.acceptSummary([chosen])).toBe(true);
+    const accepted = session.snapshot.source!.brainstorm.find(row => row.id === candidate.id)!;
+    expect(session.snapshot.source!.facts.map(fact => fact.text)).toEqual([bellClaim]);
+    expect(session.detailReviewCurrent(accepted.id, accepted.detailReview!)).toBe(true);
+    expect(await session.saveDetailReview(accepted.id, accepted.detailReview!, [remainder])).toBe(true);
+    await session.undo(session.snapshot.source!.receipts.find(receipt => receipt.id === chosen.id)!);
+    expect(session.snapshot.source!.facts.map(fact => fact.text)).toEqual([remainder.text]);
+    expect(session.snapshot.source!.writing.filter(row => row.kind === 'summary')).toHaveLength(1);
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test('superseded wording can be restored by correcting the saved detail', async () => {
+  const corrected = 'Only Silas knows the bell is cracked.';
+  const other = 'The tram runs at six.';
+  const { local, session } = await generator(async ({ task, messages }) => {
+    if (task !== 'brainstorm') return '{"characters":[]}';
+    const data = JSON.parse(messages[1].content);
+    return JSON.stringify({ reply: 'Details for review.', rememberedDetails: [
+      { text: bellClaim, from: ['a0'] }, { text: other, from: ['a0'] },
+    ] });
+  });
+  try {
+    await session.discuss('brainstorm', undefined, undefined, bellClaim);
+    const reply = session.snapshot.source!.brainstorm.at(-1)!;
+    const review = reply.detailReview!;
+    const [original, additional] = review.rows;
+    expect(await session.saveDetailReview(reply.id, review, [{ id: original.id, text: corrected }])).toBe(true);
+    expect(await session.saveDetailReview(reply.id, review, [{ id: additional.id, text: bellClaim }])).toBe(false);
+    expect(await session.saveDetailReview(reply.id, review, [additional])).toBe(true);
+    const { facts, receipts } = session.snapshot.source!;
+    await session.undo(receipts.find(receipt => receipt.id === additional.id)!);
+    const target = facts.find(fact => fact.text === corrected)!;
+    await session.changeSource(value => ({ ...value, facts: value.facts.map(fact => fact.id === target.id ? { ...fact, text: bellClaim } : fact) }));
+    expect(session.snapshot.source!.facts).toEqual([{ ...target, text: bellClaim }]);
+    expect(session.snapshot.source!.receipts.find(receipt => receipt.id === original.id)?.text).toBe(corrected);
+    await session.changeSource(value => ({ ...value, facts: value.facts.filter(fact => fact.id !== target.id) }));
+    await session.discuss('brainstorm', undefined, undefined, bellClaim);
+    const fresh = session.snapshot.source!.brainstorm.at(-1)!;
+    const selected = fresh.detailReview!.rows.find(row => row.text === bellClaim)!;
+    expect(await session.saveDetailReview(fresh.id, fresh.detailReview!, [selected])).toBe(true);
+    expect(session.snapshot.source!.facts.map(fact => fact.text)).toEqual([bellClaim]);
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test.each(['foundation', 'opening', 'both'] as const)('retry of %s accepts original directions copied by its first rewrite', async scope => {
+  const direction = 'Only Mara knows that the keeper is actually her father.';
+  const first = direction + ' The pier belongs to a family trust.';
+  const second = 'The family owns the pier. Mara alone knows who her father is.';
+  const words = 'one small harbor';
+  const attempts: { authorReviewedDirections: string; keepTheseExactWords: string }[] = [];
+  const { local, session } = await generator(async ({ task, messages }) => {
+    if (task !== 'brainstorm') return '{"characters":[]}';
+    const data = JSON.parse(messages[1].content);
+    if (!data.authorReviewedDirections) return JSON.stringify({ reply: 'First pair.', changes: [
+      { kind: 'foundation', text: oldFoundation }, { kind: 'opening', text: oldOpening },
+    ] });
+    attempts.push(data);
+    const revised = attempts.length < 3 ? first : second;
+    return JSON.stringify({ reply: 'Revised.', changes:
+      (scope === 'both' ? ['foundation', 'opening'] : [scope]).map(kind =>
+        ({ kind, text: kind === 'opening' && scope === 'both' ? 'The deckhand sat alone. ' + revised : revised })),
+    });
+  });
+  try {
+    expect(await session.suggestProject()).toBe(true);
+    const pair = session.snapshot.source!.brainstorm.at(-1)!;
+    const origin = proposalReference(pair, pair.proposals!.find(p => p.kind === 'foundation')!);
+    expect(await session.suggestProject(scope, origin, direction, words)).toBe(true);
+    const previous = session.snapshot.source!.brainstorm.at(-1)!;
+    expect(previous.proposals?.[0].text).toBe(first);
+    const ok = await session.retryReply(session.snapshot.source!.id, 'brainstorm', previous);
+    expect(ok, session.snapshot.error).toBe(true);
+    expect(attempts.map(a => a.authorReviewedDirections)).toEqual([direction, direction, direction]);
+    expect(attempts.map(a => a.keepTheseExactWords)).toEqual([words, words, words]);
+    expect(JSON.stringify(attempts[1])).not.toContain('The pier belongs to a family trust.');
+    expect(session.snapshot.source!.brainstorm.find(r => r.id === previous.id)?.proposals?.[0].text).toBe(second);
+    expect(session.snapshot.source!.brainstorm.find(r => r.id === pair.id)?.proposals).toEqual(pair.proposals);
+    expect(session.snapshot.source!.foundation).toBe('');
   } finally { await session.lock(); local.db.close(); }
 });
