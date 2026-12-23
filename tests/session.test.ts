@@ -3793,7 +3793,7 @@ test('retry replaces an older reply in place, keeps subsequent exchanges and inv
     expect(packets.at(-1)).not.toMatch(/Later reply sentinel|Retain the map|Unsent independent/);
     expect(current.ideas.map(idea => idea.text)).toEqual(['Signal the spring tide.', 'Ring when a visitor arrives.']);
     expect(current.directions.at(-1)?.text).toBe('Keep the window open.');
-    expect(await session.acceptSummary()).toBeUndefined();
+    expect(await session.acceptSummary()).toBe(false);
     expect(session.snapshot.error).toMatch(/current discussion/);
     expect(session.snapshot.drafts.brainstorm).toBe('Unsent independent draft.');
     expect(session.diagnostics.list().some(trace => trace.chain === old.operation)).toBe(true);
@@ -4195,9 +4195,9 @@ test('retry of a fresh Story Builder pair excludes later discussion and preserve
     expect(latest).toMatchObject({ foundation: 'Charter 1', opening: 'Opening 1' });
     expect(latest.brainstorm.find(row => row.id === original.id)).toMatchObject({ text: 'Setup pair 2' });
     expect(latest.brainstorm.find(row => row.id === original.id)?.proposals?.slice(-2).map(offer => offer.text)).toEqual(['Charter 2', 'Opening 2']);
-    expect(packets.at(-1)?.[0].content).toContain('Create both afresh');
+    expect(packets.at(-1)?.[0].content).toContain('Write each document afresh');
     expect(packets.at(-1)?.[1].content).toContain('A premise before setup.');
-    expect(packets.at(-1)?.[1].content).not.toMatch(/Setup pair 1|A private later message/);
+    expect(packets.at(-1)?.[1].content).not.toMatch(/Setup pair 1|A private later message|Charter 1|Opening 1/);
   } finally { await session.lock(); local.db.close(); }
 });
 

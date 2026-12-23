@@ -74,7 +74,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await page.getByRole('dialog', { name: 'Prepare your story' }).getByRole('button', { name: 'Continue brainstorming' }).click();
     await expect(page.getByLabel('Brainstorm draft', { exact: true })).toBeVisible();
     await button(page, 'Memory').filter({ visible: true }).click();
-    await expect(page.getByLabel('Opening', { exact: true })).toHaveValue('The last ferry did not come back.');
+    await expect(page.getByLabel('Saved Opening', { exact: true })).toHaveText('The last ferry did not come back.');
     await button(page, 'Open library').click();
     await expect(page.locator('.shelf').filter({ has: page.getByRole('heading', { name: 'Stories', exact: true }) })
       .getByRole('button', { name: 'Lantern at the ferry', exact: true })).toBeVisible();

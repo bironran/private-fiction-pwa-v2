@@ -1,3 +1,4 @@
+import { eligiblePlanning, uncoveredPlanning } from './planning';
 import { currentSummaryRevision, defaultParticipation, same, storyVoices, type Derived, type Settings, type Source } from './domain';
 
 export const storySetupRevision = 1;
@@ -10,19 +11,20 @@ export function discussionSummary(source: Source, derived: Derived, busy: boolea
   const accepted = source.writing.filter(message => message.kind === 'summary');
   const ids = new Set(accepted.map(message => message.id));
   const anchor = source.brainstorm.findLastIndex(message => ids.has(message.id));
-  const count = source.brainstorm.filter(meaningfulDiscussion).length;
-  const newer = source.brainstorm.slice(anchor + 1).some(meaningfulDiscussion);
+  const count = eligiblePlanning(source).filter(meaningfulDiscussion).length;
+  const uncovered = uncoveredPlanning(source).filter(meaningfulDiscussion);
+  const newer = anchor < 0 ? count > 0 : uncovered.some(row => source.brainstorm.indexOf(row) > anchor);
   const candidate = derived.summary && !ids.has(derived.summary.id) ? derived.summary : undefined;
-  const current = !!candidate && candidate.revision === currentSummaryRevision(source, derived);
+  const current = !!candidate && candidate.revision === currentSummaryRevision(source, derived, candidate.id);
   const canSummarize = count > 0 && !busy && !current && (newer || !!candidate || failed);
-  const warning = newer ? !accepted.length ? 'Discussion details may not transfer.' :
+  const warning = !newer && uncovered.length && accepted.some(row => row.coverage?.missing) ? 'Earlier discussion falls outside the accepted coverage.' : newer ? !accepted.length ? 'Discussion details may not transfer.' :
     anchor === -1 ? 'Some discussion may fall outside the accepted summaries.' :
       'Newer discussion details may not transfer.' : undefined;
   const label = busy ? 'Summarizing…' : failed ? 'Summary unavailable · retry' :
     current ? 'Summary awaiting review' : candidate ? 'Earlier candidate · update before accepting' :
       newer ? !accepted.length ? 'Discussion not summarized' : anchor === -1 ? 'Earlier accepted summary' : 'New discussion since summary' :
         accepted.length ? 'Discussion summarized · Accepted' : 'Nothing to summarize yet';
-  return { accepted, count, candidate, current, canSummarize, warning, label };
+  return { accepted, count, candidate, current, canSummarize, warning, label, uncovered };
 }
 
 export type StoryCopySelection = { ideas: boolean; summaries: boolean; opening: boolean; background?: boolean; narrativeStyle?: boolean };

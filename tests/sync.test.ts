@@ -1,3 +1,4 @@
+import { discussionSpan } from '../src/planning';
 import 'fake-indexeddb/auto';
 import { expect, test, vi } from 'vitest';
 import { id, newSource, remapSourceIds, type Activity, type Globals, type Source, type Turn } from '../src/domain';
@@ -889,4 +890,27 @@ for (const mode of ['retained', 'recovered', 'revised'] as const) test(`discussi
     await author.lock();
     left.close(); right.close(); b.clear(); a.local.db.close(); b.local.db.close();
   }
+});
+
+test('planning review authority survives encrypted incremental publication and removal of its pending group', async () => {
+  const { a, b, left, right, selected, stream } = await paired();
+  const author: import('../src/domain').Message = { id: id(), kind: 'author', at: 1, text: 'Only the usher knows the bell is cracked.' };
+  const partner: import('../src/domain').Message = { id: id(), kind: 'partner', at: 2, text: 'One remembered detail is ready.',
+    replyTo: author.id, detailReview: { basis: '', rows: [{ id: id(), text: author.text, from: [discussionSpan(author)] }] } };
+  const snapshot: import('../src/domain').Message = { id: id(), kind: 'summary', at: 3, text: 'The usher has private knowledge.',
+    coverage: { direct: [discussionSpan(author)], via: [], missing: 1 } };
+  try {
+    await a.update(stream, [{ apply: value => ({ ...value as Source, brainstorm: [author, partner, snapshot], writing: [snapshot] }) }]);
+    expect(await left.flush()).toEqual([]);
+    expect(await right.refresh(stream)).toMatchObject({ changed: true });
+    expect(await b.local.get(stream)).toMatchObject({ format: 3 });
+    expect(await b.source(selected.id)).toMatchObject({ brainstorm: [author, partner, snapshot], writing: [snapshot], facts: [] });
+
+    await a.update(stream, [{ apply: value => ({
+      ...value as Source, brainstorm: (value as Source).brainstorm.filter(row => row.id !== partner.id),
+    }) }]);
+    expect(await left.flush()).toEqual([]);
+    expect(await right.refresh(stream)).toMatchObject({ changed: true });
+    expect(await b.source(selected.id)).toMatchObject({ brainstorm: [author, snapshot], writing: [snapshot], facts: [] });
+  } finally { left.close(); right.close(); a.clear(); b.clear(); a.local.db.close(); b.local.db.close(); }
 });

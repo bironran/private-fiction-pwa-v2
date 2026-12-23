@@ -4,7 +4,7 @@ import type { Repository } from './repository';
 
 export type DeviceContinuity = { resume?: boolean; recovery?: boolean; target?: { id: string; workspace: Workspace };
   opened?: Record<string, number>; drafts?: Record<string, Unsent> };
-type Unsent = { at: number; version?: string; mode: Mode; slots: Partial<Record<ComposerSlot, string>>; stamps?: DraftStamps; revision?: Drafts['revision'] };
+type Unsent = { at: number; version?: string; mode: Mode; slots: Partial<Record<ComposerSlot, string>>; stamps?: DraftStamps; revision?: Drafts['revision']; materials?: Drafts['materials'] };
 export const continuityKey = 'device/continuity-v1';
 
 const effective = (value: DeviceContinuity = {}) => ({ ...value, resume: value.resume ?? true, recovery: value.recovery ?? true });
@@ -63,7 +63,7 @@ export class Continuity {
       [drafts.mode]: drafts.story, [drafts.mode === 'write' ? 'instruct' : 'write']: drafts.otherStory,
       writing: drafts.writing, brainstorm: drafts.brainstorm,
     };
-    const value = { at: Date.now(), version: latest(source.turns)?.version, mode: drafts.mode, slots, stamps: drafts.draftStamps, revision: drafts.revision };
+    const value = { at: Date.now(), version: latest(source.turns)?.version, mode: drafts.mode, slots, stamps: drafts.draftStamps, revision: drafts.revision, materials: drafts.materials };
     const old = this.pending.get(source.id);
     clearTimeout(old?.timer);
     const timer = setTimeout(() => this.flush(source.id), immediate ? 0 : 500);
@@ -80,7 +80,7 @@ export class Continuity {
       if (!current.recovery) return current;
       const drafts = { ...current.drafts };
       const { value } = pending;
-      if (Object.values(value.slots).some(Boolean) || value.revision?.text) drafts[id] = value;
+      if (Object.values(value.slots).some(Boolean) || value.revision?.text || Object.values(value.materials ?? {}).some(Boolean)) drafts[id] = value;
       else delete drafts[id];
       return { ...current, drafts: Object.fromEntries(Object.entries(drafts).sort((a, b) => b[1].at - a[1].at).slice(0, 20)) };
     });
@@ -125,11 +125,19 @@ export class Continuity {
       ? saved.revision : undefined;
     const basis = saved.version === latest(source.turns)?.version;
     const other = mode === 'write' ? 'instruct' : 'write';
+    const materials: Drafts['materials'] = {};
+    for (const field of ['foundation', 'opening'] as const) {
+      const draft = saved.materials?.[field];
+      if (draft && draft.text !== source[field] && (field !== 'opening' || source.kind === 'project') &&
+          typeof draft.text === 'string' && typeof draft.base === 'string' && typeof draft.stamp === 'string') {
+        materials[field] = { ...draft, recovered: true };
+      }
+    }
     return {
       drafts: { ...submitted, draftStamps: saved.stamps, mode, story: basis ? submitted.story || forward(mode) || '' : submitted.story,
         otherStory: basis ? submitted.otherStory || forward(other) : submitted.otherStory,
         writing: submitted.writing || discussion('writing', slots.writing), brainstorm: submitted.brainstorm || discussion('brainstorm', slots.brainstorm),
-        revision: submitted.revision ?? revision },
+        revision: submitted.revision ?? revision, materials },
       ...(!basis && (forward('write') || forward('instruct')) && { stale: { ...saved, slots: { write: forward('write'), instruct: forward('instruct') } } }),
     };
   }

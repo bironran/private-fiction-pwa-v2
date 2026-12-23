@@ -113,8 +113,13 @@ test('opening and typing stay read-only on Drive until Foundation is explicitly 
   await page.getByRole('button', { name: 'The harbor generator', exact: true }).click();
   await draft.fill('A reusable-generator discussion draft.');
   await page.getByRole('button', { name: 'Memory', exact: true }).click();
-  await page.getByLabel('Foundation', { exact: true }).fill('A generator foundation draft.');
-  await page.getByLabel('Opening', { exact: true }).fill('A generator opening draft.');
+  for (const field of ['foundation', 'opening'] as const) {
+    await page.getByRole('button', { name: `Add ${field}`, exact: true }).click();
+    const editor = page.getByRole('dialog', { name: `Edit ${field}` });
+    await editor.locator('textarea').fill(`A generator ${field} draft.`);
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog', { name: `Save changes to the ${field}?` }).getByRole('button', { name: 'Discard changes' }).click();
+  }
   await page.getByRole('button', { name: 'Open library' }).click();
   await page.getByRole('button', { name: 'The harbor key', exact: true }).click();
   await expect(page.getByLabel('Story draft')).toHaveValue('A forward draft.');
@@ -124,7 +129,8 @@ test('opening and typing stay read-only on Drive until Foundation is explicitly 
   await page.getByRole('button', { name: 'Memory', exact: true }).click();
   const sourceUploads = () => fixture.events.filter(event => event.method === 'POST' && event.slot?.startsWith('2.1/')).length;
   const initialUploads = sourceUploads();
-  const foundation = page.getByLabel('Foundation', { exact: true });
+  await page.getByRole('button', { name: 'Add foundation', exact: true }).click();
+  const foundation = page.getByRole('dialog', { name: 'Edit foundation' }).getByLabel('Foundation', { exact: true });
   await foundation.pressSequentially('The harbor', { delay: 300 });
   await page.waitForTimeout(1200);
   const afterDrafts = await writes();
@@ -132,7 +138,8 @@ test('opening and typing stay read-only on Drive until Foundation is explicitly 
   expect(afterDrafts).toMatchObject({ source: initial.source, globals: initial.globals, activity: initial.activity });
   expect(driveMutations()).toBe(initialMutations);
   await foundation.press('Control+Enter');
-  await expect.poll(writes).toEqual({ ...afterDrafts, source: initial.source + 1 });
+  await expect.poll(async () => (await writes()).source).toBe(initial.source + 1);
+  expect(await writes()).toMatchObject({ source: initial.source + 1, globals: initial.globals, activity: initial.activity });
   await expect.poll(sourceUploads).toBe(initialUploads + 1);
 });
 
@@ -323,10 +330,13 @@ test('desktop and phone profile restore selectively, keep both versions, and ope
   await page.getByRole('dialog', { name: 'Prepare your story' }).getByRole('button', { name: 'Continue brainstorming' }).click();
   await expect(page.getByLabel('Brainstorm draft')).toBeVisible();
   await page.getByRole('button', { name: 'Memory', exact: true }).click();
-  await page.getByLabel('Foundation', { exact: true }).fill('An island where the lamps never dim.');
-  await page.getByLabel('Opening', { exact: true }).fill('The ferry reached the island.');
-  await page.getByRole('button', { name: 'Save foundation' }).click();
-  await page.getByRole('button', { name: 'Save opening' }).click();
+  for (const [field, text] of [['foundation', 'An island where the lamps never dim.'], ['opening', 'The ferry reached the island.']]) {
+    await page.getByRole('button', { name: `Add ${field}`, exact: true }).click();
+    const editor = page.getByRole('dialog', { name: `Edit ${field}` });
+    await editor.locator('textarea').fill(text);
+    await editor.getByRole('button', { name: `Save ${field}`, exact: true }).click();
+    await expect(editor).toBeHidden();
+  }
   await page.getByRole('button', { name: 'Open library' }).click();
   await page.getByRole('button', { name: 'A lighthouse', exact: true }).click();
   let desktopSettings = await settings(page);
@@ -470,7 +480,7 @@ test('desktop and phone profile restore selectively, keep both versions, and ope
   await expect(phone.getByLabel('Brainstorm draft')).toBeVisible();
   await expect(phone.getByText('This generator hasn’t been downloaded.', { exact: false })).toHaveCount(0);
   await phone.getByRole('navigation', { name: 'Panes' }).getByRole('button', { name: 'Memory', exact: true }).tap();
-  await expect(phone.getByLabel('Opening', { exact: true })).toHaveValue('The ferry reached the island.');
+  await expect(phone.getByLabel('Saved Opening', { exact: true })).toHaveText('The ferry reached the island.');
   await phoneContext.close();
 });
 

@@ -143,7 +143,7 @@ test('returns from card review with the generator form intact and keeps its ente
   await page.getByRole('dialog', { name: 'Prepare your story' }).getByRole('button', { name: 'Continue brainstorming' }).click();
   await expect(page.getByLabel('Brainstorm draft')).toBeVisible();
   await page.getByRole('button', { name: 'Memory', exact: true }).filter({ visible: true }).click();
-  await expect(memory(page).getByRole('textbox', { name: 'Opening', exact: true })).toHaveValue(opening);
+  await expect(memory(page).getByLabel('Saved Opening', { exact: true })).toHaveText(opening);
   expect(network).toEqual([]);
 });
 
@@ -161,10 +161,17 @@ test('imports multiple cards into Foundation and reference lore into Background 
   await page.getByRole('dialog', { name: 'Add passage' }).locator('textarea').fill('The blue key remained whole.');
   await page.getByRole('button', { name: 'Save passage', exact: true }).click();
   await openMemory(page);
-  const foundation = memory(page).getByRole('textbox', { name: 'Foundation', exact: true });
+  await memory(page).getByRole('button', { name: 'Edit foundation', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit foundation' });
+  const foundation = editor.getByRole('textbox', { name: 'Foundation', exact: true });
   const initial = await foundation.inputValue();
   await foundation.fill(initial + '\n\nA porch light stays on.');
-  await memory(page).getByRole('button', { name: 'Import character card…', exact: true }).click();
+  await editor.getByRole('button', { name: 'Import character card…', exact: true }).click();
+  const guard = page.getByRole('dialog', { name: 'Save changes to the foundation?' });
+  await guard.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(foundation).toHaveValue(/porch light/);
+  await editor.getByRole('button', { name: 'Import character card…', exact: true }).click();
+  await guard.getByRole('button', { name: 'Save', exact: true }).click();
   await panel.getByLabel('Choose PNG or JSON cards').setInputFiles([jsonCard('marcus.json', marcus), jsonCard('ren.json', ren)]);
   await panel.getByRole('button', { name: 'Review import', exact: true }).click();
   await expect(panel.getByRole('alert')).toContainText('existing name');
@@ -178,23 +185,13 @@ test('imports multiple cards into Foundation and reference lore into Background 
   await expect(panel.getByRole('alert')).toContainText('one author-controlled');
   await panel.getByLabel('Narrative voice').selectOption('alternating-fixed');
   await panel.getByRole('button', { name: 'Review import', exact: true }).click();
-  await panel.getByRole('button', { name: 'Save import', exact: true }).click();
-  await expect(panel.getByRole('alert')).toContainText('Foundation edits');
-  await page.keyboard.press('Escape');
-  await expect(panel).toBeHidden();
-  await expect(foundation).toHaveValue(/porch light/);
-  await memory(page).getByRole('button', { name: 'Save foundation', exact: true }).click();
-  await memory(page).getByRole('button', { name: 'Import character card…', exact: true }).click();
-  await panel.getByLabel('Choose PNG or JSON cards').setInputFiles([jsonCard('marcus.json', marcus), jsonCard('ren.json', ren)]);
-  await panel.getByLabel('Use existing name', { exact: false }).check();
-  await panel.getByText('Advanced options', { exact: true }).click();
-  await panel.getByText('Ren Ilar · Card settings', { exact: true }).click();
-  await panel.getByLabel('Ownership').filter({ visible: true }).selectOption('author');
-  await panel.getByRole('button', { name: 'Review import', exact: true }).click();
   await panel.getByLabel('Foundation text to append').fill('## Characters — Marcus Vale and Ren Ilar\n\nMarcus repairs clocks. Réni keeps maps in oilskin.');
   await panel.getByRole('button', { name: 'Save import', exact: true }).click();
   await expect(panel).toBeHidden();
+  await editor.getByRole('button', { name: 'Close dialog' }).click();
+  await memory(page).getByRole('button', { name: 'Edit foundation', exact: true }).click();
   await expect(foundation).toHaveValue(/porch light[\s\S]*Réni keeps maps/);
+  await editor.getByRole('button', { name: 'Close dialog' }).click();
 
   await openBackground(page);
   await memory(page).getByRole('button', { name: '+ Add background', exact: true }).click();
@@ -249,7 +246,7 @@ test('keeps a project greeting as a draft and fits the dark phone review', async
   await expect(panel).toBeHidden();
   const memoryTab = page.getByRole('navigation', { name: 'Panes' }).getByRole('button', { name: 'Memory', exact: true });
   await memoryTab.click();
-  await expect(memory(page).getByRole('textbox', { name: 'Opening', exact: true })).toHaveValue('I touched the brass ferry bell.');
+  await expect(memory(page).getByLabel('Saved Opening', { exact: true })).toHaveText('I touched the brass ferry bell.');
   expect(network).toEqual([]);
   await page.getByLabel('App menu').click();
   await page.locator('.app-menu').getByRole('button', { name: 'Review & create story', exact: true }).click();

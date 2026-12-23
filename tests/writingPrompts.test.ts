@@ -62,17 +62,17 @@ test('v2.1 preserves forward Narrative and Retry alongside the updated Edit and 
       "Characters & relationships": "ae0df93ba387f7428797bca284ec0eb76dcbec525b0c3f83d355a32ebdea09bc",
       "Editorial integration": "5a07a5802e0bedd71e70b3c9d27797d02e1a26a99740fa9fa4bcdad6b4979eac",
       "Identify supplied material": "3166b9f08baa962def8e3d3caf1eaa027c842f0a1ab198f9093fffe4afdd59a8",
-      "brainstorm": "1bd096e0ac2afed804b9f5fe2f6d080b4593c58d5fddae7b4c99a1b15d901f74",
-      "continue": "042d720c9395fc019bb4c4fb22bc65bef6b3570d5808c811982a003b16c47cdb",
-      "discuss": "84f01d02039d1fcace7bb31c4027a91f4f85a9b7d43ce7db0b43f45c8db91699",
-      "edit": "50ff3b64ea8ed2c0251a0eeb3c6d81a505bc26c19582b2f50ab1113f1949b972",
-      "generator": "5c0bf963c514bb6f072aaba37de0b5e1942b76f2f45a2f96ea4fbe19113e8ae1",
+      "brainstorm": "bb0808a60e758464c46e36037a6864a0f544442e7b713dfee4f549be322c9c9d",
+      "continue": "51aa0b3030866bd01f14ae19124ca9b7e29be01d13cd8e8bc26d116971bdd26d",
+      "discuss": "a89afe6656dbe93d654b6327eab1a01f1d9e10146171de0050fc5222752f7979",
+      "edit": "bcffd3395c6c57c798d263c61035f6ad1f6aa31106cdfac3d696f22d0f461212",
+      "generator": "a1727fd9c7cd62bc4d2d1e5bba96ac8032a58b398dff3945263ec45dbb04178e",
       "memory": "85473efa5e14a66ea0c460005b5bc2cda9905c7dbd1c1959bf3f74577646f0ae",
       "names": "80c642ae25f35d3c6b44687a5bbe2a3da3a2e2bd03b02d65abcf191c3a2353d6",
-      "narrative": "5c64584ed457666fe9c9871cb4a98d69fecfabeeb95bdaba35554302be538e3d",
-      "post": "1914507d9f8c5196977f12f1f5b9e5723e718b2680339e1eafd6f83faf17b5c0",
-      "retry": "7f321c0bedddfbd335523e66b88dc483d3059ef8bbcfd0d5609d8112722ff2eb",
-      "summary": "da6c63ab8be4640f254169fd3be6452c0420fa7e5fba0205a6d25a27857217e2",
+      "narrative": "6a290b01a70cbf45285a619eb4748caba43956f59974c826469f1fb18cb4847f",
+      "post": "38607373d83369b25bf343ed5f165b65d43ce5707a0b7705c26258c6605f48f0",
+      "retry": "1bcd424cc83d81f9dd95b481df736f024370e92c3c7a91bbd6fc42f708fa5435",
+      "summary": "a2a55d3bfe0a22df21c166b252a012cd824d0293f8987920e7a918e7f10c9fdc",
     }
   `);
   expect(await serializedPackets({ ...makeStory(), writingInstructions: '  \n ' }, '2.1')).toEqual(baseline);
@@ -133,7 +133,7 @@ test('both versions preserve their task contracts and keep standing prose prefer
       expect(rules.includes('Leave the unresolved choice out')).toBe(['post', 'discuss', 'brainstorm'].includes(name));
       expect(rules.split('When creating or developing an important character').length).toBe(hasCreation ? 2 : 1);
       if (name === 'generator') {
-        expect(rules).toContain('one complete Foundation proposal and one Opening proposal');
+        expect(rules).toContain('complete documents in changes: foundation and opening');
         expect(rules).not.toContain('Write only the narrative continuation');
       }
       if (name === 'Characters & relationships') expect(rules.includes('Leave missing history unknown')).toBe(version === '2.2');

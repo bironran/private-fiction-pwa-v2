@@ -5,7 +5,7 @@ const decoder = new TextDecoder('utf-8', { fatal: true });
 const bytes = (value: unknown) => encoder.encode(JSON.stringify(value));
 const random = (length: number) => crypto.getRandomValues(new Uint8Array(length));
 const gcm = (iv: Uint8Array<ArrayBuffer>, associated: unknown) => ({ name: 'AES-GCM', iv, additionalData: bytes(associated), tagLength: 128 });
-export type Envelope = { format?: 2; key: string; revision: number; iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer };
+export type Envelope = { format?: 2 | 3; key: string; revision: number; iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer };
 export type Header = { version: 1; vault: string; salt: Uint8Array<ArrayBuffer>; iv: Uint8Array<ArrayBuffer>; wrapped: ArrayBuffer };
 
 async function passwordKey(password: string, salt: Uint8Array<ArrayBuffer>) {
@@ -71,7 +71,7 @@ export class VaultCipher {
 
   clear() { this.root = undefined; }
 
-  async seal(key: string, revision: number, value: unknown, format?: 2): Promise<Envelope> {
+  async seal(key: string, revision: number, value: unknown, format?: 2 | 3): Promise<Envelope> {
     if (!this.root) throw new Error('Vault is locked');
     const iv = random(12);
     const data = await crypto.subtle.encrypt(gcm(iv, this.associated(key, revision, format)), this.root, bytes(value));
@@ -81,11 +81,11 @@ export class VaultCipher {
   async open<T>(envelope: Envelope, key: string, revision = envelope.revision): Promise<T> {
     if (!this.root) throw new Error('Vault is locked');
     if (envelope.key !== key || envelope.revision !== revision || !Number.isSafeInteger(revision) || revision < 1 || envelope.iv.length !== 12) throw new Error('Invalid encrypted record');
-    if (envelope.format !== undefined && envelope.format !== 2) throw new Error('This record requires a newer version of Private Fiction.');
+    if (envelope.format !== undefined && envelope.format !== 2 && envelope.format !== 3) throw new Error('This record requires a newer version of Private Fiction.');
     const value = await crypto.subtle.decrypt(gcm(envelope.iv, this.associated(key, revision, envelope.format)), this.root, envelope.data);
     return JSON.parse(decoder.decode(value)) as T;
   }
-  private associated(key: string, revision: number, format?: 2) {
+  private associated(key: string, revision: number, format?: 2 | 3) {
     return [namespace, this.vault, key, revision, ...(format ? [format] : [])];
   }
 }

@@ -27,7 +27,7 @@ export function currentBriefCandidate(source: Source, candidate?: BriefCandidate
 }
 
 export function creativeBackground(task: Task, source: Source, system: string, data: Record<string, unknown>, candidate?: BriefCandidate, budget = fallbackBackgroundInputBudget,
-  countWire = false):
+  countWire = false, allowReferenceChanges = true):
   { system: string; data: Record<string, unknown>; background?: BackgroundCoverage; omissions?: string[] } {
   const inputSize = (system: string, data: object) => {
     const user = JSON.stringify(data);
@@ -58,7 +58,7 @@ export function creativeBackground(task: Task, source: Source, system: string, d
   const discussion = task === 'brainstorm' || task === 'discuss';
   system += ` ${readingGuide} ${voices}`;
   if (adapted) system += ` ${distilledAuthority}`;
-  if (discussion) system += ' Use changes for reviewable corrections to historical or reference material. For a Brief interpretation or voice correction, use {"kind":"background-brief","target":"BriefSection1","before":"exact full section text","text":"replacement","references":["Source1:P1"]}. Use only supplied sections and anchors. For an author-supplied historical detail or rule, use {"kind":"background-supplement","text":"<detail>"}. To correct an original passage, use {"kind":"background-replace","target":"Source1","before":"exact unique original excerpt","text":"replacement"}. Discussion of an unaccepted candidate grants it no authority.';
+  if (discussion && allowReferenceChanges) system += ' Use changes for reviewable corrections to historical or reference material. For a Brief interpretation or voice correction, use {"kind":"background-brief","target":"BriefSection1","before":"exact full section text","text":"replacement","references":["Source1:P1"]}. Use only supplied sections and anchors. For an author-supplied historical detail or rule, use {"kind":"background-supplement","text":"<detail>"}. To correct an original passage, use {"kind":"background-replace","target":"Source1","before":"exact unique original excerpt","text":"replacement"}. Discussion of an unaccepted candidate grants it no authority.';
   else if (task === 'post' && data.currentAuthor !== undefined) system += ' If the linked request needs a Background or Brief edit, say that it can be proposed in Discuss or Brainstorm.';
   const corrections = accepted?.corrections.map(({ title, text }) => ({ section: title, ...(text ? { text } : { instruction: 'Omit the earlier treatment of this section.' }) })) ?? [];
   const analyzedRanges = accepted && (status !== 'current' || !accepted.coverage.complete)

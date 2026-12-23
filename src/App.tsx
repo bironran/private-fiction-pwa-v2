@@ -116,6 +116,20 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
     session.checkpoint();
   }
 
+  useEffect(() => {
+    const reviewMemory = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== source?.id) return;
+      setOverlay({ parents: [] });
+      choose('memory');
+      requestAnimationFrame(() => {
+        const details = document.querySelector<HTMLDetailsElement>('#remembered-details');
+        if (details) { details.open = true; details.scrollIntoView({ block: 'nearest' }); }
+      });
+    };
+    window.addEventListener('pf-review-memory', reviewMemory);
+    return () => window.removeEventListener('pf-review-memory', reviewMemory);
+  }, [source?.id, work]);
+
   function jumpScene(position: ScenePosition, trigger?: HTMLElement) {
     if (!source) return;
     if (trigger) {
@@ -235,7 +249,8 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
   function openPanel(next: Panel) {
     closeMenu();
     if (next.kind === 'references') selectFoundation('background');
-    const scoped = next.kind === 'prepare-story' || next.kind === 'quick-setup' || next.kind === 'references';
+    const scoped = next.kind === 'prepare-story' || next.kind === 'quick-setup' || next.kind === 'references' ||
+      next.kind === 'foundation' || next.kind === 'opening-editor' || next.kind === 'project-text' || next.kind === 'proposal' || next.kind === 'rewrite-directions';
     setOverlay({ panel: next, parents: [], scope: scoped ? source?.id : undefined });
   }
   function drillPanel(next: Panel) {
@@ -245,7 +260,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
   function replacePanel(next: Panel) {
     setOverlay(value => ({ ...value, panel: next }));
   }
-  function closePanel() {
+  function closePanel(savedField?: import('./domain').MaterialField) {
     if (!panel) return;
     setOverlay(value => {
       if (value.panel !== panel) return value;
@@ -255,7 +270,13 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
     if (panel.kind === 'review-story') setReviewDraft(undefined);
     if (overlay.parents.at(-1)?.kind === 'review-story') {
       const saved = session.snapshot.source;
-      if (saved) setReviewDraft(draft => draft?.source.id === saved.id ? { ...draft, source: saved } : draft);
+      if (saved) setReviewDraft(draft => {
+        if (draft?.source.id !== saved.id) return draft;
+        if (savedField) return { ...draft, source: { ...draft.source, [savedField]: saved[savedField] } };
+        if (panel.kind === 'discussion-summary') return { ...draft, source: { ...draft.source, facts: saved.facts, writing: saved.writing } };
+        if (panel.kind === 'partnership' || panel.kind === 'personality') return { ...draft, source: { ...draft.source, partnership: saved.partnership } };
+        return draft;
+      });
     }
     if (panel.kind === 'guide' && panel.entry === 'welcome') requestAnimationFrame(() => newStory.current?.focus({ preventScroll: true }));
     if (panel.kind === 'new') requestAnimationFrame(() => {
@@ -269,7 +290,10 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
     const origin = parents.pop();
     const saved = session.snapshot.source;
     if (origin?.kind === 'review-story' && saved) {
-      setReviewDraft(draft => draft?.source.id === saved.id ? { ...draft, source: saved } : draft);
+      setReviewDraft(draft => draft?.source.id === saved.id ? {
+        ...draft, source: { ...draft.source, background: saved.background, backgroundBrief: saved.backgroundBrief,
+          ...(panel?.kind === 'background' && panel.panel.view === 'adapt-source' && { foundation: saved.foundation }) },
+      } : draft);
     }
     setOverlay(value => value.panel === panel ? { ...value, panel: origin, parents } : value);
   }
@@ -502,7 +526,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
         created={() => { setReviewDraft(undefined); setOverlay({ parents: [] }); switchWorkspace('writing'); }} />}
     {panel?.kind === 'quick-setup' && source?.kind === 'story' && <QuickStorySetup source={source} session={session} close={closePanel} edit={drillPanel} />}
     {panel?.kind === 'references' && source && <BackgroundSheet title="Background & reference" topic={0} close={closePanel}
-      actions={<button type="button" onClick={closePanel}>Back</button>}>
+      actions={<button type="button" onClick={() => closePanel()}>Back</button>}>
       <BackgroundReference source={source} session={session} open={panel => drillPanel({ kind: 'background', panel })}
         diagnostics={chain => drillPanel({ kind: 'diagnostics', chain })} />
     </BackgroundSheet>}
@@ -517,7 +541,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
         parents: returning ? [...value.parents, { kind: 'background', panel: { view: 'add', returning, scope: source.id } }] : value.parents }))}
       createGenerator={(scope, seed) => onCreated(scope, { kind: 'background', panel: { view: 'add', seed, scope } })}
       diagnostics={chain => drillPanel({ kind: 'diagnostics', chain })} />}
-    {panel && <Panels key={panel.kind} panel={panel} open={overlay.parents.length ? replacePanel : openPanel} drill={drillPanel} close={closePanel}
+    {panel && <Panels key={panel.kind} panel={panel} open={overlay.parents.length ? replacePanel : openPanel} drill={drillPanel} close={() => closePanel()} materialSaved={closePanel}
       session={session} title={title} lock={lock} switchWorkspace={switchWorkspace} onCreated={onCreated}
       currentWorkspace={work} previewWorkspace={work === 'brainstorm' ? 'brainstorm' : lastComposer.current?.scope === source?.id ? lastComposer.current?.workspace : undefined} />}
   </main>;
