@@ -144,7 +144,8 @@ test('onboarding saves only the chosen connection, keeps drafts on Back, and pre
   await press(page, 'Skip');
   await expect(page.getByRole('heading', { name: 'Writing your story' })).toBeVisible();
   await press(page, 'Contents');
-  await press(page, 'Create and reuse story generators with your Coauthor');
+  await press(page, 'Story Builder');
+  await expect(gettingStarted(page).getByRole('heading', { name: 'Begin with a question' })).toBeVisible();
   await press(page, 'Finish');
   await expect(gettingStarted(page)).toHaveCount(0);
   await expect(page.getByText('No stories here.')).toBeVisible();
@@ -517,7 +518,10 @@ test.describe('phone-width Guide', () => {
       }
       await press(page, 'Next');
     }
-    await expect(form.getByRole('heading', { name: 'Create and reuse story generators with your Coauthor' })).toBeVisible();
+    await expect(form.getByRole('heading', { name: 'Story Builder', exact: true })).toBeFocused();
+    const setupWalkthrough = form.getByRole('heading', { name: 'Start an independent story' });
+    await setupWalkthrough.scrollIntoViewIfNeeded();
+    await expect(setupWalkthrough).toBeInViewport();
     await press(page, 'Finish');
     await page.reload();
     await unlockVault(page);

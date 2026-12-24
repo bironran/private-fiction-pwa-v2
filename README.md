@@ -10,7 +10,7 @@ Private Fiction is free and open source. It stores writing in a local encrypted 
 
 [Open the official app](https://private-fiction.top/) · **[Try the interactive demos](https://private-fiction.top/demo/)** · [Visit the official YouTube channel](https://www.youtube.com/channel/UCykh7lxqaqxYbytBXPHyNIw/)
 
-Use **Story tools** in a generator to sketch an editable question, review notes, and draft or revise Foundation and Opening separately. **Review & create story** copies the saved material you choose into an independent story.
+**Story Builder** lets you turn a question into a reusable story generator. Use **Story tools** to choose what to keep and work on Foundation and Opening separately. The in-app Guide walks through the workflow.
 
 ## Try Private Fiction
 
@@ -45,14 +45,14 @@ In an open story, choose **Brainstorm → Ideas → + Add → Add idea**. Write 
 | <a href="https://www.youtube.com/watch?v=a-Ooq5RODeE"><img src="public/showcase/writing.webp" width="200" alt="Watch Meet your AI coauthor on YouTube"></a> | **Meet your AI coauthor** · Writing · 1:12<br>Pause the scene to talk with Coauthor, then see how one creative decision shapes the next passage. |
 | <a href="https://www.youtube.com/watch?v=RZmfxCyYjOs"><img src="public/showcase/situations.webp" width="200" alt="Watch Save it for the right moment on YouTube"></a> | **Save it for the right moment** · Ideas and situations · 1:29<br>Save a clue for Ada’s return to her childhood bedroom. Watch it come back without a reminder. |
 | <a href="https://www.youtube.com/watch?v=hWnG1Aa7j6k"><img src="public/showcase/brainstorm.webp" width="200" alt="Watch Explore possibilities together on YouTube"></a> | **Explore possibilities together** · Brainstorm · 1:06<br>Follow a hunch with Coauthor and save a possibility for later. |
-| <a href="https://www.youtube.com/watch?v=VJP6QNtsfYs"><img src="public/showcase/story-builder.webp" width="200" alt="Watch Every story starts somewhere on YouTube"></a> | **Every story starts somewhere** · Story Builder · 1:14<br>Turn a single premise into a world and an opening you both helped shape. |
+| <a href="https://www.youtube.com/watch?v=UpbN0PZcRMo"><img src="public/showcase/story-builder.webp" width="200" alt="Watch Story Builder workflow (v2.3) on YouTube"></a> | **Story Builder workflow (v2.3)** · Story Builder · 1:35<br>A disconnected phone rings. Watch a secret knock go from a suggestion in chat to the opening lines of a lighthouse mystery. |
 | <a href="https://www.youtube.com/watch?v=LAmrR6IonA0"><img src="public/showcase/story-builder-background.webp" width="200" alt="Watch Return to a world you love on YouTube"></a> | **Return to a world you love** · Story Builder + Background · 1:18<br>Bring an established world into the conversation and decide where its story goes next. |
 
 ## How Private Fiction works
 
 ![The narrative engine writes the next story turn. Coauthor discusses it outside the fiction, Memory updates remembered facts one turn later, and Brainstorm explores future ideas in a separate thread.](docs/how-private-fiction-works.png)
 
-![The story generator helps create good story foundations, building on your ideas and suggesting some if its own. Story generator can also suggest ideas for later in the story, which are kept safe in the Ideas repository. Story generators are reusable and can create multiple starters from the same material.](docs/story-generator-workflow.png)
+![A reusable story generator develops a foundation and ideas with Coauthor. The same starting material can lead to several independent stories.](docs/story-generator-workflow.png)
 
 ![Have something ready? You don't have to start from zero. Use Private Fiction's background import to analyze your text for background, characters, voice and world rules. You can import story text, discussions, description and even "role play ads".](docs/background-import-workflow.png)
 

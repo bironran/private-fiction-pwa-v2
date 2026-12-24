@@ -48,6 +48,8 @@
 
 ## Verification
 
+Discover and the Guide share the 1:35 Story Builder workflow film and a local 800 × 450 lighthouse poster. The written Story Builder chapter follows one choice from discussion to an independent story. `npm run build`, 445 offline tests and 33 focused Showcase, Onboarding, Preparation and Demo Chromium journeys passed, including a focused rerun of the locked Guide. The optional benchmark was skipped. Visual and intercepted checks covered light and dark themes, desktop and phone widths, offline help and focus restoration. Live YouTube playback advanced on desktop and a 320 px emulated phone. Physical devices were outside those checks.
+
 Story Builder keeps both welcome actions clear of the composer at 360 × 640, and the 320 px layout preserves the composer gutters and all three pane-heading labels. Compact landscape and short desktop layouts keep the action row and focus outline in view. `npm run build` and all 48 Preparation and Writing Chromium journeys passed across the suite and a focused touch rerun. The checks used synthetic vaults, intercepted replies, emulated viewports and a simulated safe-area inset.
 
 About, Discover, Guide and Settings link to the Private Fiction subreddit. `npm run build` and the 11 focused Showcase, Onboarding and SEO Chromium tests passed. Intercepted navigation verified the exact Reddit URL from all four surfaces, including the public Guide preview and Discover entry, at 320, 390 and 1280 pixels in light and dark themes.

@@ -64,11 +64,13 @@ function GuideReading({ page, go, setup, scrollToTop }: {
   }} />;
   const chapter = chapters[page];
   const video = showcaseVideos.find(video => video.guideDestination === chapter.id);
+  const videoCard = video && <ShowcaseVideoCard key={video.concept} video={video} />;
   return <>
-    <GuideChapter chapter={page} existingMaterial={() => go('existing-material')} />
+    <GuideChapter chapter={page} existingMaterial={() => go('existing-material')}
+      introVideo={chapter.id === 'generators' ? videoCard : undefined} />
     {chapter.id === 'coauthor' && <DemoLink className="guide-link" demo="writing">Try it — Write with Coauthor</DemoLink>}
     {chapter.id === 'generators' && <DemoLink className="guide-link" demo="story-builder">Try it — Build a story from background material</DemoLink>}
-    {video && <ShowcaseVideoCard key={video.concept} video={video} />}
+    {chapter.id !== 'generators' && videoCard}
   </>;
 }
 

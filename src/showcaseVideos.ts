@@ -44,9 +44,9 @@ export const showcaseVideos: readonly ShowcaseVideo[] = [
     description: 'Follow a hunch with Coauthor and save a possibility for later.',
   }),
   video({
-    concept: 'story-builder', label: 'Story Builder', title: 'Every story starts somewhere', duration: '1:14',
-    youtubeId: 'VJP6QNtsfYs', guideDestination: 'generators',
-    description: 'Turn a single premise into a world and an opening you both helped shape.',
+    concept: 'story-builder', label: 'Story Builder', title: 'Story Builder workflow (v2.3)', duration: '1:35',
+    youtubeId: 'UpbN0PZcRMo', guideDestination: 'generators',
+    description: 'A disconnected phone rings. Watch a secret knock go from a suggestion in chat to the opening lines of a lighthouse mystery.',
   }),
   video({
     concept: 'story-builder-background', label: 'Story Builder + Background', title: 'Return to a world you love', duration: '1:18',
