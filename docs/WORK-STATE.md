@@ -48,6 +48,8 @@
 
 ## Verification
 
+Story Builder keeps both welcome actions clear of the composer at 360 × 640, and the 320 px layout preserves the composer gutters and all three pane-heading labels. Compact landscape and short desktop layouts keep the action row and focus outline in view. `npm run build` and all 48 Preparation and Writing Chromium journeys passed across the suite and a focused touch rerun. The checks used synthetic vaults, intercepted replies, emulated viewports and a simulated safe-area inset.
+
 About, Discover, Guide and Settings link to the Private Fiction subreddit. `npm run build` and the 11 focused Showcase, Onboarding and SEO Chromium tests passed. Intercepted navigation verified the exact Reddit URL from all four surfaces, including the public Guide preview and Discover entry, at 320, 390 and 1280 pixels in light and dark themes.
 
 The current Story Builder update passed a standalone public build, 445 offline tests and 93 intercepted Chromium journeys across the broad run and two focused locator repairs. The optional outbox benchmark was skipped. Checks exercised selection identity, edited approvals during scans, scoped document requests, encrypted reopen, mocked Drive and independent creation. Browser results describe simulated viewports and synthetic model responses.
