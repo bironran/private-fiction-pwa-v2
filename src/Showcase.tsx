@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { DemoLink } from './DemoLink';
+import { RedditLink } from './RedditLink';
 import { showcaseChannelUrl, showcasePlayerOrigin, showcaseVideos, type ShowcaseVideo } from './showcaseVideos';
 import { Dialog } from './ui';
 import './showcase.css';
@@ -77,6 +78,7 @@ export function Showcase({ startLabel, start, inDialog = false }: ShowcaseAction
       <div className="showcase-actions">
         <button type="button" className="primary" onClick={start}>{startLabel}</button>
         <a href={showcaseChannelUrl} target="_blank" rel="noopener noreferrer">Visit our YouTube channel <span aria-hidden="true">↗</span></a>
+        <RedditLink />
       </div>
     </header>
     <section className="showcase-demos" aria-labelledby={noteId + '-demos'}>

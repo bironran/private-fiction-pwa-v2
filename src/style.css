@@ -298,6 +298,14 @@ dialog::backdrop { background: #121c1a85; }
 .dialog-heading { display: flex; gap: 14px; justify-content: space-between; align-items: center; margin-bottom: 12px; }
 .dialog-heading h2 { font: 1.8rem Georgia, serif; }
 .dialog-heading > button { font-size: 1.4rem; min-width: 38px; padding: 1px 7px; }
+.dialog-heading > .reddit-link {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  min-height: 44px;
+  color: var(--accent);
+  text-underline-offset: .2em;
+}
 dialog fieldset { min-width: 0; margin: 0 0 13px; border: 1px solid var(--border); border-radius: 8px; }
 dialog legend { font-weight: 650; padding: 0 5px; }
 dialog .check { display: flex; align-items: center; gap: 8px; }
@@ -310,7 +318,7 @@ dialog p { overflow-wrap: anywhere; white-space: pre-wrap; }
 .settings-data { border-top: 1px solid var(--border); padding-top: 12px; }
 .settings-data p { margin-bottom: 8px; }
 .workspace-dialog { width: min(1160px, calc(100% - 24px)); padding: clamp(16px, 3vw, 38px); }
-.workspace-dialog .dialog-heading h2 { font-size: clamp(1.65rem, 3vw, 2.3rem); }
+.workspace-dialog .dialog-heading h2 { font-size: clamp(1.65rem, 3vw, 2.3rem); margin-inline-end: auto; }
 .settings-layout { display: grid; grid-template-columns: minmax(150px, 190px) minmax(0, 1fr); gap: clamp(14px, 3vw, 32px); }
 .settings-nav { position: sticky; top: 0; align-self: start; display: grid; gap: 5px; }
 .settings-nav hr { flex: 0 0 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--border); }
@@ -352,6 +360,8 @@ dialog p { overflow-wrap: anywhere; white-space: pre-wrap; }
 .diagnostic-step h3, .diagnostic-step p, .diagnostic-step details { margin: 0 0 7px; }
 .diagnostic-step summary { overflow-wrap: anywhere; }
 @media (max-width: 660px) {
+  .workspace-dialog .dialog-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; row-gap: 0; }
+  .workspace-dialog .dialog-heading > .reddit-link { grid-row: 2; }
   .settings-layout, .diagnostic-layout { grid-template-columns: minmax(0, 1fr); }
   .settings-nav { position: static; display: flex; flex-wrap: wrap; }
   .settings-row { grid-template-columns: minmax(0, 1fr); }
@@ -687,6 +697,7 @@ dialog p { overflow-wrap: anywhere; white-space: pre-wrap; }
   flex: 1;
   font: 650 1rem/1.15 system-ui, sans-serif;
 }
+.guide-dialog .dialog-heading:has(> .reddit-link) h2 { white-space: nowrap; }
 .guide-dialog .wordmark { font-size: 1.34rem; margin-inline-end: 5px; }
 .guide-dialog .dialog-heading > button {
   display: grid;
