@@ -6,6 +6,7 @@ import { DriveConnection } from './DriveConnection';
 import { DemoLink } from './DemoLink';
 import { chapters, GuideChapter } from './GuideChapters';
 import { Icon, type IconName } from './Icon';
+import { RedditLink } from './RedditLink';
 import { ShowcaseDialog, ShowcaseVideoCard } from './Showcase';
 import { showcaseVideos, writingVideo } from './showcaseVideos';
 import type { Session } from './session';
@@ -79,7 +80,7 @@ export function PreviewGuide({ close }: { close: () => void }) {
     content.current?.scrollTo(0, 0);
     heading.current?.focus({ preventScroll: true });
   }, [page]);
-  return <Dialog title="Guide" className="guide-dialog" close={close}>
+  return <Dialog title="Guide" className="guide-dialog" close={close} headerAction={<RedditLink />}>
     <div className="guide-content" ref={content}>
       <h3 ref={heading} tabIndex={-1}>{typeof page === 'number' ? chapters[page].title :
         page === 'existing-material' ? 'Writing with existing material' : 'Private Fiction Guide'}</h3>
@@ -172,8 +173,11 @@ export function Guide({ entry, session, close }: { entry: GuideEntry; session: S
       page === 'existing-material' ? 'Writing with existing material' : 'Private Fiction Guide');
   return <Dialog title={onboarding ? 'Getting started' : 'Guide'} className="guide-dialog" close={closeGuide}
     heading={<><span className="wordmark" aria-hidden="true">pf.</span> {onboarding ? 'Getting started' : 'Guide'}</>}
-    headerAction={<button className="guide-theme" type="button" aria-label={themeLabel} title={canEdit ? themeLabel : 'Theme can be changed in the editable tab'}
-      disabled={!canEdit || savingTheme} onClick={() => void toggleTheme()}><Icon name={dark ? 'sun' : 'moon'} /></button>}>
+    headerAction={<>
+      {!onboarding && <RedditLink />}
+      <button className="guide-theme" type="button" aria-label={themeLabel} title={canEdit ? themeLabel : 'Theme can be changed in the editable tab'}
+        disabled={!canEdit || savingTheme} onClick={() => void toggleTheme()}><Icon name={dark ? 'sun' : 'moon'} /></button>
+    </>}>
     <div className="guide-content" ref={content}>
       {themeError && <p className="warning" role="alert">{themeError}</p>}
       {chapter && <div className="guide-chapter-nav">

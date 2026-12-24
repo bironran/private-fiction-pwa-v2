@@ -16,6 +16,7 @@ import { AIConnection, useAIConnection } from './AIConnection';
 import { CharacterCardDialog } from './CharacterCardDialog';
 import { DriveConnection } from './DriveConnection';
 import { Guide } from './Guide';
+import { RedditLink } from './RedditLink';
 import { ShowcaseDialog } from './Showcase';
 import { FocalCharacterFields, NarrationFields } from './PartnershipFields';
 import { importanceLabels, importanceRank, type Importance } from './participation';
@@ -185,7 +186,7 @@ function SettingsPanel({ session, close, lock, open, panel, currentWorkspace }: 
   const source = session.snapshot.source;
   const entry = session.snapshot.globals.entries.find(item => item.id === source?.id);
   const sections = [['AI connection', 'connection'], ['Writing partnership', 'partnership'], ['Privacy & lock', 'privacy'], ['Drive & data', 'data']] as const;
-  return <><Dialog title="Settings" heading="Writing, with a partner" className="workspace-dialog" close={close}>
+  return <><Dialog title="Settings" heading="Writing, with a partner" className="workspace-dialog" close={close} headerAction={<RedditLink />}>
     <div className="settings-layout"><nav className="settings-nav" aria-label="Settings sections">
       {sections.map(([label, name]) => <button key={name} type="button" onClick={() => document.getElementById(`settings-${name}`)?.scrollIntoView({ block: 'start' })}>{label}</button>)}
       <hr />

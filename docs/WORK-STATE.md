@@ -48,6 +48,8 @@
 
 ## Verification
 
+About, Discover, Guide and Settings link to the Private Fiction subreddit. `npm run build` and the 11 focused Showcase, Onboarding and SEO Chromium tests passed. Intercepted navigation verified the exact Reddit URL from all four surfaces, including the public Guide preview and Discover entry, at 320, 390 and 1280 pixels in light and dark themes.
+
 The current Story Builder update passed a standalone public build, 445 offline tests and 93 intercepted Chromium journeys across the broad run and two focused locator repairs. The optional outbox benchmark was skipped. Checks exercised selection identity, edited approvals during scans, scoped document requests, encrypted reopen, mocked Drive and independent creation. Browser results describe simulated viewports and synthetic model responses.
 
 Planning and story setup passed the build and 404 offline tests with one opt-in benchmark skipped. Of 89 intercepted Chromium journeys, 88 passed in the full sweep. The remaining journey passed on a focused rerun after its assertion was scoped to the authored detail field. The checks used synthetic fixtures and mocked services. They cover scoped rewrite requests, independent fact and summary saves, encrypted device recovery, creation from saved versions and incremental sync.
