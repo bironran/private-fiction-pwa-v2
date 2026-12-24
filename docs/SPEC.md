@@ -291,6 +291,8 @@ Stories and generators share one Library filter for All folders, Unfiled, named 
 
 A generator keeps one Coauthor conversation and a Before opening epoch. On a wide layout **Story tools**, **Ideas** and **Memory** share the right pane. When either pane needs more space, **Story tools** opens a sheet from the conversation header. It gives direct access to Background & reference, Discuss your story, Organize notes, Foundation, Opening and creation review. **Story settings** uses the existing partnership, Coauthor, style, custom instructions and Background editors. A local **Next** highlights one optional step without changing focus or starting work. The header keeps **Review & create story** in reach throughout.
 
+A generator with no submitted discussion opens with **What’s the story so far?** in the Coauthor reading pane. A title, an epoch marker, imported Background or an unsent draft leaves the welcome available. It gives way to the first submitted message while the reply is pending and yields to document, proposal, summary and recovery cards. **Import background · Optional** opens the existing **Background & reference** hub. **Sketch a premise** adds an editable, undoable starter to the current draft and focuses the composer. Both actions are local. The welcome scrolls within the reading pane while the composer keeps its usual position.
+
 #### Discuss, sketch and organize
 
 Each of seven topics has a checkbox and **Sketch**. A sketch inserts an editable prompt and preserves text already in the composer. The writer can undo an untouched insertion, choose an evidenced character, use a name of their own or keep the subject generic. Optional **Tailor with AI** produces selectable questions for the composer. **Find more characters** explicitly looks up names in a bounded discussion excerpt. Character suggestions carry inspectable literal evidence when they come from discussion and never change ownership. Foundation and accepted Background can also provide names through the existing extraction path.
@@ -631,7 +633,7 @@ The same editor saves **Automatic conversation** (Quiet, Natural, Chatty) and **
 
 ### Responsive and accessible
 
-Use distinct gray Coauthor placeholders in the existing composers. Writing invites discussion or direction for the unfolding story and review of ideas. Brainstorm invites exploration, explains automatic structured idea saves, and points to summary acceptance for sharing discussion with Writing. Drafts, accessible names and the fixed composer dimensions continue to apply in both workspaces.
+Use distinct gray Coauthor placeholders in the existing composers. Writing invites discussion or direction for the unfolding story and review of ideas. Existing-story Brainstorm invites exploration, explains automatic structured idea saves, and points to summary acceptance for sharing discussion with Writing. Ordinary generator discussion starts with **Share a premise, a character or a question…**. Drafts, accessible names and the fixed composer dimensions continue to apply in both workspaces.
 
 Proposed desktop split: about 58/42 for Writing, 49/51 for Brainstorm; allow resizing. Switch to one visible pane when both cannot retain practical reading widths, not merely at one device label. On phones, preserve pane drafts across tabs and show an unread Coauthor marker without automatic navigation.
 
