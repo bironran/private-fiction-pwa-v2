@@ -158,6 +158,43 @@ summary::-webkit-details-marker { display: none; }
 .empty-reading { padding-block: clamp(20px, 6vh, 55px); color: var(--muted); }
 .empty-reading h2 { color: var(--ink); font: 400 1.8rem Georgia, serif; margin-bottom: 8px; }
 .story-reading .empty-reading { text-align: center; }
+.generator-welcome {
+  max-width: 560px;
+  margin: min(12%, 10vh, 100px) auto 0;
+  display: grid;
+  gap: 16px;
+}
+.generator-welcome-emblem {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border: 1px solid var(--accent-border);
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.generator-welcome-emblem svg { width: 22px; height: 22px; }
+.generator-welcome h2 { font: 400 32px/1.16 Georgia, serif; }
+.generator-welcome p { max-width: 50ch; color: var(--muted); }
+.generator-welcome-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.generator-welcome-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  text-align: start;
+}
+.generator-welcome-actions svg { color: var(--accent); }
+.generator-welcome-sketch, .generator-welcome-sketch:disabled:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+@media (max-width: 760px), (max-height: 560px) {
+  .generator-welcome { margin-block-start: 8px; }
+  .generator-welcome h2 { font-size: 26px; }
+}
 .turn { padding-bottom: 1.3rem; scroll-margin-top: 12px; }
 .turn + .turn { border-top: 1px solid var(--border); padding-top: .55rem; }
 .turn-header { min-height: 40px; display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--muted); font-size: .79rem; }

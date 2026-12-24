@@ -19,6 +19,7 @@ import type { Session } from './session';
 import type { GuideEntry } from './Guide';
 import { agreementStatus } from './preparationState';
 import { PreparationRow, SummaryEditor } from './StoryPreparation';
+import { Icon } from './Icon';
 import { shortcuts } from './ui';
 
 export type NewSourceDraft = { target: Entry['kind']; title?: string; opening?: string };
@@ -549,6 +550,9 @@ export function ConversationPane({ session, source, active, open, workspace, jum
   const starter = brainstorm ? session.planningStarter : undefined;
   const canSummarize = brainstorm && !generator && !input.trim();
   const busySummary = brainstorm && session.busy('summary');
+  const showGeneratorWelcome = generator && !documentView && !attached && !summary && !busySummary && !session.busy(task) &&
+    !session.draftSaveFailed && !session.editSaveFailed && !messages.some(message => message.kind !== 'epoch' &&
+      (message.kind === 'author' || message.kind === 'summary' || message.text.trim() || message.proposals?.length));
 
   const reactions = new Map<string, ReactNode[]>();
   let currentFailure: string | undefined;
@@ -779,6 +783,19 @@ export function ConversationPane({ session, source, active, open, workspace, jum
       transcript={{ entry: readingMessage?.id, error: currentFailure, endOnNewEntry: readingMessage?.kind === 'author', late: late + offerKeys }}>
       <span className="scene-announcement" role="status" aria-live="polite">{announcement}</span>
       <span className="opportunity-announcement" role="status" aria-live="polite">{decisionNotice}</span>
+      {showGeneratorWelcome && <div className="generator-welcome">
+        <span className="generator-welcome-emblem"><Icon name="pencil" /></span>
+        <h2>What’s the story so far?</h2>
+        <p>Start with a person, a place or a problem. A sentence is enough. You can shape the opening later.</p>
+        <div className="generator-welcome-actions">
+          <button type="button" className="outline" onClick={() => open({ kind: 'references' })}>
+            <Icon name="book" /> <span>Import background <span className="muted">· Optional</span></span>
+          </button>
+          <button type="button" className="generator-welcome-sketch" disabled={session.planningStarterBlocked} onClick={() => {
+            if (session.insertSketch(source.id, 'premise')) discuss?.();
+          }}><Icon name="sparkles" /> Sketch a premise</button>
+        </div>
+      </div>}
       {!displayMessages.length && !generator && reactions.size === 0 && <div className="empty-reading"><h2>{brainstorm ? 'Develop the story' : 'Write together'}</h2><p>{brainstorm ? 'Explore possibilities with Coauthor. Ideas and Memory are alongside the conversation.' : 'Discuss a scene, explore a possibility, or leave room for the next passage.'}</p></div>}
       {reactions.get('')}
       {displayMessages.map(message => <Fragment key={message.id}>{render(message)}{reactions.get(message.id)}</Fragment>)}
@@ -804,7 +821,8 @@ export function ConversationPane({ session, source, active, open, workspace, jum
           onClick={() => void session.askWhatStandsOut(source.id)}>What stands out?</button>}
       </div>
       <textarea name={brainstorm ? 'brainstorm-draft' : 'writing-coauthor-draft'} className={inputClass} aria-label={brainstorm ? 'Brainstorm draft' : 'Writing Coauthor draft'} readOnly={session.readOnly} value={input}
-        placeholder={brainstorm ? 'Explore. Ordinary ideas save automatically. Accept a summary for Writing…'
+        placeholder={generator && !attached ? 'Share a premise, a character or a question…'
+          : brainstorm ? 'Explore. Ordinary ideas save automatically. Accept a summary for Writing…'
           : 'Discuss the story or guide the next reply. Review ideas here…'} onChange={event => attached ? session.editProposalDiscussion(event.target.value) : session.draft(workspace, event.target.value)} onKeyDown={shortcuts} />
       <div className={generator ? 'composer-actions generator-composer-actions' : 'composer-actions'}>
         {canSummarize && summaryRecommended && !busySummary ? <span id="summary-recommendation" className="summary-hint">Summary recommended</span>

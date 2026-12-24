@@ -36,6 +36,121 @@ function geometry(page: Page) {
   }));
 }
 
+test('Story Builder welcome', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1919, height: 963 });
+  await page.emulateMedia({ colorScheme: 'light' });
+  let calls = 0;
+  let sendReply!: () => void;
+  const replyReady = new Promise<void>(resolve => { sendReply = resolve; });
+  const reply = 'The ferryman could recognize the missing bell by its sound.';
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1:4197\/)/u, async route => {
+    if (route.request().url() !== 'https://api.venice.ai/api/v1/chat/completions') return route.abort();
+    calls += 1;
+    await replyReady;
+    return route.fulfill({ json: { choices: [{ message: { content: JSON.stringify({ reply }) }, finish_reason: 'stop' }] } });
+  });
+
+  await vault(page, true);
+  await expect(dialog(page, 'Settings')).toBeHidden();
+  await create(page, 'The missing bell', 'generator');
+  const pane = page.getByRole('region', { name: 'Brainstorm Coauthor' });
+  const reading = pane.locator('.reading');
+  const heading = reading.getByRole('heading', { name: 'What’s the story so far?', exact: true });
+  const importBackground = reading.getByRole('button', { name: 'Import background · Optional', exact: true });
+  const sketch = reading.getByRole('button', { name: 'Sketch a premise', exact: true });
+  const input = pane.getByRole('textbox', { name: 'Brainstorm draft' });
+  await expect(heading).toBeVisible();
+  await expect(reading.getByText('Start with a person, a place or a problem. A sentence is enough. You can shape the opening later.', { exact: true })).toBeVisible();
+  await expect(importBackground).toBeVisible();
+  await expect(sketch).toBeVisible();
+  await expect(input).toHaveAttribute('placeholder', 'Share a premise, a character or a question…');
+
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme });
+    for (const [width, height] of [[1919, 963], [390, 844], [320, 480]]) {
+      await page.setViewportSize({ width, height });
+      await expect(heading).toBeInViewport({ ratio: 1 });
+      await expect(input).toBeInViewport({ ratio: 0.98 });
+      expect(await reading.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      if (width === 320) {
+        await sketch.scrollIntoViewIfNeeded();
+      } else {
+        await page.screenshot({ path: info.outputPath(`welcome-${width}-${colorScheme}.png`) });
+      }
+      await expect(sketch).toBeInViewport({ ratio: 1 });
+    }
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  const fixed = await geometry(page);
+  await input.fill(draft);
+  const hub = dialog(page, 'Background & reference');
+  await importBackground.click();
+  await expect(hub).toBeVisible();
+  await hub.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(hub).toBeHidden();
+  await expect(input).toHaveValue(draft);
+  await sketch.click();
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue(new RegExp(`^${draft}\\n\\nSketch the heart of this story`));
+  await expect(heading).toBeVisible();
+  await pane.getByRole('button', { name: 'Undo sketch insertion' }).click();
+  await expect(input).toHaveValue(draft);
+  expect(await geometry(page)).toEqual(fixed);
+
+  await importBackground.click();
+  await hub.getByRole('button', { name: '+ Add background', exact: true }).click();
+  await button(page, 'Paste text').click();
+  await page.getByLabel('Title (optional)').fill('Local tide notes');
+  await page.getByLabel('Background text').fill('The ferry runs twice a day.');
+  await button(page, 'Review material').click();
+  await dialog(page, 'Use your material').getByRole('button', { name: 'Continue', exact: true }).click();
+  const addBackground = dialog(page, 'Add to background');
+  await addBackground.getByRole('button', { name: 'Add to background', exact: true }).click();
+  await expect(addBackground).toBeHidden();
+  await expect(heading).toBeVisible();
+  await importBackground.click();
+  await expect(hub.getByRole('button', { name: /Local tide notes.*Pasted text/ })).toBeVisible();
+  await hub.getByRole('button', { name: 'Back', exact: true }).click();
+
+  const foundation = await documentCard(page, 'Foundation');
+  await expect(heading).toHaveCount(0);
+  await foundation.getByRole('button', { name: 'Close Foundation' }).click();
+  await dialog(page, 'Story tools').getByRole('button', { name: 'Close dialog' }).click();
+  await expect(heading).toBeVisible();
+  await expect(input).toHaveValue(draft);
+  expect(calls).toBe(0);
+
+  try {
+    await pane.getByRole('button', { name: 'Discuss', exact: true }).click();
+    await expect(heading).toHaveCount(0);
+    await expect(reading.getByText(draft, { exact: true })).toBeVisible();
+    await expect.poll(() => calls).toBe(1);
+    await expect(reading.getByText(reply, { exact: true })).toHaveCount(0);
+    expect(await geometry(page)).toEqual(fixed);
+  } finally {
+    sendReply();
+  }
+  await expect(reading.getByText(reply, { exact: true })).toBeVisible();
+  await button(page, 'Open library').click();
+  await button(page, 'The missing bell').click();
+  await expect(reading.getByText(reply, { exact: true })).toBeVisible();
+  await expect(heading).toHaveCount(0);
+
+  await button(page, 'Open library').click();
+  await create(page, 'A quiet landing');
+  await dialog(page, 'Make it your story').getByRole('button', { name: 'Start writing' }).click();
+  const writing = page.getByRole('region', { name: 'Writing Coauthor' });
+  await page.getByRole('navigation', { name: 'Panes' }).getByRole('button', { name: 'Coauthor', exact: true }).click();
+  await expect(writing.getByRole('heading', { name: 'Write together' })).toBeVisible();
+  await expect(writing.getByRole('textbox', { name: 'Writing Coauthor draft' })).toHaveAttribute('placeholder', 'Discuss the story or guide the next reply. Review ideas here…');
+  await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Brainstorm' }).click();
+  await expect(reading.getByRole('heading', { name: 'Develop the story' })).toBeVisible();
+  await expect(input).toHaveAttribute('placeholder', 'Explore. Ordinary ideas save automatically. Accept a summary for Writing…');
+  await expect(heading).toHaveCount(0);
+  expect(calls).toBe(1);
+});
+
 test('preparation keeps generator discussion direct and review keeps copy choices through an explicit summary retry', async ({ page }, info) => {
   test.setTimeout(60_000);
   await page.setViewportSize({ width: 320, height: 740 });
