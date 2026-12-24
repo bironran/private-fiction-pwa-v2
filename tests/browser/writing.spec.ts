@@ -1,3 +1,4 @@
+import { documentCard } from './storyTools';
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
@@ -544,25 +545,23 @@ test('a generator can review foundation and opening changes and save an independ
   const existingOpening = 'Mara reached the dock before sunrise.';
   const foundation = 'The ferry only runs before sunrise.';
   const opening = 'Mara heard the ferry before she could see it.';
-  const reply = `We can start with the 'morning' crossing. ${foundation} ${opening}`;
-  let suggestions = 0;
+  const reply = 'The ferry only runs before sunrise.';
+  const candidates = { foundation: [foundation], opening: [opening, 'Mara counted the coins on the counter.'] };
+  const suggestions = { foundation: 0, opening: 0 };
   await page.route('https://api.venice.ai/api/v1/chat/completions', route => {
     const { messages } = route.request().postDataJSON();
     const context = JSON.parse(messages[1].content);
-    if (context.currentAuthor !== 'Suggest story foundations and opening.') return route.fallback();
+    const field = context.currentAuthor === 'Draft a Foundation for this story.' ? 'foundation' :
+      context.currentAuthor === 'Draft the Opening scene for this story.' ? 'opening' : undefined;
+    if (!field) return route.fallback();
     expect(context).not.toHaveProperty('foundation');
     expect(context).not.toHaveProperty('openingDraft');
     for (const saved of [existingOpening, foundation, opening]) expect(messages[1].content).not.toContain(saved);
-    expect(messages[0].content).toContain('"kind":"opening"');
+    expect(messages[0].content).toContain(`"kind":"${field}"`);
     expect(messages[0].content).not.toContain('"kind":"next"');
-    expect(messages[0].content).toContain('only to the proposed Opening prose.');
-    expect(messages[0].content).not.toContain('In open exploration,');
-    suggestions++;
-    const content = JSON.stringify(suggestions === 1 ? { text: reply, changes: [
-      { kind: 'foundation', text: foundation }, { kind: 'opening', text: opening },
-    ] } : { text: 'Another approach is to start at the ticket office.', changes: [
-      { kind: 'foundation', text: 'Mara wants to work aboard the ferry.' }, { kind: 'opening', text: 'Mara counted the coins on the counter.' },
-    ] });
+    if (field === 'opening') expect(messages[0].content).toContain('only to the proposed Opening prose.');
+    const content = JSON.stringify({ reply: field === 'foundation' ? 'Start with the morning crossing.' : 'An Opening for review.',
+      changes: [{ kind: field, text: candidates[field][suggestions[field]++] }] });
     return route.fulfill({ json: { choices: [{ message: { content }, finish_reason: 'stop' }] } });
   });
   await setup(page, 'Scratch story');
@@ -575,20 +574,20 @@ test('a generator can review foundation and opening changes and save an independ
   await page.getByLabel('Title', { exact: true }).fill('Island project');
   await page.getByLabel('Existing text').fill(existingOpening);
   await page.getByRole('button', { name: 'Create generator', exact: true }).click();
-  await page.getByRole('dialog', { name: 'Prepare your story' }).getByRole('button', { name: 'Continue brainstorming' }).click();
   expect(fake.calls).toEqual([]);
-  await page.getByRole('button', { name: 'Suggest fresh foundation & opening' }).click();
-  await expect(page.getByRole('button', { name: 'Use as project opening' })).toBeVisible();
+  const charter = await documentCard(page, 'Foundation');
+  await page.getByRole('button', { name: 'Draft Foundation', exact: true }).click();
+  await charter.getByRole('button', { name: 'Accept Foundation' }).click();
+  await charter.getByRole('button', { name: 'Close Foundation' }).click();
+  const scene = await documentCard(page, 'Opening');
+  await page.getByRole('group', { name: 'Opening revision actions' }).getByRole('button', { name: 'Retry', exact: true }).click();
+  await scene.getByRole('button', { name: 'Accept revised Opening' }).click();
+  await expect(scene).toContainText(opening);
+  await page.getByRole('group', { name: 'Opening revision actions' }).getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(scene).toContainText('Mara counted the coins on the counter.');
+  await scene.getByRole('button', { name: 'Close Opening' }).click();
+  expect(suggestions).toEqual({ foundation: 1, opening: 2 });
   await page.getByRole('button', { name: 'Memory', exact: true }).click();
-  await expect(page.getByLabel('Saved Foundation', { exact: true })).toHaveText('No saved foundation.');
-  await expect(page.getByLabel('Saved Opening', { exact: true })).toHaveText(existingOpening);
-  await page.getByRole('button', { name: 'Accept memory change' }).click();
-  await page.getByRole('button', { name: 'Use as project opening' }).click();
-  await expect(page.getByLabel('Saved Foundation', { exact: true })).toHaveText(foundation);
-  await expect(page.getByLabel('Saved Opening', { exact: true })).toHaveText(opening);
-  await page.getByRole('button', { name: 'Suggest fresh foundation & opening' }).click();
-  await expect(page.getByText('Another approach is to start at the ticket office.', { exact: true })).toBeVisible();
-  expect(suggestions).toBe(2);
   await expect(page.getByLabel('Saved Foundation', { exact: true })).toHaveText(foundation);
   await expect(page.getByLabel('Saved Opening', { exact: true })).toHaveText(opening);
   await page.getByLabel('Brainstorm draft').fill('Unsaved directions belong to the source generator.');
@@ -598,17 +597,19 @@ test('a generator can review foundation and opening changes and save an independ
   await expect(duplicate.getByLabel('Title')).toHaveValue('Island project 2');
   await duplicate.getByRole('button', { name: 'Duplicate generator' }).click();
   await expect(page.locator('.app-title')).toHaveText('Island project 2');
-  await expect(page.getByText(reply, { exact: true })).toBeVisible();
+  await expect(page.getByText('Start with the morning crossing.', { exact: true })).toBeVisible();
   await expect(page.getByLabel('Brainstorm draft')).toHaveValue('');
+  await page.getByRole('button', { name: 'Memory', exact: true }).click();
   await expect(page.getByLabel('Saved Foundation', { exact: true })).toHaveText('The ferry only runs before sunrise.');
   await expect(page.getByLabel('Saved Opening', { exact: true })).toHaveText('Mara heard the ferry before she could see it.');
-  const acceptedFoundation = page.locator('.compact-card').filter({ hasText: 'The ferry only runs before sunrise.' });
-  await acceptedFoundation.locator('summary').click();
-  await acceptedFoundation.getByRole('button', { name: 'Undo acceptance' }).click();
-  await expect(page.getByLabel('Saved Foundation', { exact: true })).toHaveText('No saved foundation.');
+  const duplicateCharter = await documentCard(page, 'Foundation');
+  await duplicateCharter.getByRole('button', { name: 'Undo' }).click();
+  await expect(duplicateCharter).toContainText('No saved Foundation.');
+  await duplicateCharter.getByRole('button', { name: 'Close Foundation' }).click();
   await page.getByRole('button', { name: 'Library', exact: true }).click();
   await page.getByRole('button', { name: 'Island project', exact: true }).click();
-  await expect(page.getByLabel('Saved Foundation', { exact: true })).toHaveText('The ferry only runs before sunrise.');
+  await page.getByRole('button', { name: 'Memory', exact: true }).click();
+  await expect(page.getByLabel('Saved Foundation', { exact: true })).toHaveText(reply);
   await expect(page.getByLabel('Brainstorm draft')).toHaveValue('Unsaved directions belong to the source generator.');
   expect(fake.calls.every(call => ['summary', 'foundation'].includes(call.task))).toBe(true);
 });
@@ -635,7 +636,6 @@ test('story and generator removal requires confirmation and persists across unlo
   const create = page.getByRole('dialog', { name: 'Create story generator' });
   await create.getByLabel('Title', { exact: true }).fill('Pier generator');
   await create.getByRole('button', { name: 'Create story generator', exact: true }).click();
-  await page.getByRole('dialog', { name: 'Prepare your story' }).getByRole('button', { name: 'Continue brainstorming' }).click();
   await expect(page.locator('.app-title')).toHaveText('Pier generator');
   await appMenu.click();
   const generatorActions = await menuActions.allTextContents();
@@ -1327,19 +1327,22 @@ test('a reusable project creates independent stories and the built shell reopens
   await page.getByRole('button', { name: 'New story generator', exact: true }).click();
   await page.getByLabel('Title', { exact: true }).fill('Island project');
   await page.getByRole('button', { name: 'Create generator', exact: true }).click();
-  await page.getByRole('dialog', { name: 'Prepare your story' }).getByRole('button', { name: 'Continue brainstorming' }).click();
   await page.getByRole('button', { name: 'Memory', exact: true }).click();
   await page.getByRole('button', { name: 'Add foundation', exact: true }).click();
+  await page.getByRole('button', { name: 'Write my own', exact: true }).click();
   const foundation = page.getByRole('dialog', { name: 'Edit foundation' });
   await foundation.getByLabel('Foundation', { exact: true }).fill('An island where the lamps never dim.');
   await foundation.getByRole('button', { name: 'Save foundation' }).click();
   await expect(foundation).toBeHidden();
+  await page.getByRole('button', { name: 'Close Foundation', exact: true }).click();
   await page.getByRole('button', { name: 'Add opening', exact: true }).click();
+  await page.getByRole('button', { name: 'Write my own', exact: true }).click();
   const opening = page.getByRole('dialog', { name: 'Edit opening' });
   await opening.getByLabel('Opening', { exact: true }).fill('The ferry passed the smallest island.');
   await page.screenshot({ path: testInfo.outputPath('generator-explicit-saves.png') });
   await opening.getByLabel('Opening', { exact: true }).press('Control+Enter');
   await expect(opening).toBeHidden();
+  await page.getByRole('button', { name: 'Close Opening', exact: true }).click();
   for (const title of ['The lamp keeper', 'The lamp keeper again']) {
     await page.getByRole('button', { name: 'Review & create story' }).click();
     await page.getByLabel('Title', { exact: true }).fill(title);

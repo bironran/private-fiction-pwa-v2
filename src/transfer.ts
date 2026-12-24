@@ -55,10 +55,11 @@ const ideaProposal = z.object({ id: tag, kind: z.literal('idea'), text, target: 
     timing: timingChoice.optional(), timingReview: z.literal(true).optional(), planRevision: tag.optional(),
     basis: z.object({ scene: sceneLink, end: scenePosition }).optional(), duration: z.enum(['few-turns', 'scene', 'permanent']).optional(),
     role: z.literal('director').optional(), replaces: replacement.optional() });
+const savedDocument = z.object({ field: z.enum(['foundation', 'opening']), revision: tag.optional(), witness: tag });
 const proposal = z.discriminatedUnion('kind', [
   ideaProposal,
-  z.object({ id: tag, kind: z.literal('foundation'), text, before: text, whole: z.literal(true).optional() }),
-  z.object({ id: tag, kind: z.literal('opening'), text, before: text, whole: z.literal(true).optional() }),
+  z.object({ id: tag, kind: z.literal('foundation'), text, before: text, whole: z.literal(true).optional(), documentGuard: savedDocument.optional() }),
+  z.object({ id: tag, kind: z.literal('opening'), text, before: text, whole: z.literal(true).optional(), documentGuard: savedDocument.optional() }),
   z.object({ id: tag, kind: z.literal('fact'), text }),
   z.object({ id: tag, kind: z.literal('next'), text }),
   backgroundChange.extend({ kind: z.literal('background-supplement'), title: z.string().min(1).max(120).optional() }),
@@ -68,9 +69,10 @@ const proposal = z.discriminatedUnion('kind', [
 const discourseRef = z.object({ message: tag, revision: tag.optional(), proposal: tag });
 const planning = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('ordinary') }),
-  z.object({ kind: z.literal('setup'), scope: z.enum(['foundation', 'opening', 'both']), origin: discourseRef.optional(),
+  z.object({ kind: z.literal('setup'), scope: z.enum(['foundation', 'opening', 'both']), origin: discourseRef.optional(), saved: savedDocument.optional(),
+    mode: z.enum(['fresh', 'edit']).optional(), retryOf: tag.optional(),
     directions: z.string().max(2000).optional(), keepWords: z.string().max(240).optional(), reviewAuthority: z.string().max(256).optional() }),
-  z.object({ kind: z.literal('proposal-discussion'), origin: discourseRef, directions: z.string().max(2000).optional() }),
+  z.object({ kind: z.literal('proposal-discussion'), origin: discourseRef.optional(), saved: savedDocument.optional(), directions: z.string().max(2000).optional() }),
 ]);
 const discussionSpan = z.object({ message: tag, revision: tag.optional(), witness: tag,
   start: z.number().int().nonnegative().optional(), end: z.number().int().nonnegative().optional() });
@@ -86,6 +88,9 @@ const message = z.object({ id: tag, kind: z.enum(['author', 'partner', 'epoch', 
   undoneIdeas: z.array(ideaProposal).optional(), idea: tag.optional(), revision: text.optional(), replyTo: tag.optional(), turnId: tag.optional(),
   planning: planning.optional(), rewriteDirections: z.string().max(2000).optional(),
   detailReview: detailReview.optional(), coverage: reviewCoverage.optional(),
+  characterMentions: z.array(z.object({ name: z.string().min(1).max(100), from: discussionSpan })).max(8).optional(),
+  summaryEdited: z.literal(true).optional(),
+  topicEvidence: z.array(z.object({ topic: z.enum(topicOrder), from: z.array(discussionSpan).min(1).max(4) })).max(28).optional(),
   topicsDiscussed: z.array(z.enum(topicOrder)).max(topicOrder.length).optional(),
   discussionSource: z.enum(['brief', 'adaptation', 'scene']).optional() });
 const sceneCut = z.object({ id: tag, ref: z.string().regex(/^(?:s\d+)?p\d+$/u).max(20).optional(),
@@ -120,12 +125,13 @@ const transferSchema = z.object({
     participation: z.object({ conversation: z.enum(conversationModes), ideas: z.enum(ideaModes) }).optional(),
   }),
   facts: z.array(factSchema),
+  setupRevisions: z.object({ foundation: tag.optional(), opening: tag.optional() }).optional(),
   topicOverrides: z.partialRecord(z.enum(topicOrder), z.boolean()).optional(),
   turns: z.array(z.object({ id: tag, version: tag, input: text, prose: text, pov: tag.or(z.literal('')), mode,
     discussion: tag.optional(), generated: z.literal(true).optional() })),
   ideas: z.array(idea), writing: z.array(message), brainstorm: z.array(message),
   discussionRetirements: z.object({ messages: z.array(tag), posts: z.array(tag) }).optional(),
-  receipts: z.array(z.object({ id: tag, proposal, selection: z.enum(['accepted', 'rejected']), object: tag.optional(), text: text.optional(), previous: idea.optional(), source: tag.optional(), factBefore: factSchema.optional(), reviewFrom: z.array(discussionSpan).max(4).optional(), document: z.object({ before: text, after: text }).optional(),
+  receipts: z.array(z.object({ id: tag, proposal, selection: z.enum(['accepted', 'rejected']), object: tag.optional(), text: text.optional(), previous: idea.optional(), source: tag.optional(), factBefore: factSchema.optional(), reviewFrom: z.array(discussionSpan).max(4).optional(), document: z.object({ before: text, after: text, revision: tag.optional() }).optional(),
     backgroundUndo: z.object({ revision: tag, section: backgroundSectionSchema.optional(), correction: backgroundCorrectionSchema.optional(),
       span: z.object({ start: z.number().int().nonnegative(), end: z.number().int().nonnegative() }).optional() }).optional() })),
   directions: z.array(z.object({ id: tag, text, consumed: tag.optional() })),
@@ -151,8 +157,7 @@ const styleIds = z.array(z.string().max(64).regex(/^[a-z][a-z0-9-]*$/u)).max(64)
 const backupSourceSchema = transferSchema.extend({
   writingInstructions: text.refine(value => Boolean(value.trim())).optional(),
   narrativeStyle: z.strictObject({ profiles: styleIds, suggest: styleIds, omit: styleIds }).optional(),
-})
-  .refine(source => source.kind === 'story' || source.writingInstructions === undefined);
+});
 const backupStorySchema = z.object({ source: backupSourceSchema, memory: memorySchema.optional() });
 const jsonStorySchema = transferSchema.extend({ memory: memorySchema.optional() });
 export type Transfer = z.infer<typeof backupSourceSchema> & { derived?: Derived };

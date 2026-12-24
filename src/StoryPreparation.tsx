@@ -12,7 +12,6 @@ import type { Session } from './session';
 import { Dialog } from './ui';
 
 export type ReviewDraft = { acknowledgment?: string; scrollTop?: number; opener?: string; title: string; options: StoryCopySelection; source: Source };
-type SummaryState = ReturnType<typeof discussionSummary>;
 
 export function PreparationRow({ icon, title, status, action, label, include }: {
   icon: IconName; title: string; status: string; action: () => void; label?: string;
@@ -31,72 +30,11 @@ export function PreparationRow({ icon, title, status, action, label, include }: 
   </div>;
 }
 
-function SuggestButton({ session, source, suggest }: { session: Session; source: Source; suggest: () => void }) {
-  return <>
-    <button type="button" className="primary preparation-primary" disabled={session.readOnly || session.busy('brainstorm') || session.busy('summary')}
-      onClick={suggest}>{source.foundation.trim() || source.opening.trim() ? 'Suggest fresh foundation & opening' : 'Suggest foundation & opening'}</button>
-    {session.snapshot.drafts.brainstorm.trim() && <small className="preparation-note">Uses saved planning and reference material. Earlier drafts and rewrite directions stay out of this request.</small>}
-  </>;
-}
-
-export function GeneratorShortcuts({ source, session, summary, open, discuss, suggest }: {
-  source: Source; session: Session; summary: SummaryState; open: (panel: Panel) => void; discuss: () => void; suggest: () => void;
-}) {
-  const [expanded, setExpanded] = useState(!summary.count);
-  return <details className="card generator-shortcuts" open={expanded}
-    onToggle={event => setExpanded(event.currentTarget.open)}>
-    <summary><Icon name="book" /><span><strong>{expanded ? 'Build your story' : 'Story preparation'}</strong>
-      <small>{expanded ? summary.label : [
-        source.foundation.trim() ? 'Foundation saved' : 'Foundation empty',
-        source.opening.trim() ? 'Opening saved' : 'Opening empty', summary.label,
-      ].join(' · ')}</small></span><Icon name="chevron" /></summary>
-    <PreparationRow icon="book" title="Background & reference" status="Optional · Reading material and source preparation"
-      action={() => open({ kind: 'references' })} />
-    <PreparationRow icon="conversation" title="Discuss your story" status="Explore a premise with Coauthor" action={discuss} />
-    <PreparationRow icon="users" title="POV & agency" status={agreementStatus(source)} action={() => open({ kind: 'partnership' })} />
-    <SuggestButton session={session} source={source} suggest={suggest} />
-    <button className="preparation-link" type="button" onClick={() => open({ kind: 'prepare-story' })}>View story preparation</button>
-  </details>;
-}
+type SummaryState = ReturnType<typeof discussionSummary>;
 
 type PreparationProps = {
   source: Source; session: Session; close: () => void; edit: (panel: Panel) => void;
 };
-export function PrepareStory({ source, session, close, edit, discuss, ideas, suggest, review }: PreparationProps & {
-  discuss: () => void; ideas: () => void; suggest: () => void; review: () => void;
-}) {
-  const summary = discussionSummary(source, session.snapshot.derived, session.busy('summary'), !!session.snapshot.summaryFailed);
-  const [editingStyle, setEditingStyle] = useState(false);
-  return <><Dialog title="Prepare your story" className="preparation-sheet" close={close}>
-    <div className="preparation-body">
-      <p className="muted">Develop a reusable starting point at your own pace.</p>
-      <PreparationRow icon="book" title="Background & reference" status={`Optional · ${backgroundStatus(source, session)}`}
-        action={() => edit({ kind: 'references' })} />
-      <PreparationRow icon="conversation" title="Discuss with Coauthor" status={summary.count ? `${summary.count} saved discussion messages` : 'Explore your premise'} action={discuss} />
-      <PreparationRow icon="conversation" title="Story checklist" status="Optional · Discuss any topic" action={() => edit({ kind: 'story-checklist' })} />
-      <PreparationRow icon="users" title="POV & agency" status={agreementStatus(source)} action={() => edit({ kind: 'partnership' })} />
-      <PreparationRow icon="pencil" title="Narrative style" status={narrativeStyleLabel(source.narrativeStyle)} action={() => setEditingStyle(true)} />
-      <h3 className="eyebrow">Foundation &amp; opening</h3>
-      <PreparationRow icon="book" title="Foundation" status={materialStatus(source, 'foundation', session.materialInput('foundation'))}
-        action={() => edit({ kind: 'foundation' })} />
-      <PreparationRow icon="pencil" title="Opening" status={materialStatus(source, 'opening', session.materialInput('opening'))}
-        action={() => edit({ kind: 'opening-editor' })} />
-      <SuggestButton session={session} source={source} suggest={suggest} />
-      <PreparationRow icon="bulb" title="Starting ideas" status={`Optional · ${source.ideas.length} saved`} action={ideas} />
-      <PreparationRow icon="conversation" title="Discussion summary" status={summary.label} action={() => edit({ kind: 'discussion-summary' })} />
-      <PreparationRow icon="users" title="Coauthor" status={coauthorStatus(source)} action={() => edit({ kind: 'personality' })} />
-      <PreparationRow icon="book" title="Organize notes" status={session.notesStatus(source)} action={() => edit({ kind: 'organize-notes' })} />
-    </div>
-    <footer className="preparation-footer">
-      <button type="button" className="primary" onClick={review}>Review &amp; create story</button>
-      <button type="button" className="preparation-link" onClick={close}>Continue brainstorming</button>
-    </footer>
-  </Dialog>
-    {editingStyle && <NarrativeStyleDialog session={session} source={source} close={() => setEditingStyle(false)}
-      settings={() => { setEditingStyle(false); edit({ kind: 'settings' }); }} />}
-  </>;
-}
-
 export function ReviewStory({ source, session, close, edit: drill, draft, change, created }: PreparationProps & {
   draft: ReviewDraft; change: (value: ReviewDraft) => void; created: () => void;
 }) {
@@ -157,14 +95,15 @@ export function ReviewStory({ source, session, close, edit: drill, draft, change
         onChange={event => change({ ...draft, title: event.target.value })} /></label>
       <p className="preparation-note">Edits here update the generator. Creation copies its saved material.</p>
       <h3 className="eyebrow">Story essentials</h3>
+      <button type="button" className="preparation-link" onClick={() => edit({ kind: 'story-settings' })}>Story settings</button>
       <PreparationRow icon="book" title="Foundation" status={materialStatus(source, 'foundation', session.materialInput('foundation'))}
-        label="Review" action={() => edit({ kind: 'foundation' })} />
+        label="Review" action={() => edit({ kind: 'story-document', navigation: { field: 'foundation' } })} />
       <PreparationRow icon="users" title="POV & agency" status={agreementStatus(source)} label="Configure" action={() => edit({ kind: 'partnership' })} />
       <PreparationRow icon="pencil" title="Narrative style" label="Review"
         status={options.narrativeStyle === false ? 'Natural in the new story' : narrativeStyleLabel(source.narrativeStyle)}
         include={source.narrativeStyle ? include('narrativeStyle', 'Include narrative style') : undefined} action={() => setEditingStyle(true)} />
       <PreparationRow icon="pencil" title="Opening" status={`${materialStatus(source, 'opening', session.materialInput('opening'))}${options.opening ? '' : ' · Excluded from the copy'}`}
-        label="Review" include={include('opening', 'Include the opening')} action={() => edit({ kind: 'opening-editor' })} />
+        label="Review" include={include('opening', 'Include the opening')} action={() => edit({ kind: 'story-document', navigation: { field: 'opening' } })} />
       <PreparationRow icon="users" title="Coauthor" status={coauthorStatus(source)} label="Configure" action={() => edit({ kind: 'personality' })} />
       {local && <section className="card">
         <strong>Unsaved edits to {local.fields.join(' and ')}</strong>

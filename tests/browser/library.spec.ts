@@ -71,7 +71,6 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await generator.getByLabel('Title').fill('Islands after dark');
     await generator.getByLabel('Existing text').fill('The last ferry did not come back.');
     await button(page, 'Create generator').click();
-    await page.getByRole('dialog', { name: 'Prepare your story' }).getByRole('button', { name: 'Continue brainstorming' }).click();
     await expect(page.getByLabel('Brainstorm draft', { exact: true })).toBeVisible();
     await button(page, 'Memory').filter({ visible: true }).click();
     await expect(page.getByLabel('Saved Opening', { exact: true })).toHaveText('The last ferry did not come back.');

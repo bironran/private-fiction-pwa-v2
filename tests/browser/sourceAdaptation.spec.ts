@@ -1,5 +1,6 @@
 import { mkdir } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
+import { documentCard, storyTools } from './storyTools';
 import { zipSync } from 'fflate';
 
 const password = 'synthetic source adaptation';
@@ -40,9 +41,8 @@ async function intercept(page: Page) {
         { title: 'Autumn voices', text: fall, role: 'starting-state', evidenceIds: [(details.find(item => item.time === 'autumn') ?? details[0]).id] },
         { title: 'Winter hearing', text: future, role: 'future-planning', evidenceIds: [(details.find(item => item.time === 'winter') ?? details[0]).id] },
       ], direction: { text: direction } };
-    } else if (input.currentAuthor === 'Suggest story foundations and opening.') {
-      body = { reply: 'Start with the inspection register.', changes: [{ kind: 'foundation', text: 'Mara is on duty at the autumn inspection. The hearing is still conditional.' },
-        { kind: 'opening', text: 'Ivo set the blank register on the counter and stepped away.' }] };
+    } else if (input.currentAuthor === 'Draft a Foundation for this story.') {
+      body = { reply: 'Start with the inspection register.', changes: [{ kind: 'foundation', text: 'Mara is on duty at the autumn inspection. The hearing is still conditional.' }] };
     } else if (system.startsWith('Extract only')) body = { characters: [] };
     else if (system.startsWith('Interpret the supplied')) body = { notes: [] };
     else if (system.includes('After writing')) body = { reply: '' };
@@ -67,7 +67,7 @@ async function createGenerator(page: Page, title: string) {
   await btn(page, 'New story generator').click();
   await page.getByLabel('Title', { exact: true }).fill(title);
   await btn(page, 'Create generator').click();
-  await expect(dialog(page, 'Prepare your story')).toBeVisible();
+  await expect(page.getByLabel('Brainstorm draft')).toBeVisible();
 }
 
 async function screenshot(page: Page, name: string) {
@@ -89,7 +89,7 @@ test('generator reads a comprehensive ZIP, admits an editable replay, and reuses
   await page.setViewportSize({ width: 1280, height: 900 });
   const requests = await intercept(page);
   await createGenerator(page, 'Lantern source generator');
-  const preparation = dialog(page, 'Prepare your story');
+  const preparation = await storyTools(page);
   await expect(preparation.locator('.preparation-row-action').first()).toHaveAccessibleName('Background & reference');
   await preparation.getByRole('button', { name: 'Background & reference', exact: true }).click();
   const references = dialog(page, 'Background & reference');
@@ -152,9 +152,10 @@ test('generator reads a comprehensive ZIP, admits an editable replay, and reuses
   await expect(preparation.getByRole('button', { name: 'Background & reference' })).toHaveAccessibleDescription(
     /Selected mode · Same characters, new plot.*Saved source analysis.*Reviewed direction · Replay the original story/);
   await screenshot(page, 'desktop-light-prepare');
-  await preparation.getByRole('button', { name: 'Suggest fresh foundation & opening' }).click();
-  await expect.poll(() => requests.find(request => request.input.currentAuthor === 'Suggest story foundations and opening.')).toBeDefined();
-  const setup = requests.find(request => request.input.currentAuthor === 'Suggest story foundations and opening.')!;
+  await documentCard(page, 'Foundation');
+  await btn(page, 'Retry').click();
+  await expect.poll(() => requests.find(request => request.input.currentAuthor === 'Draft a Foundation for this story.')).toBeDefined();
+  const setup = requests.find(request => request.input.currentAuthor === 'Draft a Foundation for this story.')!;
   expect(setup.system).toContain('Future source beats are conditional');
   expect(setup.input).not.toHaveProperty('foundation');
   expect(JSON.stringify(setup.input)).not.toContain(direction);
@@ -189,7 +190,6 @@ test('phone-width Quick reading needs partial acknowledgement and keeps the pane
   await page.setViewportSize({ width: 390, height: 844 });
   const requests = await intercept(page);
   await createGenerator(page, 'Pocket source generator');
-  await dialog(page, 'Prepare your story').getByRole('button', { name: 'Continue brainstorming' }).click();
   await page.getByRole('navigation', { name: 'Panes' }).getByRole('button', { name: 'Memory' }).click();
   await page.getByRole('region', { name: 'Memory' }).locator('.memory-disclosure > summary').filter({ hasText: 'Background & reference' }).click();
   const fixed = await geometry(page);
@@ -239,7 +239,7 @@ test('Custom intent survives contextual help and reaches the confirmed Automatic
   await page.setViewportSize({ width: 390, height: 844 });
   const requests = await intercept(page);
   await createGenerator(page, 'Independent lantern plot');
-  await dialog(page, 'Prepare your story').getByRole('button', { name: 'Review & create story', exact: true }).click();
+  await btn(page, 'Review & create story').click();
   const creation = dialog(page, 'Review & create story');
   await creation.getByLabel('Title', { exact: true }).fill('Later ferry story');
   await creation.getByLabel('Include the opening').uncheck();
@@ -306,7 +306,7 @@ test('Custom intent survives contextual help and reaches the confirmed Automatic
   await expect(creation.getByRole('button', { name: 'Create independent story' })).toBeEnabled();
   await expect(creation.getByRole('button', { name: 'Background & Brief' })).toHaveAccessibleDescription(/Reviewed direction · Custom story direction/);
   await page.keyboard.press('Escape');
-  await btn(page, 'Continue brainstorming').click();
+
   await page.getByRole('navigation', { name: 'Panes' }).getByRole('button', { name: 'Memory' }).click();
   await expect(page.getByLabel('Saved Foundation', { exact: true })).toContainText(edited.slice(0, 180));
 });
@@ -315,7 +315,7 @@ test('an opening with only forum logistics still recommends reading part of the 
   await page.setViewportSize({ width: 390, height: 844 });
   const requests = await intercept(page);
   await createGenerator(page, 'The Last Star');
-  await dialog(page, 'Prepare your story').getByRole('button', { name: 'Background & reference', exact: true }).click();
+  await (await storyTools(page)).getByRole('button', { name: 'Background & reference', exact: true }).click();
   await btn(page, '+ Add background').click();
   await btn(page, 'Paste text').click();
   await page.getByLabel('Title', { exact: false }).fill('Forum serial');

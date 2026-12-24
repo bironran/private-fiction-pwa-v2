@@ -787,7 +787,6 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
 
 .project-create { min-height: 44px; white-space: nowrap; }
 .project-create-short { display: none; }
-.generator-composer-actions > .generator-summary-action { flex: 1 1 auto; min-width: 0; }
 .generator-composer-actions > .aux { flex: 0 0 auto; }
 .generator-composer-actions .preparation-link { padding-inline: 5px; font-size: .87rem; }
 .preparation-sheet {
@@ -831,15 +830,7 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
 .preparation-summary p { margin: 0 3px 8px; }
 .preparation-detail { margin-top: 12px; overflow-wrap: anywhere; }
 .preparation-detail p { white-space: pre-wrap; }
-.generator-shortcuts { margin: 0 0 16px; }
-.generator-shortcuts summary {
-  display: grid; grid-template-columns: 18px minmax(0, 1fr) 16px; align-items: center;
-  gap: 9px; min-height: 44px; border-radius: 6px; list-style: none;
-}
-.generator-shortcuts summary span, .memory-disclosure > summary { display: grid; gap: 2px; }
-.generator-shortcuts summary svg { color: var(--accent); }
-.generator-shortcuts[open] summary svg:last-child { transform: rotate(90deg); }
-.generator-shortcuts > .preparation-link { display: block; margin-inline: auto; }
+.memory-disclosure > summary { display: grid; gap: 2px; }
 .memory-group { padding-block: 13px; border-bottom: 1px solid var(--border); }
 .memory-group h3 { margin-top: 0; }
 .memory-disclosure > summary { list-style: none; min-height: 44px; padding-inline-end: 28px; position: relative; }
@@ -1084,14 +1075,6 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
   width: 100%;
 }
 
-.generator-heading-tools { display: flex; align-items: center; gap: .35rem; flex: none; margin-left: auto; }
-.generator-heading-tools button, .generator-heading-tools summary { min-height: 44px; display: flex; align-items: center; letter-spacing: normal; white-space: nowrap; }
-.generator-heading-tools .turn-actions { position: absolute; right: 0; left: auto; min-width: 13rem; }
-.checklist-topic { border-bottom: 1px solid var(--border); padding-block: .35rem; }
-.checklist-topic > div:first-child { display: flex; align-items: center; gap: .45rem; }
-.checklist-topic .check { min-width: 44px; justify-content: center; }
-.checklist-topic button, .checklist-topic .check { min-height: 44px; }
-.checklist-topic small { margin-inline-start: auto; }
 .note-form { display: grid; gap: .65rem; min-width: 0; }
 .note-form textarea, .note-form input { max-width: 100%; width: 100%; }
 .note-row, .document-check, .notes-progress { overflow-wrap: anywhere; min-width: 0; }
@@ -1100,14 +1083,50 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
 .note-row p, .note-evidence p, .document-check blockquote, .saved-fact p { white-space: pre-wrap; }
 .note-evidence blockquote { max-height: 12rem; overflow: auto; }
 .organize-notes .preparation-footer button { min-height: 44px; }
-@media (max-width: 500px) {
-  .generator-heading-tools { gap: 0; }
-  .pane-heading:has(.generator-heading-tools) > .eyebrow { display: none; }
-  .generator-heading-tools summary, .generator-heading-tools > button { padding-inline: .45rem; }
+/* Story tools share the Develop pane and become a sheet when either pane is narrow. */
+.project-docked .story-tools-trigger,
+.project-narrow .story-tools-tab { display: none; }
+.workspace.project-narrow { display: block; }
+.project-narrow :is(.divider, .pane:not(.mobile-active)) { display: none; }
+.app:has(.project-narrow) .mobile-panes { display: flex; }
+.app:has(.project-narrow) { grid-template-rows: var(--header) var(--tabs) minmax(0, 1fr); }
+:root[data-keyboard="open"] .app:has(.project-narrow) { grid-template-rows: minmax(0, 1fr); }
+:root[data-keyboard="open"] .app:has(.project-narrow) .mobile-panes { display: none; }
+.project-narrow .composer-tools > .planning-starter { flex-shrink: 0; margin-inline-end: 4px; }
+.story-tools-trigger { margin-inline-start: auto; min-width: max-content; }
+.story-tools-body { display: grid; gap: 5px; }
+.story-tools-sheet > .story-tools-body { overflow: auto; padding: 0 14px 14px; }
+.story-topic-list { list-style: none; margin: 0; padding: 0 8px; }
+.story-topic-list li { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.story-topic-list label { display: flex; align-items: center; gap: 8px; flex: 1; min-height: 44px; }
+.story-topic-list input { margin: 0; flex: none; }
+.story-topic-list button { min-height: 44px; }
+.story-topic-evidence { margin: 0 12px 6px; }
+.story-topic-evidence div { padding-block: 4px; }
+.story-topic-evidence p { margin: 4px 0; }
+.story-settings { display: grid; justify-items: stretch; gap: 8px; }
+.story-name-list { display: grid; gap: 6px; margin-block: 10px; }
+.compact-notes { min-height: 0; display: flex; flex-direction: column; max-height: 100%; gap: 4px; }
+.story-tools-sheet .compact-notes { padding: 0 12px; }
+.notes-toolbar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.notes-scroll { overflow: auto; min-height: 0; }
+.compact-note > summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; min-height: 44px; align-items: center; cursor: pointer; }
+.compact-note > summary > .note-kind { grid-column: 1 / -1; font-size: .75rem; color: var(--muted); }
+.compact-note:not([open]) > summary > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-details { padding: 8px; overflow-wrap: anywhere; }
+.note-details blockquote, .setup-document blockquote { white-space: pre-wrap; }
+.compact-notes .preparation-footer { position: sticky; bottom: 0; background: var(--surface); }
+.setup-document { white-space: normal; overflow-wrap: anywhere; }
+.setup-document > p { white-space: pre-wrap; }
+.setup-document-status { display: flex; align-items: start; justify-content: space-between; gap: 8px; }
+.setup-document-status details[open] button { display: block; }
+.setup-document .opening-text { font-family: var(--prose, Georgia, serif); }
+.setup-composer .revision-actions button { height: 100%; flex: 0 0 auto; min-width: 44px; padding-inline: 7px; font-size: .86rem; }
+.setup-composer .revision-actions .submit, .setup-composer .setup-simple-actions .submit { width: auto; min-width: 57px; }
+.setup-simple-actions .direct-edit { margin-inline-end: auto; text-decoration: underline; }
+.setup-simple-actions .aux { flex: 1; }
+@media (max-width: 420px) {
+  .setup-composer .revision-actions { gap: 3px; }
+  .setup-composer .revision-actions button { padding-inline: 4px; min-width: 44px; }
+  .setup-composer .revision-actions .remove-turn { width: 57px; }
 }
-.conversation.with-checklist { grid-template-columns: minmax(0, 1fr) 17rem; }
-.conversation.with-checklist > .pane-heading, .conversation.with-checklist > .composer { grid-column: 1 / -1; }
-.story-checklist-dock { grid-column: 2; grid-row: 2; overflow: auto; border-inline-start: 1px solid var(--border); background: var(--side); }
-.story-checklist-dock .dialog-heading { padding: .35rem .6rem; gap: .35rem; }
-.story-checklist-dock h2 { font: 700 1rem system-ui, sans-serif; }
-.story-checklist-dock .preparation-body, .story-checklist-dock .preparation-footer { padding-inline: .5rem; }

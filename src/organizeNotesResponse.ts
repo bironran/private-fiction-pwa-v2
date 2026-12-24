@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { NotePacket, NoteResult } from './organizeNotes';
+import { readCharacterMentions } from './storySketch';
 import { readTopics } from './storyBuilderTopics';
 
 // Hosting's CSP disallows Zod's runtime code generation.
@@ -20,7 +21,7 @@ export function decodeNoteResult(job: NotePacket, value: Record<string, unknown>
   const document = job.input.document;
   const reader = job.product === 'read' || job.product === 'reconcile';
   const key = reader ? 'observations' : document ? 'findings' : 'notes';
-  if (!Array.isArray(value[key]) || Object.keys(value).some(field => field !== key && !((job.product === 'read' || job.product === 'facts') && field === 'topics'))) {
+  if (!Array.isArray(value[key]) || Object.keys(value).some(field => field !== key && !((job.product === 'read' || job.product === 'facts') && (field === 'topics' || field === 'characterMentions')))) {
     throw new Error('The response did not match this review step.');
   }
   const excerpts = new Map(job.input.excerpts?.map(row => [row.alias, row]));
@@ -61,5 +62,6 @@ export function decodeNoteResult(job: NotePacket, value: Record<string, unknown>
     const topic = readTopics([parsed.data?.topic])[0];
     if (topic && parsed.data && validRefs(parsed.data.from)) result.topics.push({ topic, from: parsed.data.from });
   }
+  if (job.mentions) result.characterMentions = readCharacterMentions(value.characterMentions, alias => job.mentions?.get(alias));
   return result;
 }

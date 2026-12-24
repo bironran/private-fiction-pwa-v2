@@ -10,6 +10,8 @@ Private Fiction is free and open source. It stores writing in a local encrypted 
 
 [Open the official app](https://private-fiction.top/) · **[Try the interactive demos](https://private-fiction.top/demo/)** · [Visit the official YouTube channel](https://www.youtube.com/channel/UCykh7lxqaqxYbytBXPHyNIw/)
 
+Use **Story tools** in a generator to sketch an editable question, review notes, and draft or revise Foundation and Opening separately. **Review & create story** copies the saved material you choose into an independent story.
+
 ## Try Private Fiction
 
 Explore two guided demonstrations using a real writing project. No account or API key is required.

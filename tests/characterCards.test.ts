@@ -279,7 +279,7 @@ test('ordinary assembled packets keep card examples, reference reading and relea
 
   await session.create('A ferry project', 'project', fresh => applyCharacterImport(fresh, plan, characterImportParts(plan)));
   expect(session.snapshot.source!.turns).toEqual([]);
-  await session.suggestProject();
+  await session.suggestProject('opening');
   const setup = JSON.parse(requests.findLast(request => request.task === 'brainstorm')!.messages[1].content);
   expect(setup).toMatchObject({ recent: [] });
   expect(setup).not.toHaveProperty('foundation');

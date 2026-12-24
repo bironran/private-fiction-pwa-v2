@@ -4175,7 +4175,7 @@ for (const surface of ['writing', 'brainstorm', 'project'] as const) test(`discu
   } finally { await session.lock(); local.db.close(); }
 });
 
-test('retry of a fresh Story Builder pair excludes later discussion and preserves adopted documents', async () => {
+test('fresh document Retry keeps the earlier review and excludes discussion after the original request', async () => {
   const packets: Prompt[] = [];
   let setupCount = 0;
   const { local, session } = await story(async ({ task, messages }) => {
@@ -4183,26 +4183,24 @@ test('retry of a fresh Story Builder pair excludes later discussion and preserve
     packets.push(messages);
     if (!messages[0].content.includes('For this setup request')) return '{"reply":"A later exchange."}';
     const number = ++setupCount;
-    return JSON.stringify({ reply: 'Setup pair ' + number, changes: [
-      { kind: 'foundation', text: 'Charter ' + number }, { kind: 'opening', text: 'Opening ' + number },
-    ] });
+    return JSON.stringify({ reply: 'Opening proposal ' + number, changes: [{ kind: 'opening', text: 'Opening ' + number }] });
   });
   try {
-    await session.create('Lantern generator', 'project');
-    const scope = session.snapshot.source!.id;
+    await session.create('Lantern generator', 'project', source => ({ ...source, foundation: 'A saved charter.' }));
     await session.discuss('brainstorm', undefined, undefined, 'A premise before setup.');
-    expect(await session.suggestProject()).toBe(true);
+    expect(await session.suggestProject('opening')).toBe(true);
     const original = session.snapshot.source!.brainstorm.at(-1)!;
-    for (const offer of original.proposals!) await session.decide(offer, 'accepted');
+    const initial = session.snapshot.source!.brainstorm.find(row => row.id === original.replyTo)!;
+    await session.decide(original.proposals![0], 'accepted');
     await session.discuss('brainstorm', undefined, undefined, 'A private later message.');
-    expect(await session.retryReply(scope, 'brainstorm', original)).toBe(true);
+    expect(await session.requestDocument({ field: 'opening' }, 'fresh', '', '', initial)).toBe(true);
     const latest = session.snapshot.source!;
-    expect(latest).toMatchObject({ foundation: 'Charter 1', opening: 'Opening 1' });
-    expect(latest.brainstorm.find(row => row.id === original.id)).toMatchObject({ text: 'Setup pair 2' });
-    expect(latest.brainstorm.find(row => row.id === original.id)?.proposals?.slice(-2).map(offer => offer.text)).toEqual(['Charter 2', 'Opening 2']);
-    expect(packets.at(-1)?.[0].content).toContain('Write each document afresh');
+    expect(latest).toMatchObject({ foundation: 'A saved charter.', opening: 'Opening 1' });
+    expect(latest.brainstorm.find(row => row.id === original.id)).toEqual(original);
+    expect(latest.brainstorm.at(-1)?.proposals?.map(offer => offer.text)).toEqual(['Opening 2']);
+    expect(packets.at(-1)?.[0].content).toContain('Write the document afresh');
     expect(packets.at(-1)?.[1].content).toContain('A premise before setup.');
-    expect(packets.at(-1)?.[1].content).not.toMatch(/Setup pair 1|A private later message|Charter 1|Opening 1/);
+    expect(packets.at(-1)?.[1].content).not.toMatch(/Opening proposal 1|A private later message|A saved charter|Opening 1/);
   } finally { await session.lock(); local.db.close(); }
 });
 

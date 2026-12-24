@@ -5,7 +5,7 @@ import { authoredOpening, emptyDerived, id, initialGlobals, newSource, type Acti
 import { effectiveNarrativeStyle, fixedVoiceHandoff, narrativeProfiles, narrativeStyleGuidance, narrativeStyleLabel,
   narrativeTechniques, normalizeNarrativeStyle } from '../src/narrativeStyle';
 import { instructionAnalysisPacket } from '../src/instructionAnalysis';
-import { packet, projectSuggestionRequest, type EditorialRequest, type Prompt } from '../src/prompts';
+import { packet, type EditorialRequest, type Prompt } from '../src/prompts';
 import { activityKey, LocalDatabase, Repository, sourceKey } from '../src/repository';
 import type { Completion } from '../src/provider';
 import { Session } from '../src/session';
@@ -382,8 +382,7 @@ test('generator setup gets prose guidance for Opening and reviewed copies can om
     if (options.task === 'foundation') return '{"characters":[]}';
     expect(options.task).toBe('brainstorm');
     requests.push(options.messages);
-    return JSON.stringify({ reply: 'Ready to review.', changes: [{ kind: 'foundation', text: 'Two neighbors use the shared workbench.' },
-      { kind: 'opening', text: 'The bench still smelled of cedar.' }] });
+    return JSON.stringify({ reply: 'Ready to review.', changes: [{ kind: 'opening', text: 'The bench still smelled of cedar.' }] });
   });
   try {
     await session.settings({ ...settings, model, systemPromptVersion: '2.3', keys: { venice: 'synthetic-generator-key' } });
@@ -394,10 +393,10 @@ test('generator setup gets prose guidance for Opening and reviewed copies can om
     const original = session.snapshot.source!;
     await session.saveNarrativeStyle(original.id, undefined, blend);
     const review = session.snapshot.source!;
-    expect(await session.suggestProject()).toBe(true);
+    expect(await session.suggestProject('opening')).toBe(true);
     const [system, data] = requests.at(-1)!;
     expect(system.content).toContain('only to the proposed Opening prose. ' + narrativeStyleGuidance(blend));
-    expect(JSON.parse(data.content)).toMatchObject({ currentAuthor: projectSuggestionRequest,
+    expect(JSON.parse(data.content)).toMatchObject({ currentAuthor: 'Draft the Opening scene for this story.',
       narrativeAgreement: { voice: fixedVoice, fixedAIViewpoint: 'Mina' } });
     expect(JSON.parse(data.content)).not.toHaveProperty('writingInstructions');
     await session.discuss('brainstorm', undefined, undefined, 'Who uses the bench?');
