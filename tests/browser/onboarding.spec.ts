@@ -37,7 +37,7 @@ async function newEntry(page: Page, title: string, kind = 'story') {
   await press(page, kind === 'project' ? 'New story generator' : 'New story');
   await page.getByLabel('Title', { exact: true }).fill(title);
   await press(page, kind === 'project' ? 'Create generator' : 'Create story');
-  await press(page, kind === 'project' ? 'Continue brainstorming' : 'Start writing');
+  if (kind === 'story') await press(page, 'Start writing');
   await expect(page.getByLabel(kind === 'story' ? 'Story draft' : 'Brainstorm draft')).toBeVisible();
 }
 
@@ -348,7 +348,7 @@ test('Guide preserves the writing workspace, grouped menus and origin focus', as
   await press(page, 'Open library');
   await newEntry(page, 'Clock tower generator', 'project');
   await menu(page).click();
-  expect(await groups()).toEqual([app, ['Rename', 'Prepare story…', 'Review & create story', 'Save as / Duplicate…'],
+  expect(await groups()).toEqual([app, ['Rename', 'Story settings…', 'Save as / Duplicate…'],
     maintenance, ['Remove from library'], ['Lock vault']]);
   await press(page, 'Guide');
   await expect(guide(page).getByRole('heading', { name: 'Private Fiction Guide' })).toBeVisible();

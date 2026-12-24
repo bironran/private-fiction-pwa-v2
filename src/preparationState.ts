@@ -35,7 +35,7 @@ export function discussionSummary(source: Source, derived: Derived, busy: boolea
 
 export type StoryCopySelection = { ideas: boolean; summaries: boolean; opening: boolean; background?: boolean; narrativeStyle?: boolean };
 function reviewedGeneratorMaterial(source: Source, options: StoryCopySelection) {
-  return [source.id, source.kind, source.foundation, source.partnership, source.facts, source.turns, source.directions,
+  return [source.id, source.kind, source.foundation, source.writingInstructions, source.partnership, source.facts, source.turns, source.directions,
     options.opening && source.opening, options.ideas && source.ideas,
     options.narrativeStyle !== false && source.narrativeStyle,
     options.background !== false && source.background, options.background !== false && source.backgroundBrief,

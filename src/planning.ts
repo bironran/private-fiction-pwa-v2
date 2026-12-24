@@ -2,12 +2,16 @@ import { anchorText, currentSummaryRevision, latest, replaceUnique, type Derived
 import { requestTokens } from './background';
 
 export const projectSuggestionRequest = 'Suggest story foundations and opening.';
-export type SetupScope = 'foundation' | 'opening' | 'both';
+export type DocumentField = 'foundation' | 'opening';
+export type SetupScope = DocumentField | 'both';
+export type SavedDocumentReference = { field: DocumentField; revision?: string; witness: string };
+export type DocumentFocus = { field: DocumentField; origin?: ProposalReference; saved?: SavedDocumentReference };
+export const documentLabel = (field: DocumentField) => field === 'foundation' ? 'Foundation' : 'Opening';
 export type ProposalReference = { message: string; revision?: string; proposal: string };
 export type PlanningAction =
   | { kind: 'ordinary' }
-  | { kind: 'setup'; scope: SetupScope; origin?: ProposalReference; directions?: string; keepWords?: string; reviewAuthority?: string }
-  | { kind: 'proposal-discussion'; origin: ProposalReference; directions?: string };
+  | { kind: 'setup'; scope: SetupScope; origin?: ProposalReference; saved?: SavedDocumentReference; mode?: 'fresh' | 'edit'; retryOf?: string; directions?: string; keepWords?: string; reviewAuthority?: string }
+  | { kind: 'proposal-discussion'; origin?: ProposalReference; saved?: SavedDocumentReference; directions?: string };
 export type DiscussionSpan = { message: string; revision?: string; witness: string; start?: number; end?: number };
 export type ReviewRange = { first: string; last: string; start?: number; end?: number };
 export type Coverage = { direct: DiscussionSpan[]; via: string[]; missing: number; copied?: true };
@@ -43,6 +47,23 @@ export function resolveProposal(source: Pick<Source, 'brainstorm'>, ref: Proposa
   const message = source.brainstorm.find(row => row.id === ref.message && row.revision === ref.revision);
   const proposal = message?.proposals?.find(item => item.id === ref.proposal);
   if (message && proposal && (proposal.kind === 'foundation' || proposal.kind === 'opening')) return { message, proposal };
+}
+
+export function savedDocumentReference(source: Source, field: DocumentField): SavedDocumentReference {
+  return { field, revision: source.setupRevisions?.[field], witness: planningWitness(source[field]) };
+}
+
+export function resolveDocument(source: Source, ref: { origin?: ProposalReference; saved?: SavedDocumentReference }) {
+  if (ref.origin && ref.saved) return;
+  if (ref.origin) {
+    const found = resolveProposal(source, ref.origin);
+    if (found) return { field: found.proposal.kind, text: found.proposal.text };
+  } else if (ref.saved) {
+    const { field, revision, witness } = ref.saved;
+    if (source[field] && source.setupRevisions?.[field] === revision && planningWitness(source[field]) === witness) {
+      return { field, text: source[field] };
+    }
+  }
 }
 
 function setupProposals(source: Source) {
@@ -352,7 +373,9 @@ export function selectPlanning({ source, task, current, mask, range, cite, facts
 export function detailReviewMatches(source: Source, derived: Derived, owner: string, review: DetailReview) {
   const message = source.brainstorm.find(row => row.id === owner);
   return !review.reviewSummaryEdit && (detailReviewBasis(source, derived, owner, message) === review.basis ||
-    source.kind === 'project' && Boolean(message?.detailReview && review.rows.some(row => row.suggested)) && review.rows.every(row => row.suggested || detailEvidenceCurrent(source, row)));
+    source.kind === 'project' && Boolean(message?.detailReview) &&
+      !acceptedPlanning(source).some(summary => summary.at >= message!.at && (summary.summaryEdited || summary.detailReview?.reviewSummaryEdit)) &&
+      review.rows.some(row => detailEvidenceCurrent(source, row)));
 }
 
 export function detailReviewBasis(source: Source, derived: Derived, owner: string, message = source.brainstorm.find(row => row.id === owner)) {
@@ -375,13 +398,32 @@ export function summaryForDetailRecheck(source: Source, derived: Derived, owner:
   if (detailReviewMatches(before, derived, owner, review)) return latest;
 }
 
+export function relatedDetailEvidence(left: DiscussionSpan[], right: DiscussionSpan[]) {
+  return left.some(span => right.some(ref => span.message === ref.message && span.revision === ref.revision &&
+    span.witness === ref.witness && (span.start ?? 0) < (ref.end ?? Infinity) && (ref.start ?? 0) < (span.end ?? Infinity)));
+}
+
+export function dismissedDetail(source: Source, key: string, evidence: DiscussionSpan[]) {
+  return source.receipts.some(receipt => receipt.selection === 'rejected' && receipt.proposal.kind === 'fact' &&
+    detailKey(receipt.proposal.text) === key && (!receipt.reviewFrom || relatedDetailEvidence(evidence, receipt.reviewFrom)));
+}
+
 export function supersededDetail(source: Source, key: string) {
   for (const receipt of source.receipts) {
     if (receipt.selection !== 'accepted' || receipt.proposal.kind !== 'fact' ||
-        ![receipt.proposal.text, receipt.text].some(text => text !== undefined && detailKey(text) === key)) continue;
+        ![receipt.proposal.text, receipt.text, receipt.factBefore?.text].some(text => text !== undefined && detailKey(text) === key)) continue;
     const fact = source.facts.find(fact => fact.id === receipt.object);
     if (!fact || !fact.legacy && detailKey(fact.text) !== key) return { fact, evidence: receipt.reviewFrom };
   }
+}
+
+export function detailSupersession(source: Source, key: string, evidence: DiscussionSpan[]) {
+  const retired = supersededDetail(source, key);
+  if (!retired) return;
+  if (!retired.evidence || !evidence.length || relatedDetailEvidence(evidence, retired.evidence)) return retired;
+  const positions = new Map(source.brainstorm.map((row, index) => [row.id, index]));
+  const latest = (refs: DiscussionSpan[]) => Math.max(-1, ...refs.map(ref => positions.get(ref.message) ?? -1));
+  if (latest(evidence) <= latest(retired.evidence)) return retired;
 }
 
 export function decodeDetails(value: unknown, projection: PlanningProjection | undefined, generation: string,

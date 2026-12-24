@@ -1,4 +1,8 @@
-import { OrganizeNotes, SketchSupplement, StoryChecklist } from './StoryBuilderNotes';
+import { SketchOptions, SketchSupplement, StoryTools } from './StoryBuilderNotes';
+import type { DocumentNavigation } from './StoryDocument';
+import { Dialog } from './ui';
+import { NarrativeStyleDialog } from './NarrativeStyleDialog';
+import { WritingInstructionsDialog } from './WritingInstructionsDialog';
 import type { ScenePosition } from './scenes';
 import { LibraryShelf } from './LibraryShelf';
 import { BackgroundSheet } from './BackgroundGuide';
@@ -12,7 +16,7 @@ import { Icon, type IconName } from './Icon';
 import { limitedContinuity, uniqueTitle, type Entry, type Workspace } from './domain';
 import { showStorySetup } from './preparationState';
 import type { Session } from './session';
-import { DiscussionSummaryReview, PreparationDetail, PrepareStory, QuickStorySetup, ReviewStory, type ReviewDraft } from './StoryPreparation';
+import { DiscussionSummaryReview, PreparationDetail, QuickStorySetup, ReviewStory, type ReviewDraft } from './StoryPreparation';
 import { useViewport } from './ui';
 
 type Overlay = { panel?: Panel; parents: Panel[]; scope?: string };
@@ -23,7 +27,10 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
   const { globals, source } = state;
   const [workspace, setWorkspace] = useState<Workspace>('writing');
   const [mobile, setMobile] = useState('story');
-  const [view, setView] = useState<'ideas' | 'memory'>('ideas');
+  const [view, setView] = useState<'ideas' | 'memory' | 'tools'>('ideas');
+  const [dockWidth, setDockWidth] = useState(window.innerWidth);
+  const [tools, setTools] = useState<{ scope: string; notes: boolean; filter?: string }>();
+  const [documentFocus, setDocumentFocus] = useState<{ scope: string; navigation: DocumentNavigation; back: Overlay; mobile: string; top?: number; trigger?: HTMLElement }>();
   const [foundationView, selectFoundation] = useState<FoundationView>('foundation');
   const [overlay, setOverlay] = useState<Overlay>(() => ({ panel: newVault ? { kind: 'guide', entry: 'welcome' } : undefined, parents: [] }));
   const panel = !overlay.scope || overlay.scope === source?.id ? overlay.panel : undefined;
@@ -39,6 +46,9 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
   const work = source?.kind === 'project' ? 'brainstorm' : workspace;
   const pane = work === 'writing' ? (mobile === 'coauthor' ? 'coauthor' : 'story') :
     (mobile === 'ideas' || mobile === 'memory' ? mobile : 'coauthor');
+  const width = split[work] ?? (work === 'writing' ? 58 : 49);
+  const dockTools = dockWidth > 760 && dockWidth * width / 100 >= 360 && dockWidth * (100 - width) / 100 >= 340;
+  const currentView = source?.kind === 'project' && dockTools ? view : view === 'tools' ? 'ideas' : view;
   const latestReply = source?.writing.findLast(message => message.kind === 'partner');
   const unread = Boolean(latestReply && latestReply.id !== seen && (mobile !== 'coauthor' || work !== 'writing'));
   const lastComposer = useRef<{ scope: string; workspace: Workspace | undefined } | undefined>(undefined);
@@ -65,7 +75,20 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
     return () => session.lockSignal.removeEventListener('abort', clearPanel);
   }, [session]);
 
-  useEffect(() => { setSceneReturn(undefined); }, [source?.id]);
+  useEffect(() => {
+    setSceneReturn(undefined);
+    setDocumentFocus(undefined);
+    setTools(undefined);
+    setView(source?.kind === 'project' ? 'tools' : 'ideas');
+  }, [source?.id, source?.kind]);
+
+  useEffect(() => {
+    const element = shell.current;
+    if (!element) return;
+    const observer = new ResizeObserver(entries => setDockWidth(entries[0].contentRect.width));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [source?.id]);
 
   useEffect(() => { if (!storagePressure) setDismissedPressure(undefined); }, [storagePressure]);
 
@@ -228,7 +251,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
       }
       if (event.key === '1' || event.key === '2') {
         event.preventDefault();
-        const chosen = event.key === '1' ? work === 'writing' ? 'story' : 'coauthor' : work === 'writing' ? 'coauthor' : view;
+        const chosen = event.key === '1' ? work === 'writing' ? 'story' : 'coauthor' : work === 'writing' ? 'coauthor' : currentView;
         setMobile(chosen);
         requestAnimationFrame(() => {
           const name = chosen === 'story' ? 'Story draft' : chosen === 'coauthor' ? work === 'writing' ? 'Writing Coauthor draft' : 'Brainstorm draft' : 'Foundation';
@@ -238,9 +261,46 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
     }
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [work, source, view, panel]);
+  }, [work, source, currentView, panel]);
 
-  const choose = (next: 'memory' | 'ideas') => { setView(next); setMobile(next); };
+  const choose = (next: 'memory' | 'ideas' | 'tools') => { setView(next); if (next !== 'tools') setMobile(next); };
+  function showStoryTools(next: { notes: boolean; filter?: string }) {
+    if (source?.kind !== 'project') return;
+    setTools({ scope: source.id, ...next });
+    if (dockTools) {
+      setView('tools');
+      setOverlay({ parents: [] });
+    } else {
+      setMobile('coauthor');
+      setOverlay({ panel: { kind: 'story-tools' }, scope: source.id, parents: [] });
+    }
+  }
+  function openDocument(navigation: DocumentNavigation) {
+    if (source?.kind !== 'project') return;
+    const back = overlay.panel ? overlay : { parents: [] };
+    setDocumentFocus({ scope: source.id, navigation, back, mobile,
+      top: shell.current?.querySelector('.chat-reading')?.scrollTop, trigger: document.activeElement as HTMLElement | null ?? undefined });
+    if (session.proposalDiscussion) session.detachProposal();
+    setOverlay({ parents: [] });
+    setMobile('coauthor');
+  }
+  function closeDocument() {
+    if (!documentFocus || !source) return;
+    const { top, trigger, back, mobile: previousPane } = documentFocus;
+    setDocumentFocus(undefined);
+    setOverlay(back);
+    setMobile(previousPane);
+    if (reviewDraft && (back.panel?.kind === 'review-story' || back.parents.some(parent => parent.kind === 'review-story'))) {
+      const field = documentFocus.navigation.field;
+      setReviewDraft({ ...reviewDraft, source: { ...reviewDraft.source, [field]: source[field] } });
+    }
+    requestAnimationFrame(() => {
+      const reading = shell.current?.querySelector('.chat-reading');
+      if (reading && top !== undefined) reading.scrollTop = top;
+      if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+    });
+  }
+
   function closeMenu() {
     if (menus.current?.open) {
       menus.current.querySelector('summary')?.focus();
@@ -249,13 +309,27 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
   }
   function openPanel(next: Panel) {
     closeMenu();
+    if (source?.kind === 'project') {
+      if (next.kind === 'story-document') { openDocument(next.navigation); return; }
+      if (next.kind === 'rewrite-directions') {
+        const field = source.brainstorm.find(row => row.id === next.origin.message)?.proposals?.find(row => row.id === next.origin.proposal)?.kind;
+        if (field === 'foundation' || field === 'opening') openDocument({ field, origin: next.origin });
+        return;
+      }
+      if (next.kind === 'story-tools' || next.kind === 'prepare-story' || next.kind === 'organize-notes') {
+        showStoryTools({ notes: next.kind === 'organize-notes', filter: next.kind === 'organize-notes' ? next.owner : undefined });
+        return;
+      }
+    }
     if (next.kind === 'references') selectFoundation('background');
     const scoped = next.kind === 'prepare-story' || next.kind === 'quick-setup' || next.kind === 'references' ||
-      next.kind === 'story-checklist' || next.kind === 'organize-notes' || next.kind === 'save-sketch' ||
+      next.kind === 'story-settings' || next.kind === 'sketch-options' || next.kind === 'save-sketch' ||
       next.kind === 'foundation' || next.kind === 'opening-editor' || next.kind === 'project-text' || next.kind === 'proposal' || next.kind === 'rewrite-directions';
     setOverlay({ panel: next, parents: [], scope: scoped ? source?.id : undefined });
   }
   function drillPanel(next: Panel) {
+    if (source?.kind === 'project' && next.kind === 'story-document') { openDocument(next.navigation); return; }
+    if (source?.kind === 'project' && next.kind === 'organize-notes') { openPanel(next); return; }
     if (next.kind === 'references') selectFoundation('background');
     setOverlay(value => ({ panel: next, scope: source?.id, parents: panel ? [...value.parents, panel] : [] }));
   }
@@ -270,6 +344,9 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
       return parent ? { ...value, panel: parent, parents: value.parents.slice(0, -1) } : { parents: [] };
     });
     if (panel.kind === 'review-story') setReviewDraft(undefined);
+    if (savedField && documentFocus?.navigation.field === savedField) {
+      setDocumentFocus({ ...documentFocus, navigation: { field: savedField, savedOnly: true } });
+    }
     if (overlay.parents.at(-1)?.kind === 'review-story') {
       const saved = session.snapshot.source;
       if (saved) setReviewDraft(draft => {
@@ -277,6 +354,8 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
         if (savedField) return { ...draft, source: { ...draft.source, [savedField]: saved[savedField] } };
         if (panel.kind === 'discussion-summary') return { ...draft, source: { ...draft.source, facts: saved.facts, writing: saved.writing } };
         if (panel.kind === 'partnership' || panel.kind === 'personality') return { ...draft, source: { ...draft.source, partnership: saved.partnership } };
+        if (panel.kind === 'story-settings') return { ...draft, source: { ...draft.source, partnership: saved.partnership,
+          writingInstructions: saved.writingInstructions, narrativeStyle: saved.narrativeStyle } };
         return draft;
       });
     }
@@ -311,11 +390,12 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
     if (session.lockSignal.aborted || saved?.id !== scope) return;
     switchWorkspace(saved.kind === 'project' ? 'brainstorm' : 'writing');
     selectFoundation('foundation');
-    const setup: Panel | undefined = saved.kind === 'project' ? { kind: 'prepare-story' } :
+    const setup: Panel | undefined = saved.kind === 'project' ? undefined :
       !session.readOnly && showStorySetup(session.snapshot.globals.settings) ? { kind: 'quick-setup' } : undefined;
     setOverlay({ panel: after ?? setup, scope, parents: after && setup ? [setup] : [] });
   }
   function goToDiscussion(focus = true) {
+    setDocumentFocus(undefined);
     setOverlay({ parents: [] });
     switchWorkspace('brainstorm');
     if (focus) requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('[aria-label="Brainstorm draft"]')?.focus());
@@ -323,10 +403,6 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
   function discussBackground(candidate?: string) {
     goToDiscussion();
     session.discussBackground(candidate);
-  }
-  function suggestProject() {
-    goToDiscussion(false);
-    void session.suggestProject();
   }
   async function openSource(entry?: Entry) {
     if (menus.current) menus.current.open = false;
@@ -354,7 +430,6 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
   const notice = localNotice ?? (showReducedMemory ? 'Saved on this device · reduced memory' : driveNotice ?? 'Saved on this device');
   const mobileNotice = downloadNotice ?? (state.optimize ? 'Optimizing' : session.readOnly ? 'Read-only' : state.saving ? 'Saving…' :
     state.stream ? 'Writing…' : state.error ? 'Attention' : showReducedMemory ? 'Limited memory' : driveNotice ? syncLabels[driveNotice] : 'Saved');
-  const width = split[work] ?? (work === 'writing' ? 58 : 49);
   const panes = work === 'writing' ? ['story', 'coauthor'] : ['coauthor', 'ideas', 'memory'];
   const driveAttention = ['Drive sync needs attention', 'Uncertain publication', 'Review saved versions'].includes(state.driveStatus ?? '') && !localNotice;
   const driveReconnect = state.driveStatus === 'Drive connection needs attention' && !localNotice;
@@ -408,8 +483,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
             {source && <div className="menu-group">
               {menuItem('pencil', 'Rename', () => openPanel({ kind: 'rename' }))}
               {source.kind === 'project'
-                ? <>{menuItem('book', 'Prepare story…', () => openPanel({ kind: 'prepare-story' }))}
-                  {menuItem('copy', 'Review & create story', () => reviewStory(), session.readOnly)}
+                ? <>{menuItem('settings', 'Story settings…', () => openPanel({ kind: 'story-settings' }))}
                   {menuItem('copy', 'Save as / Duplicate…', () => openPanel({ kind: 'copy', target: 'project' }), session.readOnly)}</>
                 : <>
                   {menuItem('book', 'Story setup…', () => openPanel({ kind: 'quick-setup' }))}
@@ -463,11 +537,11 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
           {name === 'coauthor' ? 'Coauthor' : name[0].toUpperCase() + name.slice(1)}{name === 'coauthor' && work === 'writing' && unread && <span className="unread" aria-label="Unread reply" />}
         </button>)}
       </nav>
-      <div className={`workspace ${work}`} ref={shell} key={source.id} style={{ '--left': `${width}%` } as CSSProperties}>
+      <div className={`workspace ${work}${source.kind === 'project' ? dockTools ? ' project-docked' : ' project-narrow' : ''}`} ref={shell} key={source.id} style={{ '--left': `${width}%` } as CSSProperties}>
         {work === 'writing' ? <StoryPane session={session} source={source} active={pane === 'story'} open={openPanel} sceneBack={sceneReturn?.scope === source.id ? returnToScenes : undefined}
           sceneBackLabel={sceneReturn?.pane === 'writing' ? 'Back to Coauthor' : sceneReturn?.pane === 'ideas' ? 'Back to Ideas' : undefined} /> :
           <ConversationPane key="brainstorm" session={session} source={source} active={pane === 'coauthor'} open={openPanel} workspace="brainstorm" jump={jump}
-            discuss={goToDiscussion} suggest={suggestProject} />}
+            discuss={goToDiscussion} navigation={documentFocus?.scope === source.id ? documentFocus.navigation : undefined} closeDocument={closeDocument} />}
         <div role="separator" aria-label="Resize panes" aria-orientation="vertical" aria-valuemin={35} aria-valuemax={66} aria-valuenow={Math.round(width)} tabIndex={0}
           className="divider" onPointerDown={event => event.currentTarget.setPointerCapture(event.pointerId)} onPointerMove={event => {
             if (!event.currentTarget.hasPointerCapture(event.pointerId) || !shell.current) return;
@@ -480,7 +554,10 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
             }
           }} />
         {work === 'writing' ? <ConversationPane key="writing" session={session} source={source} active={pane === 'coauthor'} open={openPanel} workspace="writing" jump={jump} sceneJump={jumpScene} reviewTiming={reviewSceneTiming} /> :
-          <DevelopmentPane key={view} session={session} source={source} active={pane === 'ideas' || pane === 'memory'} open={openPanel} view={view} choose={choose}
+          <DevelopmentPane key={currentView} session={session} source={source} active={pane === 'ideas' || pane === 'memory'} open={openPanel} view={currentView} choose={choose}
+            storyTools={{ source, session, open: openPanel, discuss: goToDiscussion, review: () => reviewStory(),
+              notes: tools?.scope === source.id && !!tools.notes, filter: tools?.scope === source.id ? tools.filter : undefined,
+              back: () => setTools({ scope: source.id, notes: false }) }}
             foundationView={foundationView} selectFoundation={selectFoundation} sceneJump={jumpScene} openSituationReview={openSituationReview} />}
       </div>
     </>}
@@ -520,15 +597,28 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
       <button type="button" onClick={() => openPanel({ kind: 'diagnostics', chain: state.backgroundNotice!.chain })}>View diagnostics</button>
       <button type="button" aria-label="Dismiss background coverage notice" onClick={session.dismissBackgroundNotice}>×</button>
     </div>}
-    {panel?.kind === 'story-checklist' && source?.kind === 'project' &&
-      <StoryChecklist source={source} session={session} close={closePanel} open={drillPanel} discuss={goToDiscussion} />}
-    {panel?.kind === 'organize-notes' && source?.kind === 'project' &&
-      <OrganizeNotes source={source} session={session} close={closePanel} open={drillPanel} discuss={goToDiscussion} />}
+    {panel?.kind === 'story-tools' && source?.kind === 'project' && <Dialog title="Story tools" className="preparation-sheet story-tools-sheet" close={closePanel}
+      headerAction={<button type="button" onClick={() => drillPanel({ kind: 'story-settings' })}>Story settings</button>}>
+      <StoryTools source={source} session={session} open={next => next.kind === 'organize-notes' ? openPanel(next) : drillPanel(next)}
+        discuss={goToDiscussion} review={() => reviewStory(true)} notes={tools?.scope === source.id && !!tools.notes}
+        filter={tools?.scope === source.id ? tools.filter : undefined} back={() => setTools({ scope: source.id, notes: false })} />
+    </Dialog>}
+    {panel?.kind === 'story-settings' && source?.kind === 'project' && <Dialog title="Story settings" className="preparation-sheet" close={closePanel}>
+      <div className="preparation-body story-settings">
+        <button type="button" onClick={() => drillPanel({ kind: 'rename' })}>Title</button>
+        <button type="button" onClick={() => drillPanel({ kind: 'partnership' })}>POV &amp; agency</button>
+        <button type="button" onClick={() => drillPanel({ kind: 'personality' })}>Coauthor personality</button>
+        <button type="button" onClick={() => drillPanel({ kind: 'story-narrative-style' })}>Narrative style</button>
+        <button type="button" onClick={() => drillPanel({ kind: 'story-writing-instructions' })}>Custom writing instructions</button>
+        <button type="button" onClick={() => drillPanel({ kind: 'references' })}>Background &amp; reference</button>
+      </div>
+    </Dialog>}
+    {panel?.kind === 'story-narrative-style' && source && <NarrativeStyleDialog source={source} session={session} close={closePanel}
+      settings={() => drillPanel({ kind: 'settings' })} />}
+    {panel?.kind === 'story-writing-instructions' && source && <WritingInstructionsDialog source={source} session={session} close={closePanel} />}
+    {panel?.kind === 'sketch-options' && source?.kind === 'project' && <SketchOptions source={source} session={session} close={closePanel} discuss={goToDiscussion} />}
     {panel?.kind === 'save-sketch' && source?.kind === 'project' &&
       <SketchSupplement source={source} session={session} message={panel.message} seed={panel.seed} close={closePanel} />}
-    {panel?.kind === 'prepare-story' && source?.kind === 'project' &&
-      <PrepareStory source={source} session={session} close={closePanel} edit={drillPanel} discuss={goToDiscussion}
-        ideas={() => { setOverlay({ parents: [] }); choose('ideas'); }} suggest={suggestProject} review={() => reviewStory(true)} />}
     {panel?.kind === 'review-story' && source?.kind === 'project' && reviewDraft?.source.id === source.id &&
       <ReviewStory source={source} session={session} close={closePanel} edit={drillPanel} draft={reviewDraft} change={setReviewDraft}
         created={() => { setReviewDraft(undefined); setOverlay({ parents: [] }); switchWorkspace('writing'); }} />}

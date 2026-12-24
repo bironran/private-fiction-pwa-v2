@@ -137,7 +137,7 @@ export interface Fact { id: string; text: string; suppresses?: string; suppresse
 export type Proposal =
   | { id: string; kind: 'idea'; text: string; target?: string; before?: string; beforeState?: IdeaState; state: IdeaState; ideaType?: IdeaType; beforeRevision?: string;
       duration?: IdeaDuration; role?: 'director'; replaces?: Replacement } & ProposalTiming
-  | { id: string; kind: 'foundation' | 'opening'; before: string; text: string; whole?: true }
+  | { id: string; kind: 'foundation' | 'opening'; before: string; text: string; whole?: true; documentGuard?: import('./planning').SavedDocumentReference }
   | { id: string; kind: 'fact' | 'next'; text: string }
   | BackgroundProposal;
 export interface Message {
@@ -159,9 +159,12 @@ export interface Message {
   detailReview?: DetailReview;
   coverage?: Coverage;
   topicsDiscussed?: StoryTopic[];
+  topicEvidence?: { topic: StoryTopic; from: import('./planning').DiscussionSpan[] }[];
+  summaryEdited?: true;
+  characterMentions?: import('./storySketch').CharacterMention[];
   discussionSource?: 'brief' | 'adaptation' | 'scene';
 }
-export interface Receipt { id: string; proposal: Proposal; selection: 'accepted' | 'rejected'; object?: string; text?: string; previous?: Idea; source?: string; document?: { before: string; after: string }
+export interface Receipt { id: string; proposal: Proposal; selection: 'accepted' | 'rejected'; object?: string; text?: string; previous?: Idea; source?: string; document?: { before: string; after: string; revision?: string }
   reviewFrom?: DiscussionSpan[];
   factBefore?: Fact;
   backgroundUndo?: { revision: string; section?: BriefSection; correction?: BackgroundBrief['corrections'][number]; span?: { start: number; end: number } };
@@ -193,6 +196,7 @@ export interface Source {
   receipts: Receipt[];
   directions: Direction[];
   opening: string;
+  setupRevisions?: Partial<Record<'foundation' | 'opening', string>>;
   topicOverrides?: Partial<Record<StoryTopic, boolean>>;
   released: string[];
   rootSceneTitle?: string;
@@ -212,7 +216,7 @@ export function usesSceneAuthority(source: Source) {
 }
 
 export function usesStoryBuilderAuthority(source: Source) {
-  return Boolean(source.topicOverrides || source.brainstorm.some(message => message.topicsDiscussed?.length ||
+  return Boolean(source.kind === 'project' && source.writingInstructions || source.setupRevisions || source.topicOverrides || source.brainstorm.some(message => message.topicsDiscussed?.length || message.topicEvidence?.length || message.characterMentions?.length ||
     (message.planning?.kind === 'setup' && message.planning.reviewAuthority) ||
     message.detailReview?.rows.some(row => row.suggested)) ||
     source.receipts.some(({ proposal, factBefore }) => factBefore || proposal.kind === 'background-supplement' && proposal.title));
@@ -504,10 +508,20 @@ export function remapSourceIds(source: Omit<Source, 'id'>, assign = storyIdRemap
     turnId: optional(message.turnId),
     operation: undefined,
     revision: message.kind === 'partner' ? optional(message.revision) : undefined,
-    planning: message.planning && ('origin' in message.planning && message.planning.origin ? {
-      ...message.planning, origin: { message: assign(message.planning.origin.message),
-        revision: optional(message.planning.origin.revision), proposal: assign(message.planning.origin.proposal) },
-    } : message.planning),
+    planning: message.planning && {
+      ...message.planning,
+      ...('origin' in message.planning && message.planning.origin && { origin: {
+        message: assign(message.planning.origin.message), revision: optional(message.planning.origin.revision),
+        proposal: assign(message.planning.origin.proposal),
+      } }),
+      ...(message.planning.kind === 'setup' && { retryOf: optional(message.planning.retryOf) }),
+    },
+    topicEvidence: message.topicEvidence?.map(item => ({ ...item,
+      from: item.from.map(span => ({ ...span, message: assign(span.message), revision: optional(span.revision) })),
+    })),
+    characterMentions: message.characterMentions?.map(item => ({
+      ...item, from: { ...item.from, message: assign(item.from.message), revision: optional(item.from.revision) },
+    })),
     coverage: message.coverage && { ...message.coverage, via: message.coverage.via.map(assign),
       direct: message.coverage.direct.map(span => ({ ...span, message: assign(span.message), revision: optional(span.revision) })) },
     detailReview: message.detailReview && { ...message.detailReview, basis: '', rows: message.detailReview.rows.map(row => ({

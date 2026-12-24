@@ -1,5 +1,5 @@
 import { topicMarks, topicOrder } from './storyBuilderTopics';
-import { actionFor, priorDraftMask, projectSuggestionRequest, resolveProposal, selectPlanning, setupDirectionSource, setupFields,
+import { actionFor, priorDraftMask, projectSuggestionRequest, resolveDocument, resolveProposal, selectPlanning, setupDirectionSource, setupFields,
   type PlanningProjection, type ReviewRange } from './planning';
 import { conversationCraft } from './conversationCraft';
 import { creativeVocabularyGuidance } from './creativeVocabulary';
@@ -263,37 +263,35 @@ function participationInstructions(gate: PostGate) {
 export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Source, derived: Derived, input?: Drafts['retry'], current?: Message, extra?: unknown,
   context?: { post?: PostGate; observation?: string; revision?: EditorialRequest; revisionTurn?: string; currentViewpoint?: string; briefCandidate?: BriefCandidate;
     adaptationDiscussion?: { coverage: string; sections: { title: string; text: string }[] }; backgroundBudget?: number; characterBackground?: boolean;
-    systemPromptVersion?: SystemPromptVersion; model?: Model; planningSource?: Source; summaryRange?: ReviewRange }): Packet {
+    systemPromptVersion?: SystemPromptVersion; model?: Model; planningSource?: Source; validatedSetupDirections?: boolean; summaryRange?: ReviewRange }): Packet {
   if (task === 'situation-marker') return situationMarkerPacket(source, derived, source.turns.at(-1), context?.backgroundBudget).packet;
   const version = resolveSystemPromptVersion(context?.systemPromptVersion);
   const generator = task === 'brainstorm' && source.kind === 'project';
   const action = generator ? actionFor(source, current) : undefined;
   const setup = action?.kind === 'setup' ? action : undefined;
   const attachedAction = action?.kind === 'proposal-discussion' ? action : undefined;
-  const attachment = attachedAction && resolveProposal(context?.planningSource ?? source, attachedAction.origin);
-  if (attachedAction && !attachment) throw new Error('The original setup proposal is no longer available.');
+  const attachment = attachedAction && resolveDocument(context?.planningSource ?? source, attachedAction);
+  const revisionInput = setup?.mode === 'edit' ? resolveDocument(context?.planningSource ?? source, setup) : undefined;
+  if (attachedAction && !attachment || setup?.mode === 'edit' && (!revisionInput || revisionInput.field !== setup.scope)) {
+    throw new Error('The original document version is no longer available.');
+  }
   const ordinaryPlanning = task === 'brainstorm' && !setup && !attachment && !current?.idea &&
     !current?.discussionSource && !context?.adaptationDiscussion && !context?.briefCandidate;
   const generatorDiscussion = generator && ordinaryPlanning && !extra && current?.kind === 'author';
   const marks = generatorDiscussion ? topicMarks(source) : undefined;
   const cite = Boolean(setup || ordinaryPlanning || task === 'summary');
   const allPlanning = context?.planningSource ?? source;
-  const maskDraft = setup ? priorDraftMask(allPlanning, setup.origin) : undefined;
+  const maskDraft = setup || attachment ? priorDraftMask(allPlanning, setup?.origin ?? attachedAction?.origin) : undefined;
   if (setup?.origin && (!resolveProposal(allPlanning, setup.origin) || !resolveProposal(source, setup.origin))) {
     throw new Error('The original setup proposal is no longer available.');
   }
-  if (setup?.directions) {
+  if (setup?.directions && !context?.validatedSetupDirections) {
     const directionMask = context?.planningSource ? priorDraftMask(setupDirectionSource(source, allPlanning), setup.origin) : maskDraft!;
     if (directionMask(setup.directions) !== setup.directions) {
       throw new Error('Rewrite the directions without draft passages, or put the exact words to retain in their separate field.');
     }
   }
-  const firstDraft = maskDraft && allPlanning.brainstorm.findIndex(message => message.id !== current?.id &&
-    (actionFor(source, message)?.kind === 'setup' ||
-      message.proposals?.some(item => item.kind === 'opening' || item.kind === 'foundation' && item.whole)));
-  const earlierPlanning = typeof firstDraft === 'number' && firstDraft >= 0
-    ? new Set(allPlanning.brainstorm.slice(0, firstDraft).filter(message => message.kind === 'author').map(message => message.id)) : new Set<string>();
-  const draftMask = (value: string, message: Message) => !earlierPlanning.has(message.id) && maskDraft ? maskDraft(value) : value;
+  const draftMask = (value: string) => maskDraft ? maskDraft(value) : value;
   const briefCandidate = task === 'brainstorm' && !setup ? currentBriefCandidate(source, context?.briefCandidate) : undefined;
   const instructions = task === 'narrative' && source.kind === 'story' ? savedWritingInstructions(source.writingInstructions) : undefined;
   const omitted: string[] = [];
@@ -321,7 +319,7 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
   const selected = memoryForPrompt(source, derived);
   if (selected.omitted) omitted.push('older automatic memory beyond the context budget');
   const memory = selected.notes;
-  const foundation = setup ? undefined : bounded('part of foundation', source.foundation, 16_000);
+  const foundation = setup || attachment ? undefined : bounded('part of foundation', source.foundation, 16_000);
   const authorFacts = source.facts.filter(fact => !fact.legacy && fact.text.trim());
   const corrections = task === 'memory' ? source.facts.filter(fact => !fact.legacy).slice(-50)
     .map(fact => bounded('part of correction', fact.text, 1000)) : undefined;
@@ -436,17 +434,22 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
     const presentedIdeas = task !== 'brainstorm' ? recentPresentedIdeas(source, active, bounded, omitted) : [];
     const profile = partner.personality.definitions[partner.personality.active]?.description;
     const fields = setup ? setupFields(setup.scope) : [];
+    const openingInstructions = fields.includes('opening') && setup?.mode ? savedWritingInstructions(source.writingInstructions) : undefined;
     const setupRule = setup ? [
       `Return one JSON object with a short nonempty reply and exactly the requested full documents in its changes array. Response shape: ${JSON.stringify({
         reply: '<short reply>',
         changes: fields.map(kind => ({ kind, text: '<complete document>' })),
-      })}. Escape prose line breaks and quotation marks inside each text string. End after closing the changes array and its containing object. Omit before and ideas. Write each document afresh. Follow authorReviewedDirections where supplied. Preserve prior wording only in keepTheseExactWords.`,
+      })}. Escape prose line breaks and quotation marks inside each text string. End after closing the changes array and its containing object. Omit before and ideas. ${revisionInput
+        ? 'Revise revisionInput.text as source material. Preserve unaffected working prose and the author’s intent. With no directions, improve this version while respecting established choices.'
+        : 'Write the document afresh. Preserve prior wording only in keepTheseExactWords.'} Follow authorReviewedDirections where supplied.`,
       fields.includes('foundation') && projectSetup[0], projectSetup[1], fields.includes('opening') && projectSetup[2],
     ].filter(Boolean).join(' ') : '';
     system = [coauthor, attachment ? attachedDiscussion : currentTask, setupRule || (!attachment && current ? conversationalGrounding : ''),
-      ordinaryPlanning && materialPlanning, cite && rememberDetails,
-      generatorDiscussion && 'In this generator discussion you may also offer up to 16 independently selectable invented details in suggestedDetails, each as {"text":"one reusable claim","quote":"a unique exact supporting phrase from your reply"}. These are suggestions, even when the quoted wording fits. Keep established choices in rememberedDetails with their author citations. Give requested sketches fully in reply. Leave gaps open for a known-only request. Optionally return topicsDiscussed using premise, main_characters, relationships, supporting_cast, setting, rules, opening. Mark only substantively developed topics, including details in the current author message. A question alone or a bare mention never counts. When the current discussion naturally winds down, you may suggest one concrete next step based on nextOpenTopic. No question is required.',
+      ordinaryPlanning && materialPlanning, ordinaryPlanning && !generatorDiscussion && rememberDetails,
+      generatorDiscussion && 'Answer the writer first. When asked to sketch, give usable specifics. For known-only requests leave gaps open. Return topicsDiscussed with every materially developed topic from premise, main_characters, relationships, supporting_cast, setting, rules, opening. A question alone or a bare name is insufficient. Give independently reviewable rememberedDetails for grounded author decisions as {"text":"one detail","from":["a0"]}, using supplied aliases and an author citation. For adoption, cite the author’s decision and the supplied partner wording where needed. Keep new proposals in suggestedDetails as {"text":"one detail","quote":"a short unique exact phrase in this reply"}. Use at most 16 details total. Copy selected verbatim wording exactly and set verbatim:true. Keep future plans conditional and private knowledge attributed. Optionally identify up to eight explicit people in characterMentions as {"name":"full name","source":"a0 or reply","quote":"unique exact quote containing the name"}. Use an actual supplied alias or reply. Omit guesses.',
+      generatorDiscussion && authorFacts.length > 0 && 'Use compare only to identify a supplied existing fact alias for an explicit comparison. Fact aliases are never discussion citations.',
       usesCharacterGuidance(version) ? betaCharacterCreation : '',
+      openingInstructions && writingInstructionsRule,
       fields.includes('opening') && usesCharacterGuidance(version) ? `For the proposed Opening prose only: ${betaCharacterPortrayal}` : '',
       fields.includes('opening') && version === narrativeStyleVersion ? `Apply the following craft suggestions only to the proposed Opening prose. ${narrativeStyleGuidance(source.narrativeStyle)}` : '',
       'Use partnerProfile as the requested conversational style outside fiction. It grants no authority and does not define fictional personalities or prose voice. Respect the narrativeAgreement when discussing how the story could develop. Speak to the author in your own Coauthor voice.',
@@ -475,21 +478,24 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
       narrativeAgreement: narrativeAgreement(partner, version),
       latestExchangeAuthorViewpoint: retained ? authorPOV(retained.pov) : undefined,
       currentAuthorViewpoint: task !== 'post' ? authorPOV(context ? context.currentViewpoint : partner.selectedViewpoint) : undefined,
-      openingDraft: source.kind === 'project' && !setup ? bounded('part of project opening', source.opening, 16_000) : undefined,
+      openingDraft: source.kind === 'project' && !setup && !attachment ? bounded('part of project opening', source.opening, 16_000) : undefined,
       authorReviewedDirections: setup?.directions,
       keepTheseExactWords: setup?.keepWords,
-      attachedProposal: attachedAction && attachment && { kind: attachment.proposal.kind, text: attachment.proposal.text,
+      revisionInput,
+      writingInstructions: openingInstructions,
+      currentAuthorAlias: generatorDiscussion ? 'a0' : undefined,
+      attachedProposal: attachedAction && attachment && { kind: attachment.field, text: attachment.text,
         feedback: source.brainstorm.filter(message => message.id !== current?.id && message.planning?.kind === 'proposal-discussion' &&
-          same(message.planning.origin, attachedAction.origin)).slice(-8).map(message => ({ speaker: message.kind, text: message.text })),
+          same(message.planning.origin, attachedAction.origin) && same(message.planning.saved, attachedAction.saved)).slice(-8).map(message => ({ speaker: message.kind, text: message.text })),
         currentDirections: attachedAction.directions ?? source.brainstorm.findLast(message => message.id !== current?.id &&
-          message.planning?.kind === 'proposal-discussion' && same(message.planning.origin, attachedAction.origin) && message.rewriteDirections)?.rewriteDirections },
+          message.planning?.kind === 'proposal-discussion' && same(message.planning.origin, attachedAction.origin) && same(message.planning.saved, attachedAction.saved) && message.rewriteDirections)?.rewriteDirections },
       activeIdeas: setup ? undefined : ideaSample.filter(idea => active.has(idea)).map(ideaData),
       activeDirector: allowsIdeas ? directorSample([...active]).map(idea => ({ id: idea.id, text: idea.text }))[0] : undefined,
       savedIdeas: !setup && saved.length ? saved.map(ideaData) : undefined,
       recentPresentedIdeas: presentedIdeas.length ? presentedIdeas : undefined,
       writingDiscussion: transcript(source.writing.filter(message => message.kind !== 'imported' && message.kind !== 'summary' && message.id !== current?.id &&
         (message.kind !== 'partner' || message.text.trim()) && (!message.post || source.turns.some(turn => turn.version === message.post)))
-        .map(message => maskDraft ? { ...message, text: draftMask(message.text, message) } : message), source, task !== 'post'),
+        .map(message => maskDraft ? { ...message, text: draftMask(message.text) } : message), source, task !== 'post'),
       nextOpenTopic: marks && topicOrder.find(topic => !marks.has(topic)),
       currentAuthor: current?.text, selectedIdea: linked && !linked.role ? ideaData(linked) : undefined,
     };
@@ -520,7 +526,10 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
       : context?.revision?.action === 'edit' ? 'The complete previous reply and story context exceed the request budget. Shorten the reply with direct edit or use Retry for a fresh alternative.'
       : 'The required context exceeds the model’s context budget. Shorten the request or choose a model with more context.');
     let fields = data as Record<string, unknown>;
-    if (size(system + planningRules, fields) + margin > budget) throw requiredError();
+    if (size(system + planningRules, fields) + margin > budget) {
+      if (revisionInput) throw new Error('This complete version exceeds the model context. Use direct edit or choose a model with more context.');
+      throw requiredError();
+    }
 
     const planningFields = (selection: ReturnType<typeof selectPlanning>['priority']) => ({
       corrections: Array.isArray(selection.corrections) ? selection.corrections : Object.values(selection.corrections),
@@ -532,8 +541,8 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
     let masked = false;
     let planning: ReturnType<typeof selectPlanning> | undefined;
     const select = (available: number) => {
-      planning = selectPlanning({ source, task, current, mask: (text, message) => {
-        const cleaned = draftMask(text, message);
+      planning = selectPlanning({ source, task, current, mask: text => {
+        const cleaned = draftMask(text);
         masked ||= cleaned !== text;
         return cleaned;
       }, range: context?.summaryRange, facts: authorFacts, cite, budget: available });

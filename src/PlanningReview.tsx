@@ -5,9 +5,9 @@ import { same, type Source } from './domain';
 import type { Session } from './session';
 import { Dialog } from './ui';
 
-export function RememberedDetails({ session, source, owner, review, summary, organize }: {
+export function RememberedDetails({ session, source, owner, review, summary, organize, batch }: {
   session: Session; source: Source; owner: string; review: DetailReview;
-  organize?: () => void;
+  organize?: () => void; batch?: boolean;
   summary?: { disabled: boolean; accept: (selected: { id: string; text: string }[]) => Promise<void> };
 }) {
   const inputs = session.detailInputs(owner);
@@ -52,7 +52,7 @@ export function RememberedDetails({ session, source, owner, review, summary, org
       </details>}
       {review.partial && <div role="status"><p>Some suggested details could not be reviewed.</p>
         {organize && <button type="button" onClick={organize}>Organize notes</button>}</div>}
-      {!!selectable.length && <div className="actions">
+      {!batch && !!selectable.length && <div className="actions">
         <button type="button" disabled={disabled} onClick={() => select(true)}>Select all</button>
         {organize && <button type="button" disabled={disabled} onClick={() => void act(() => session.saveDetailReview(owner, review,
           selectable.filter(row => !row.fact && !row.wordingCheck).map(({ id, text }) => ({ id, text }))))}>Keep all eligible details</button>}
@@ -115,8 +115,8 @@ export function RememberedDetails({ session, source, owner, review, summary, org
           </>}
         </li>)}
       </ol>
-      <button type="button" className="outline" disabled={disabled || !selected.length}
-        onClick={() => void act(() => session.saveDetailReview(owner, review, selected))}>Save selected details ({selected.length})</button>
+      {!batch && <button type="button" className="outline" disabled={disabled || !selected.length}
+        onClick={() => void act(() => session.saveDetailReview(owner, review, selected))}>Save selected details ({selected.length})</button>}
     </details>}
     {summary && <div className="actions">
       <button className="primary" type="button" disabled={summary.disabled || disabled}
@@ -135,7 +135,7 @@ export function RewriteDirections({ source, session, origin, close }: {
   if (!proposal) return <Dialog title="Proposal unavailable" close={close}><p>The earlier version changed or was removed.</p></Dialog>;
   const unsafe = priorDraftMask(source, origin)(directions) !== directions;
   const disabled = session.readOnly || session.busy('brainstorm') || !directions.trim() || unsafe;
-  const generate = (scope: typeof proposal.kind | 'both') => {
+  const generate = (scope: typeof proposal.kind) => {
     close();
     void session.suggestProject(scope, origin, directions, keepWords);
   };
@@ -148,7 +148,6 @@ export function RewriteDirections({ source, session, origin, close }: {
     {unsafe && <p role="alert">Describe the creative change in new words. Put any phrase you deliberately want repeated in the exact words field.</p>}
     <div className="actions">
       <button type="button" className="primary" disabled={disabled} onClick={() => generate(proposal.kind)}>Regenerate {proposal.kind}</button>
-      <button type="button" className="outline" disabled={disabled} onClick={() => generate('both')}>Regenerate both</button>
     </div>
   </Dialog>;
 }

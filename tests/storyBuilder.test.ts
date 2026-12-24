@@ -145,6 +145,8 @@ test.each([1, 2, 4, 8])('offline study: full and segmented reviews match with a 
   const planner = vi.spyOn(organizer, 'planNotes').mockImplementation((source, usedModel, version) =>
     original(source, usedModel, version, phase === 'direct' ? 24000 : 3300, phase !== 'direct'));
   const finished: number[] = [];
+  let reads = 0;
+  const waves = new Map<string, { count: number; ready: Promise<void>; release: () => void }>();
   const { session, local } = await openGenerator(async ({ task, messages }) => {
     if (task !== 'background-analysis') return '{"characters":[]}';
     const data: ReviewInput = JSON.parse(messages[1].content);
@@ -155,7 +157,19 @@ test.each([1, 2, 4, 8])('offline study: full and segmented reviews match with a 
     count.spanChars += data.excerpts?.reduce((sum, row) => sum + row.text.length, 0) ?? 0;
     // Readers and products finish in a different order than dispatch.
     try {
-      await new Promise(resolve => setTimeout(resolve, operation % limit === 1 ? 12 : 1));
+      if (data.task !== 'reconcile') {
+        const group = data.task === 'read' ? 'read' : 'products';
+        let wave = waves.get(group);
+        if (!wave) {
+          let release!: () => void;
+          const ready = new Promise<void>(resolve => { release = resolve; });
+          wave = { count: 0, ready, release };
+          waves.set(group, wave);
+        }
+        const capacity = Math.min(limit, group === 'read' ? reads : 5);
+        if (++wave.count === capacity) wave.release();
+        else if (wave.count < capacity) await wave.ready;
+      }
       finished.push(operation);
       if (data.task === 'facts') return JSON.stringify({ notes: [] });
       return JSON.stringify(reviewReply(data));
@@ -165,6 +179,8 @@ test.each([1, 2, 4, 8])('offline study: full and segmented reviews match with a 
     session.draft('brainstorm', 'Unsent draft · do not send');
     for (const route of ['direct', 'segmented'] as const) {
       phase = route;
+      waves.clear();
+      if (route === 'segmented') reads = original(session.snapshot.source!, model, '2.1', 3300, true).jobs.length;
       const started = performance.now();
       await session.organizeNotes();
       metrics[route].ms = Math.round(performance.now() - started);
@@ -182,7 +198,7 @@ test.each([1, 2, 4, 8])('offline study: full and segmented reviews match with a 
       }
       expect(session.snapshot.source!.opening).toBe(opening);
     }
-    if (limit > 1) expect(finished.indexOf(2)).toBeLessThan(finished.indexOf(1));
+    if (limit > 1) expect(finished.indexOf(Math.min(limit, 5))).toBeLessThan(finished.indexOf(1));
     console.log(JSON.stringify({ limit, metrics }));
   } finally { planner.mockRestore(); await session.lock(); local.db.close(); }
 });
@@ -232,8 +248,10 @@ test('a failed Opening check leaves note selections usable and reviewed revision
     expect(session.snapshot.source).toMatchObject({ facts: [{ text: decision }], ideas: [{ state: 'later' }], background: [{ title: 'Forms of address' }] });
     failOpening = false;
     await session.organizeNotes(true);
-    expect(packets.map(packet => packet.task).sort()).toEqual(['background', 'facts', 'foundation', 'ideas', 'opening', 'opening'].sort());
-    expect(await session.reviseFromNotes(run, 'opening', decision)).toBe(true);
+    expect(packets.filter(packet => packet.task === 'opening')).toHaveLength(2);
+    const current = session.notesRun!;
+    expect(current.jobs.find(job => job.id === 'opening')?.packet.input.authority?.facts.map(fact => fact.text)).toContain(decision);
+    expect(await session.requestDocument({ field: 'opening' }, 'fresh', decision, '', undefined, current.plan.source)).toBe(true);
     const producer = session.snapshot.source!.brainstorm.at(-1)!;
     const proposal = producer.proposals![0];
     expect(session.snapshot.source?.opening).toBe(opening);
@@ -242,7 +260,7 @@ test('a failed Opening check leaves note selections usable and reviewed revision
     const durable = await repo.source(scope);
     expect(durable).toMatchObject({ opening: corrected, foundation });
     expect(durable.receipts.filter(row => row.id === proposal.id)).toEqual([
-      expect.objectContaining({ document: { before: opening, after: corrected }, text: corrected }),
+      expect.objectContaining({ document: expect.objectContaining({ before: opening, after: corrected }), text: corrected }),
     ]);
     expect(session.notesStatus(durable)).toContain('Recheck');
     await session.lock();
@@ -306,7 +324,7 @@ test('interrupted chronology reuses completed ranges and cannot yield a prematur
   } finally { planner.mockRestore(); await session.lock(); local.db.close(); }
 });
 
-test.each(['opening', 'foundation'] as const)('a corrected pair keeps sibling acceptance independent when %s is saved first', async first => {
+test.each(['opening', 'foundation'] as const)('separate requests keep sibling acceptance independent when %s is saved first', async first => {
   const newFoundation = 'The Iris has its last public performance on Sunday. Tamsin works in the booth.';
   const calls: Record<string, unknown>[] = [];
   const fields = [{ kind: 'foundation', text: newFoundation }, { kind: 'opening', text: corrected }];
@@ -314,18 +332,18 @@ test.each(['opening', 'foundation'] as const)('a corrected pair keeps sibling ac
     const data = JSON.parse(messages[1].content);
     if (task === 'brainstorm') {
       calls.push(data);
-      const pair = fields.map(row => JSON.stringify(row)).join(',');
-      return first === 'opening' ? pair : '[' + pair + ']';
+      return JSON.stringify({ reply: 'Draft for review.', changes: [fields[calls.length - 1]] });
     }
     if (task === 'background-analysis') return JSON.stringify(data.task === 'facts' ? { notes: [] } : reviewReply(data));
     return '{"characters":[]}';
   }, source => ({ ...source, foundation, opening, brainstorm: [{ id: 'author', kind: 'author', text: decision, at: 1 }] }));
   try {
     await session.organizeNotes();
-    expect(await session.reviseFromNotes(session.notesRun!, 'both', decision)).toBe(true);
-    const reply = session.snapshot.source!.brainstorm.at(-1)!;
-    const chosen = reply.proposals!.find(row => row.kind === first)!;
-    const sibling = reply.proposals!.find(row => row.kind !== first)!;
+    expect(await session.suggestProject('foundation', undefined, decision)).toBe(true);
+    const charter = session.snapshot.source!.brainstorm.at(-1)!.proposals![0];
+    expect(await session.suggestProject('opening', undefined, decision)).toBe(true);
+    const scene = session.snapshot.source!.brainstorm.at(-1)!.proposals![0];
+    const [chosen, sibling] = first === 'opening' ? [scene, charter] : [charter, scene];
     const personal = chosen.text + '\nThere is still time before the doors open.';
     expect(await session.decide(chosen, 'accepted', undefined, personal)).toBe(true);
     expect(session.snapshot.source?.[first]).toBe(personal);
@@ -336,8 +354,123 @@ test.each(['opening', 'foundation'] as const)('a corrected pair keeps sibling ac
     await session.changeSource(value => ({ ...value, [first]: 'A later manual revision.' }));
     expect(await session.undo(receipt)).toBe(false);
     expect(session.snapshot.source?.[first]).toBe('A later manual revision.');
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(2);
     expect(JSON.stringify(calls)).not.toContain(opening);
     expect(JSON.stringify(calls)).not.toContain(foundation);
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test.each(['reordered', 'missing', 'duplicate'] as const)('a %s partial result cannot transfer consent to a replacement', async variant => {
+  const selection = 'Rosa brings bread after closing.';
+  const original = 'The stage door is red.';
+  const replacement = 'The stage door is green.';
+  let scan = 0;
+  const { session, local, repo } = await openGenerator(async ({ task, messages }) => {
+    if (task !== 'background-analysis') return '{"characters":[]}';
+    const packet: ReviewInput = JSON.parse(messages[1].content);
+    if (packet.task !== 'facts') return JSON.stringify(reviewReply(packet));
+    const alias = packet.excerpts![0].alias;
+    const rosa = { text: selection, from: [alias] };
+    if (++scan === 1) return JSON.stringify({ notes: [rosa, { text: 'Unsupported', from: ['a999'] }] });
+    const door = { text: replacement, from: [alias], compare: 'f1' };
+    return JSON.stringify({ notes: [door, ...variant === 'missing' ? [] : variant === 'duplicate' ? [rosa, rosa] : [rosa]] });
+  }, source => ({ ...source, facts: [{ id: 'door', text: original }],
+    brainstorm: [{ id: 'a', kind: 'author', at: 1, text: 'Rosa brings bread after closing. The green paint is still an option.' }] }));
+  try {
+    await session.organizeNotes();
+    const run = session.notesRun!;
+    const rosa = session.noteRows(run)[0];
+    session.selectNote(run, rosa.id, { text: 'Rosa brings cinnamon bread after closing.' });
+    await session.organizeNotes(true);
+    const rows = session.noteRows(run);
+    expect(rows.find(row => row.text === selection)?.id).toBe(rosa.id);
+    expect(rows.find(row => row.text === replacement)?.target).toEqual({ id: 'door', text: original });
+    expect(Object.keys(run.selected)).toEqual([rosa.id]);
+    expect(await session.saveOrganizedNotes(run)).toBe(variant === 'reordered');
+    const saved = await repo.source(session.snapshot.source!.id);
+    expect(saved.facts.find(row => row.id === 'door')).toEqual({ id: 'door', text: original });
+    expect(saved.facts).toHaveLength(variant === 'reordered' ? 2 : 1);
+    expect(saved.receipts).toHaveLength(variant === 'reordered' ? 1 : 0);
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test('saving silver while a red check runs preserves the old result and rebuilds its dependency on retry', async () => {
+  const calls: string[] = [];
+  let release: (() => void) | undefined;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const { session, local } = await openGenerator(async ({ task, messages }) => {
+    if (task !== 'background-analysis') return '{"characters":[]}';
+    const packet: ReviewInput = JSON.parse(messages[1].content);
+    if (packet.task === 'facts') return JSON.stringify({ notes: [{ text: 'The stage door is green.', compare: 'f1', from: [packet.excerpts![0].alias] }] });
+    if (packet.task === 'opening') {
+      calls.push(packet.authority!.facts[0].text);
+      if (calls.length === 2) await held;
+      if (calls.length === 1) throw new Error('Interrupted');
+    }
+    return JSON.stringify(reviewReply(packet));
+  }, source => ({ ...source, opening, facts: [{ id: 'door', text: 'The stage door is red.' }],
+    brainstorm: [{ id: 'a', kind: 'author', at: 1, text: decision }] }));
+  try {
+    await session.organizeNotes();
+    const original = session.notesRun!;
+    const earlier = session.organizeNotes(true);
+    await vi.waitFor(() => expect(calls).toEqual(['The stage door is red.', 'The stage door is red.']));
+    const row = session.noteRows(original).find(row => row.target?.id === 'door')!;
+    session.selectNote(original, row.id, { text: 'The stage door is silver.' });
+    expect(await session.saveOrganizedNotes(original)).toBe(true);
+    expect(session.notesAreCurrent(session.snapshot.source!)).toBe(false);
+    release?.();
+    await earlier;
+    expect(session.notesAreCurrent(session.snapshot.source!)).toBe(false);
+    await session.organizeNotes(true);
+    expect(calls.at(-1)).toBe('The stage door is silver.');
+    expect(session.notesAreCurrent(session.snapshot.source!)).toBe(true);
+    const receipt = session.snapshot.source!.receipts.find(receipt => receipt.id === row.id)!;
+    expect(receipt.proposal.text).toBe('The stage door is green.');
+    expect(session.savedNoteText(session.snapshot.source!, receipt)).toBe('The stage door is silver.');
+    expect(await session.undo(receipt)).toBe(true);
+    expect(session.notesAreCurrent(session.snapshot.source!)).toBe(false);
+    await session.organizeNotes(true);
+    expect(calls.at(-1)).toBe('The stage door is red.');
+  } finally { release?.(); await session.lock(); local.db.close(); }
+});
+
+test('a concurrent Idea dismissal invalidates the whole batch before an independent choice can be saved', async () => {
+  const idea = 'The visitor comes for spare keys.';
+  const fact = 'The stage door is red.';
+  const { session, local, repo } = await openGenerator(async ({ task, messages }) => {
+    if (task !== 'background-analysis') return '{"characters":[]}';
+    const packet: ReviewInput = JSON.parse(messages[1].content);
+    return JSON.stringify({ notes: packet.task === 'ideas' ? [{ text: idea, from: [packet.excerpts![0].alias] }] :
+      packet.task === 'facts' ? [{ text: fact, from: [packet.excerpts![0].alias] }] : [] });
+  }, source => ({ ...source, brainstorm: [{ id: 'a', kind: 'author', at: 1, text: `${fact} ${idea}` }] }));
+  try {
+    await session.organizeNotes();
+    const run = session.notesRun!;
+    const rows = session.noteRows(run);
+    for (const row of rows) session.selectNote(run, row.id, { text: row.text });
+    const dismissal = { id: 'prior-idea', selection: 'rejected' as const, proposal: { id: 'prior-idea', kind: 'idea' as const, text: idea, state: 'later' as const } };
+    await session.changeSource(source => ({ ...source, receipts: [dismissal] }));
+    expect(await session.saveOrganizedNotes(run)).toBe(false);
+    expect(Object.keys(run.selected)).toHaveLength(2);
+    expect(await repo.source(session.snapshot.source!.id)).toMatchObject({ receipts: [dismissal], ideas: [], facts: [] });
+    session.selectNote(run, rows.find(row => row.product === 'ideas')!.id);
+    expect(await session.saveOrganizedNotes(run)).toBe(true);
+    expect(session.snapshot.source!.facts.map(row => row.text)).toEqual([fact]);
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test('a fixed oversized saved Background reports the blocking product before any preparatory read', async () => {
+  const dispatched: string[] = [];
+  const background = 'A stage light flickers. '.repeat(52_000);
+  const { session, local } = await openGenerator(async ({ task, messages }) => {
+    if (task === 'background-analysis') dispatched.push(messages[1].content);
+    return '{"characters":[]}';
+  }, source => ({ ...source, foundation, opening, background: [{ id: 'source', revision: 'r1', title: 'Long ordinary Background',
+    origin: 'paste', text: background }], brainstorm: [{ id: 'a', kind: 'author', at: 1, text: decision }] }));
+  try {
+    await session.organizeNotes();
+    expect(session.notesRun?.problem).toMatch(/Saved material exceeds.*facts.*Study saved Background/);
+    expect(dispatched).toEqual([]);
   } finally { await session.lock(); local.db.close(); }
 });

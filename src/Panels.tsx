@@ -337,7 +337,9 @@ function PartnershipPanel({ session, close, source }: Props & { source: Source }
   const hasBackground = !!source.background?.length;
   useEffect(() => { session.requestBackgroundCharacterNames(source.id); }, [session, source.id, source.background, source.backgroundBrief?.revision]);
   const fields = foundationFields(source, session.snapshot.derived);
-  const suggestions = fields?.characters.filter(name => !value.characters.some(character => character.name.trim().toLowerCase() === name.toLowerCase())) ?? [];
+  const suggestions = (source.kind === 'project' ? session.characterSuggestions(source) :
+    fields?.characters.map(name => ({ name, label: fields.background ? 'Foundation or Background' : 'Foundation' })) ?? [])
+    .filter(({ name }) => !value.characters.some(character => character.name.trim().toLowerCase() === name.toLowerCase()));
   return <Dialog title="POV & agency" close={close}><form onSubmit={event => {
     event.preventDefault();
     const names = new Set<string>();
@@ -371,8 +373,8 @@ function PartnershipPanel({ session, close, source }: Props & { source: Source }
       </div>)}
       <button type="button" className="outline" onClick={() => setValue({ ...value, characters: [...value.characters, { name: '', owner: 'author' }] })}>Add character</button>
       {hasBackground && !fields?.background && session.busy('foundation') && <p className="muted" role="status">Looking for character names…</p>}
-      {suggestions.length > 0 && <div><p>{fields?.background ? source.foundation.trim() ? 'Names from Foundation and Background' : 'Names from Background' : 'Names from the foundation'}</p>
-        <div className="actions">{suggestions.map(name => <button type="button" className="outline" key={name}
+      {suggestions.length > 0 && <div><p>Character suggestions</p>
+        <div className="actions">{suggestions.map(({ name, label }) => <button type="button" className="outline" key={name} title={label}
           onClick={() => setValue({ ...value, characters: [...value.characters, { name, owner: 'author' }] })}>{name}</button>)}</div>
       </div>}
       <FocalCharacterFields value={value} setValue={setValue} disabled={session.readOnly} />

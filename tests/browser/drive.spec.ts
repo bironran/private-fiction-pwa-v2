@@ -83,7 +83,6 @@ test('opening and typing stay read-only on Drive until Foundation is explicitly 
   await page.getByRole('button', { name: 'New story generator', exact: true }).click();
   await page.getByLabel('Title', { exact: true }).fill('The harbor generator');
   await page.getByRole('button', { name: 'Create generator', exact: true }).click();
-  await page.getByRole('dialog', { name: 'Prepare your story' }).getByRole('button', { name: 'Continue brainstorming' }).click();
   await page.getByRole('button', { name: 'Open library' }).click();
   await page.getByRole('button', { name: 'The harbor key', exact: true }).click();
   const connected = await settings(page);
@@ -115,10 +114,12 @@ test('opening and typing stay read-only on Drive until Foundation is explicitly 
   await page.getByRole('button', { name: 'Memory', exact: true }).click();
   for (const field of ['foundation', 'opening'] as const) {
     await page.getByRole('button', { name: `Add ${field}`, exact: true }).click();
+    await page.getByRole('button', { name: 'Write my own', exact: true }).click();
     const editor = page.getByRole('dialog', { name: `Edit ${field}` });
     await editor.locator('textarea').fill(`A generator ${field} draft.`);
     await page.keyboard.press('Escape');
     await page.getByRole('dialog', { name: `Save changes to the ${field}?` }).getByRole('button', { name: 'Discard changes' }).click();
+    await page.getByRole('button', { name: `Close ${field === 'opening' ? 'Opening' : 'Foundation'}`, exact: true }).click();
   }
   await page.getByRole('button', { name: 'Open library' }).click();
   await page.getByRole('button', { name: 'The harbor key', exact: true }).click();
@@ -327,15 +328,16 @@ test('desktop and phone profile restore selectively, keep both versions, and ope
   await page.getByRole('button', { name: 'New story generator', exact: true }).click();
   await page.getByLabel('Title', { exact: true }).fill('Island generator');
   await page.getByRole('button', { name: 'Create generator', exact: true }).click();
-  await page.getByRole('dialog', { name: 'Prepare your story' }).getByRole('button', { name: 'Continue brainstorming' }).click();
   await expect(page.getByLabel('Brainstorm draft')).toBeVisible();
   await page.getByRole('button', { name: 'Memory', exact: true }).click();
   for (const [field, text] of [['foundation', 'An island where the lamps never dim.'], ['opening', 'The ferry reached the island.']]) {
     await page.getByRole('button', { name: `Add ${field}`, exact: true }).click();
+    await page.getByRole('button', { name: 'Write my own', exact: true }).click();
     const editor = page.getByRole('dialog', { name: `Edit ${field}` });
     await editor.locator('textarea').fill(text);
     await editor.getByRole('button', { name: `Save ${field}`, exact: true }).click();
     await expect(editor).toBeHidden();
+    await page.getByRole('button', { name: `Close ${field === 'opening' ? 'Opening' : 'Foundation'}`, exact: true }).click();
   }
   await page.getByRole('button', { name: 'Open library' }).click();
   await page.getByRole('button', { name: 'A lighthouse', exact: true }).click();

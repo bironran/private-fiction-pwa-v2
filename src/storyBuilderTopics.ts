@@ -1,3 +1,6 @@
+import type { Message } from './domain';
+import { sameSpan } from './planning';
+
 export const storyTopics = {
   premise: ['Premise', 'the premise, mood or stakes'],
   main_characters: ['Main characters', 'one of the main characters'],
@@ -17,9 +20,16 @@ export function readTopics(value: unknown): StoryTopic[] {
 }
 
 export function topicMarks(source: {
-  brainstorm: { topicsDiscussed?: StoryTopic[] }[];
+  brainstorm: Message[];
   topicOverrides?: Partial<Record<StoryTopic, boolean>>;
 }) {
-  const discussed = new Set(source.brainstorm.flatMap(message => message.topicsDiscussed ?? []));
+  const messages = new Map(source.brainstorm.map(message => [message.id, message]));
+  const discussed = new Set(source.brainstorm.flatMap(message => [
+    ...message.topicsDiscussed ?? [],
+    ...message.topicEvidence?.filter(row => row.from.every(span => {
+      const retained = messages.get(span.message);
+      return retained && sameSpan(span, retained);
+    })).map(row => row.topic) ?? [],
+  ]));
   return new Set(topicOrder.filter(topic => source.topicOverrides?.[topic] ?? discussed.has(topic)));
 }

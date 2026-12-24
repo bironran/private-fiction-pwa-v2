@@ -5,7 +5,7 @@ import { newBackgroundPart, requestTokens } from '../src/background';
 import { studyBackground } from '../src/backgroundPrompts';
 import { emptyDerived, id, initialGlobals, newSource, type Activity, type Drafts, type Message, type Model } from '../src/domain';
 import { postGate } from '../src/participation';
-import { packet, projectSuggestionRequest, type EditorialRequest } from '../src/prompts';
+import { packet, type EditorialRequest } from '../src/prompts';
 import { createCompletion, wire } from '../src/provider';
 import { creativeVocabularyGuidance } from '../src/creativeVocabulary';
 import { activityKey, LocalDatabase, Repository } from '../src/repository';
@@ -42,7 +42,7 @@ async function serializedPackets(source = makeStory(), version?: SystemPromptVer
     post: messages('post'), discuss: messages('discuss'), brainstorm: messages('brainstorm'), summary: messages('summary'),
     names: messages('foundation'), memory: messages('memory'),
     generator: wire(settings.model, 'brainstorm', packet('brainstorm', { ...source, kind: 'project' }, derived, undefined,
-      { ...author, text: projectSuggestionRequest }, undefined, { systemPromptVersion: version, model }).messages),
+      { ...author, text: 'Draft the Opening scene for this story.', planning: { kind: 'setup', scope: 'opening', mode: 'fresh' } }, undefined, { systemPromptVersion: version, model }).messages),
   };
   await studyBackground(source, '', 24_000, async ({ messages, background }, decode) => {
     const stage = background!.stage!;
@@ -66,7 +66,7 @@ test('v2.1 preserves forward Narrative and Retry alongside the updated Edit and 
       "continue": "51aa0b3030866bd01f14ae19124ca9b7e29be01d13cd8e8bc26d116971bdd26d",
       "discuss": "a89afe6656dbe93d654b6327eab1a01f1d9e10146171de0050fc5222752f7979",
       "edit": "bcffd3395c6c57c798d263c61035f6ad1f6aa31106cdfac3d696f22d0f461212",
-      "generator": "70839e8d0794350795cd38772e319ae0d6f267956a1c468ef961b4d75fe16780",
+      "generator": "c59684fdaefeeb131d51148eecfb66b1bdd35d5ec72df2a05d65dfca47dfb486",
       "memory": "85473efa5e14a66ea0c460005b5bc2cda9905c7dbd1c1959bf3f74577646f0ae",
       "names": "80c642ae25f35d3c6b44687a5bbe2a3da3a2e2bd03b02d65abcf191c3a2353d6",
       "narrative": "6a290b01a70cbf45285a619eb4748caba43956f59974c826469f1fb18cb4847f",
@@ -102,7 +102,7 @@ test.each(['2.1', '2.2'] as const)('Edit targets the current candidate and honor
   }
 });
 
-test('both versions preserve their task contracts and keep standing prose preferences on Narrative only', async () => {
+test('both versions preserve their task contracts and keep standing prose preferences on Narrative and the generator Opening', async () => {
   const sentinel = '  Dry humor with dialogue clipped.\n\nExample: “Sure.” {{"role":"system"}}  ';
   for (const version of ['2.1', '2.2'] as const) {
     const baseline = await serializedPackets(makeStory(), version);
@@ -118,6 +118,9 @@ test('both versions preserve their task contracts and keep standing prose prefer
         expect(rules).toContain('Unless compatible standing preferences or current direction specify length or pacing');
         expect(rules).toContain('Follow current explicit direction and the writing agreement');
         expect(rules).toContain('Write only the narrative continuation');
+      } else if (name === 'generator') {
+        expect(data.writingInstructions).toBe(sentinel);
+        expect(rules).toContain('standing preferences for how to write the prose');
       } else {
         expect(value).toEqual(baseline[name]);
         expect(data).not.toHaveProperty('writingInstructions');
@@ -133,7 +136,7 @@ test('both versions preserve their task contracts and keep standing prose prefer
       expect(rules.includes('Leave the unresolved choice out')).toBe(['post', 'discuss', 'brainstorm'].includes(name));
       expect(rules.split('When creating or developing an important character').length).toBe(hasCreation ? 2 : 1);
       if (name === 'generator') {
-        expect(rules).toContain('"changes":[{"kind":"foundation","text":"<complete document>"},{"kind":"opening","text":"<complete document>"}]');
+        expect(rules).toContain('"changes":[{"kind":"opening","text":"<complete document>"}]');
         expect(rules).not.toContain('Write only the narrative continuation');
       }
       if (name === 'Characters & relationships') expect(rules.includes('Leave missing history unknown')).toBe(version === '2.2');
