@@ -1,12 +1,13 @@
 import 'fake-indexeddb/auto';
 import { expect, test, vi } from 'vitest';
-import { id, initialGlobals, newSource, type Activity, type Message } from '../src/domain';
+import { authoredOpening, id, initialGlobals, newSource, type Activity, type Message } from '../src/domain';
 import { discussionSpan } from '../src/planning';
 import * as organizer from '../src/organizeNotes';
 import { wire, type Completion } from '../src/provider';
-import { requestTokens } from '../src/background';
+import { backgroundBasis, requestTokens } from '../src/background';
 import { activityKey, LocalDatabase, Repository, sourceKey } from '../src/repository';
 import { Session } from '../src/session';
+import { sketchReceiptMatches, sketchReplyAuthor } from '../src/storySketch';
 import { topicMarks } from '../src/storyBuilderTopics';
 import { decodeTransfer, encodeBackup, encodeLibrary, encodeTransfer } from '../src/transfer';
 
@@ -14,11 +15,12 @@ const password = 'synthetic organizer vault';
 const foundation = 'Tamsin and her father Len are closing the Iris after its last Sunday show.';
 const opening = '“Dad, you’re letting the heat out,” Tamsin called across the lobby.';
 const corrected = '“Mr Reed, mind the draught,” Tamsin said from the lobby stairs.';
+const sensory = 'When the projector stops, you can hear a loose shutter tapping against the frame.';
 const decision = 'Use Mr Reed in the lobby. Dad is only for the projection booth. Both already know this.';
 const model = { provider: 'venice', id: 'google-gemma-4-31b-it' } as const;
 const longDiscussion = (scale = 1) => Array.from({ length: 150 }, (_, index): Message => ({
   kind: index % 2 ? 'partner' : 'author', at: index, id: `review-${index + 1}`,
-  text: index === 148 ? decision : index === 12 ? 'We could have her use Dad everywhere; keep that open.' :
+  text: index === 76 ? sensory : index === 148 ? decision : index === 12 ? 'We could have her use Dad everywhere; keep that open.' :
     index === 48 ? 'Keep seat B7 empty.' : index === 114 ? 'The seat choice applies only on Sundays.' :
     `Iris discussion item ${index + 1}. ` + 'A shutter rattles; the old projector waits. 🎞️ '.repeat(scale),
   ...(index % 2 ? { replyTo: `review-${index}` } : {}),
@@ -50,17 +52,25 @@ function reviewReply(data: ReviewInput) {
 
 test('generator metadata is optional, owns reply evidence, and stays separate from existing-story Brainstorm', async () => {
   const requests: string[] = [];
-  const sketch = 'Rosa runs the night shift. Her brother repairs trams. She might have Friday off.';
+  const openingRequests: string[] = [];
+  const sketch = 'Rosa runs the night shift. Her brother repairs trams. She might have Friday off. Rosa’s keys sound like small bells.';
   const { session, local, repo } = await openGenerator(async ({ task, messages }) => {
     if (task !== 'brainstorm') return '{"characters":[]}';
+    if (messages[0].content.includes('prepare only the requested complete documents')) {
+      openingRequests.push(messages[1].content);
+      return JSON.stringify({ reply: 'The shift is about to start.', changes: [{ kind: 'opening', text: opening }] });
+    }
     requests.push(messages[0].content);
-    return JSON.stringify({ reply: sketch, topicsDiscussed: ['supporting_cast', 'relationships', 'unknown'],
+    return JSON.stringify({ reply: sketch, topicsDiscussed: ['supporting_cast', 'relationships', 'sensory', 'unknown'],
       suggestedDetails: [{ text: 'Rosa runs the night shift.', quote: 'Rosa runs the night shift.' },
         { text: 'Her brother repairs trams.', quote: 'Her brother repairs trams.' },
         { text: 'Rosa has Friday off.', quote: 'not in the response' }] });
   });
   try {
     const scope = session.snapshot.source!.id;
+    session.draft('brainstorm', 'x'.repeat(32_000));
+    expect(session.insertSketch(scope, 'sensory')).toBe(false);
+    expect(session.snapshot.drafts.brainstorm).toHaveLength(32_000);
     session.draft('brainstorm', 'Keep it quiet.\n');
     expect(session.appendPlanningStarter(scope, 'Sketch a supporting character.')).toBe(true);
     expect(session.snapshot.drafts.brainstorm).toBe('Keep it quiet.\n\n\nSketch a supporting character.');
@@ -72,9 +82,9 @@ test('generator metadata is optional, owns reply evidence, and stays separate fr
       { from: [{ message: message.id, start: 0 }], suggested: true }, { suggested: true },
     ] });
     expect(session.snapshot.source!.facts).toEqual([]);
-    expect(topicMarks(session.snapshot.source!)).toEqual(new Set(['relationships', 'supporting_cast']));
+    expect(topicMarks(session.snapshot.source!)).toEqual(new Set(['relationships', 'supporting_cast', 'sensory']));
     expect(await session.setTopic(scope, 'relationships', false)).toBe(true);
-    expect(topicMarks(session.snapshot.source!)).toEqual(new Set(['supporting_cast']));
+    expect(topicMarks(session.snapshot.source!)).toEqual(new Set(['supporting_cast', 'sensory']));
     const first = message.detailReview!.rows[0];
     const review = message.detailReview!;
     expect(await session.saveDetailReview(message.id, review, [{ id: first.id, text: 'Rosa heads the bakery night shift.' }])).toBe(true);
@@ -98,6 +108,10 @@ test('generator metadata is optional, owns reply evidence, and stays separate fr
       expect(row.detailReview?.rows[0]).toMatchObject({ suggested: true, from: [{ message: row.id }] });
       expect(restored.background?.[0].title).toBe('Night shift at the Iris');
     }
+    expect(await session.requestDocument({ field: 'opening' }, 'fresh')).toBe(true);
+    const sentReference = JSON.parse(openingRequests[0]).background;
+    expect(JSON.stringify(sentReference)).toContain('The night crew saves Rosa a seat.');
+    expect(JSON.stringify(sentReference)).not.toContain('Friday off');
     expect(await session.copy('Night Shift', 'story')).toBe(true);
     expect(session.snapshot.source).toMatchObject({ kind: 'story', brainstorm: [] });
     expect(session.snapshot.source?.topicOverrides).toBeUndefined();
@@ -171,7 +185,10 @@ test.each([1, 2, 4, 8])('offline study: full and segmented reviews match with a 
         else if (wave.count < capacity) await wave.ready;
       }
       finished.push(operation);
-      if (data.task === 'facts') return JSON.stringify({ notes: [] });
+      const sensoryAlias = data.excerpts?.find(row => row.text === sensory)?.alias;
+      const topics = sensoryAlias ? [{ topic: 'sensory', from: [sensoryAlias] }, { topic: 'rules', from: ['a9999'] }] : [];
+      if (data.task === 'facts') return JSON.stringify({ notes: [], ...(phase === 'direct' && { topics }) });
+      if (data.task === 'read') return JSON.stringify({ ...reviewReply(data), topics });
       return JSON.stringify(reviewReply(data));
     } finally { active--; }
   }, source => ({ ...source, foundation, opening, brainstorm: [...transcript, accepted], writing: [accepted] }), limit);
@@ -197,7 +214,17 @@ test.each([1, 2, 4, 8])('offline study: full and segmented reviews match with a 
         expect(sent.map(row => row.text)).toEqual([...transcript, accepted].map(row => row.text));
       }
       expect(session.snapshot.source!.opening).toBe(opening);
+      expect(topicMarks(session.snapshot.source!)).toEqual(new Set(['sensory']));
+      const topicJob = route === 'direct' ? 'facts' : 'read';
+      expect(run.jobs.find(job => job.packet.product === topicJob)?.packet.prompt[0].content).toContain('setting, sensory, rules');
+      expect(await session.setTopic(session.snapshot.source!.id, 'sensory', false)).toBe(true);
+      expect(topicMarks(session.snapshot.source!)).toEqual(new Set());
+      expect(await session.setTopic(session.snapshot.source!.id, 'sensory')).toBe(true);
+      expect(topicMarks(session.snapshot.source!)).toEqual(new Set(['sensory']));
     }
+    expect(await session.changeSource(source => ({ ...source, brainstorm: source.brainstorm.map(row => row.text === sensory
+      ? { ...row, text: 'The shutter was fixed.', revision: 'fix-shutter' } : row) }))).toBe(true);
+    expect(topicMarks(session.snapshot.source!)).toEqual(new Set());
     if (limit > 1) expect(finished.indexOf(Math.min(limit, 5))).toBeLessThan(finished.indexOf(1));
     console.log(JSON.stringify({ limit, metrics }));
   } finally { planner.mockRestore(); await session.lock(); local.db.close(); }
@@ -473,4 +500,92 @@ test('a fixed oversized saved Background reports the blocking product before any
     expect(session.notesRun?.problem).toMatch(/Saved material exceeds.*facts.*Study saved Background/);
     expect(dispatched).toEqual([]);
   } finally { await session.lock(); local.db.close(); }
+});
+
+test('reviewed story passages survive retry, rollback, encrypted reopen and transfer with revision-bound Undo', async () => {
+  const answer = 'The fan swallows quiet voices. It runs all night.';
+  const first = 'At full speed the extractor swallows quiet voices.';
+  const second = 'With the extractor off, the latch opens easily.';
+  const calls: { task: string; wire: string }[] = [];
+  const complete: Completion = async ({ task, messages }) => {
+    calls.push({ task, wire: messages[1].content });
+    if (task === 'brainstorm') return JSON.stringify({ reply: answer });
+    if (task === 'narrative') return 'Mara reached the alley without raising her voice.';
+    return '{"reply":"","sceneCuts":[],"characters":[]}';
+  };
+  const { local, repo, session } = await openGenerator(complete);
+  let reopened: Session | undefined;
+  try {
+    await session.create('The closing shift', 'story', source => ({ ...source,
+      turns: [authoredOpening('Mara switched off the extractor.')] }));
+    const scope = session.snapshot.source!.id;
+    const discuss = (text: string) => session.discuss('brainstorm', undefined, undefined, text);
+    expect(await discuss('How does this room sound?')).toBe(true);
+    const earlier = session.snapshot.source!.brainstorm.at(-1)!;
+    expect(await discuss('What else should I know?')).toBe(true);
+    const reply = session.snapshot.source!.brainstorm.at(-1)!;
+    const author = sketchReplyAuthor(session.snapshot.source!, reply)!;
+    expect(author.text).toBe('What else should I know?');
+    for (const discussionSource of ['adaptation', 'brief', 'scene'] as const) {
+      const attached = { ...author, discussionSource };
+      const source = session.snapshot.source!;
+      expect(sketchReplyAuthor({ ...source, brainstorm: source.brainstorm.map(row => row.id === attached.id ? attached : row) }, reply)).toBeUndefined();
+    }
+    expect(await session.saveSketch(scope, { ...reply, text: '' }, 'No prose', first)).toBe(false);
+    const failures = vi.spyOn(repo, 'update').mockRejectedValueOnce(new DOMException('Synthetic quota failure', 'QuotaExceededError'));
+    expect(await session.saveSketch(scope, reply, 'At closing', first, author)).toBe(false);
+    failures.mockRestore();
+    expect(session.snapshot.source!.background ?? []).toEqual([]);
+    const duplicate = await Promise.all([session.saveSketch(scope, reply, 'At closing', first, author),
+      session.saveSketch(scope, reply, 'At closing', first, author)]);
+    expect(duplicate.filter(Boolean)).toHaveLength(1);
+    expect(await session.saveSketch(scope, reply, 'Latch', second, author)).toBe(true);
+    const saved = await repo.source(scope);
+    expect(saved.receipts.filter(row => sketchReceiptMatches(row, reply))).toHaveLength(2);
+    expect(saved.background?.map(part => part.text)).toEqual([first, second]);
+    expect(saved.facts).toEqual([]);
+    expect(saved.ideas).toEqual([]);
+    expect(await session.retryReply(scope, 'brainstorm', reply)).toBe(true);
+    const replacement = session.snapshot.source!.brainstorm.at(-1)!;
+    expect(replacement).toMatchObject({ id: reply.id, text: reply.text, revision: expect.any(String) });
+    expect(saved.receipts.some(row => sketchReceiptMatches(row, replacement))).toBe(false);
+    expect(await session.saveSketch(scope, reply, 'Stale', 'A stale preview', author)).toBe(false);
+    expect(await session.rollbackDiscussion(session.discussionRollback(scope, 'brainstorm', earlier)!)).toBe(true);
+    expect(session.snapshot.source!.background?.map(part => part.text)).toEqual([first, second]);
+    expect(session.snapshot.source!.brainstorm.at(-1)?.id).toBe(earlier.id);
+    await session.sendNarrative();
+    const narrative = calls.find(call => call.task === 'narrative')!.wire;
+    expect(narrative).toContain(first);
+    expect(narrative).toContain('Mara switched off the extractor.');
+    expect(narrative).not.toContain('It runs all night.');
+    await session.lock();
+    const unlocked = await Repository.unlock(local, password);
+    reopened = new Session(unlocked, await unlocked.globals(), await unlocked.read<Activity>(activityKey), complete);
+    const entry = reopened.snapshot.globals.entries.find(row => row.id === scope)!;
+    await reopened.open(entry);
+    const current = reopened.snapshot.source!;
+    expect(current.background?.map(part => part.text)).toEqual([first, second]);
+    for (const file of [encodeTransfer({ source: current }), encodeLibrary([{ source: current }]), await encodeBackup([{ source: current }], password)]) {
+      const [imported] = await decodeTransfer(new Blob([file]), password);
+      expect(imported.background?.map(part => part.text)).toEqual([first, second]);
+      expect(imported.background?.[1].id).not.toBe(current.background?.[1].id);
+      expect(imported.receipts.at(-1)).toMatchObject({ object: imported.background?.[1].id,
+        backgroundUndo: { revision: imported.background?.[1].revision }, text: second });
+    }
+    const [firstReceipt, secondReceipt] = current.receipts;
+    const revised = 'At full speed, the extractor covers a whisper.';
+    expect(await reopened.changeBackground(scope, backgroundBasis(current).parts, parts => parts.map((part, index) =>
+      index === 0 ? { ...part, revision: id(), text: revised } : part))).toBe(true);
+    expect(await reopened.undo(secondReceipt)).toBe(true);
+    expect(await reopened.undo(firstReceipt)).toBe(false);
+    expect(reopened.editSaveFailed).toBe(false);
+    expect(reopened.snapshot.source!.background?.map(part => part.text)).toEqual([revised]);
+    expect(await reopened.copy('Included', 'story')).toBe(true);
+    expect(reopened.snapshot.source!.background?.map(part => part.text)).toEqual([revised]);
+    expect(reopened.snapshot.source!.background?.[0].id).not.toBe(current.background?.[0].id);
+    expect(reopened.snapshot.source!.brainstorm).toEqual([]);
+    await reopened.open(entry);
+    expect(await reopened.copy('Excluded', 'story', undefined, { ideas: false, summaries: false, opening: true, background: false })).toBe(true);
+    expect(reopened.snapshot.source!.background ?? []).toEqual([]);
+  } finally { await (reopened ?? session).lock(); local.db.close(); }
 });

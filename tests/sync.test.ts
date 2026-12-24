@@ -919,3 +919,40 @@ test('planning review authority survives encrypted incremental publication and r
     expect(await b.source(selected.id)).toMatchObject({ brainstorm: [author, snapshot], writing: [snapshot], facts: [fact], receipts: [receipt] });
   } finally { left.close(); right.close(); a.clear(); b.clear(); a.local.db.close(); b.local.db.close(); }
 });
+
+test('a reviewed story passage and its receipt sync with the source and its Undo retires only that passage', async () => {
+  const { a, b, left, right, selected, stream } = await paired();
+  const writer = new Session(a, await a.globals(), await a.read<Activity>('3'), async ({ task }) => {
+    expect(task).toBe('brainstorm');
+    return '{"reply":"The fan covers quiet speech. It has always run all night."}';
+  });
+  const wording = 'At full speed, the fan covers quiet speech.';
+  try {
+    await writer.open((await a.globals()).entries.find(entry => entry.id === selected.id));
+    expect(await writer.discuss('brainstorm', undefined, undefined, 'What does the room sound like?')).toBe(true);
+    const reply = writer.snapshot.source!.brainstorm.at(-1)!;
+    expect(await writer.saveSketch(selected.id, reply, 'Fan at full speed', wording)).toBe(true);
+    expect(await left.flush()).toEqual([]);
+    expect((await right.refresh(stream)).changed).toBe(true);
+    const restored = await b.source(selected.id);
+    const [part] = restored.background!;
+    expect(part).toMatchObject({ title: 'Fan at full speed', text: wording, origin: 'supplement' });
+    expect(restored.receipts.at(-1)).toMatchObject({ source: reply.id, object: part.id, text: wording,
+      reviewFrom: [{ message: reply.id }], backgroundUndo: { revision: part.revision } });
+    expect(restored.facts).toEqual([]);
+    expect(await writer.undo(writer.snapshot.source!.receipts.at(-1)!)).toBe(true);
+    expect(await left.flush()).toEqual([]);
+    expect((await right.refresh(stream)).changed).toBe(true);
+    const after = await b.source(selected.id);
+    expect(after.background ?? []).toEqual([]);
+    expect(after.receipts).toEqual([]);
+    expect(after.brainstorm).toEqual(restored.brainstorm);
+  } finally {
+    await writer.lock();
+    left.close();
+    right.close();
+    b.clear();
+    a.local.db.close();
+    b.local.db.close();
+  }
+});

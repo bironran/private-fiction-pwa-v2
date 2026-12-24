@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Message, Source } from './domain';
-import { detailEvidenceCurrent, detailKey, detailSupersession, dismissedDetail, sameSpan } from './planning';
+import { anchorText, type Message, type Source } from './domain';
+import { detailEvidenceCurrent, detailKey, detailSupersession, dismissedDetail, sameSpan, discussionSpan } from './planning';
 import { type NotePlan } from './organizeNotes';
 import type { Panel } from './Panes';
 import type { Session } from './session';
 import { storyTopics, topicMarks, topicOrder } from './storyBuilderTopics';
+import { sketchReplyAuthor, sketchReceiptMatches, storySketchChoices, storySketchLabel } from './storySketch';
 import { Dialog } from './ui';
 import { PreparationRow } from './StoryPreparation';
 import { backgroundStatus } from './BackgroundPane';
@@ -38,18 +39,19 @@ export function StoryTools(props: ToolsProps) {
     defer={() => { session.deferNotes(snapshot); props.back(); }} />;
   return <div className="story-tools-body">
     <PreparationRow icon="book" title="Background & reference" status={!source.background?.length && !session.snapshot.sourceCollection ? 'Optional · Import existing material' : backgroundStatus(source, session)} action={() => open({ kind: 'references' })} />
-    <PreparationRow icon="conversation" title="Discuss your story" status={nextStatus('discussion', marks.size ? `${marks.size} of 7 topics discussed` : 'Start with a premise or a sketch')} action={discuss} />
+    <PreparationRow icon="conversation" title="Discuss your story" status={nextStatus('discussion', marks.size ? `${marks.size} of ${topicOrder.length} topics discussed` : 'Start with a premise or a sketch')} action={discuss} />
     <ul className="story-topic-list">
       {topicOrder.map(topic => <li key={topic}>
         <label><input name={topic} type="checkbox" checked={marks.has(topic)} disabled={session.readOnly}
           onChange={event => void session.setTopic(source.id, topic, event.target.checked)} />{storyTopics[topic][0]}</label>
-        <button type="button" className="outline" aria-label={`Sketch ${storyTopics[topic][0].toLowerCase()}`} disabled={session.planningStarterBlocked}
+        <button type="button" className="outline" aria-label={`Sketch ${storyTopics[topic][0].toLowerCase()}`} disabled={session.sketchBlocked}
           onClick={() => { if (session.insertSketch(source.id, topic)) discuss(); }}><span aria-hidden="true">✎ </span>Sketch</button>
       </li>)}
     </ul>
     <details className="story-topic-evidence"><summary>Topic evidence and automatic marks</summary>
       {topicOrder.map(topic => {
-        const support = source.brainstorm.findLast(row => row.topicsDiscussed?.includes(topic));
+        const support = source.brainstorm.findLast(row => row.topicsDiscussed?.includes(topic) || row.topicEvidence?.some(evidence =>
+          evidence.topic === topic && evidence.from.every(span => source.brainstorm.some(message => sameSpan(span, message)))));
         return <div key={topic}><strong>{storyTopics[topic][0]}</strong>
           {source.topicOverrides?.[topic] !== undefined && <button type="button" disabled={session.readOnly}
             onClick={() => void session.setTopic(source.id, topic)}>Use automatic marks</button>}
@@ -67,6 +69,15 @@ export function StoryTools(props: ToolsProps) {
   </div>;
 }
 
+export function StorySketchMenu({ source, session, close, discuss }: Pick<Props, 'source' | 'session' | 'close' | 'discuss'>) {
+  return <Dialog title="Sketch…" close={close} className="story-sketch-dialog">
+    <div className="story-sketch-choices">{storySketchChoices.map(topic => <button key={topic} type="button"
+      disabled={session.sketchBlocked} onClick={() => { if (session.insertSketch(source.id, topic)) discuss(); }}>
+      {storySketchLabel(topic)}
+    </button>)}</div>
+  </Dialog>;
+}
+
 export function SketchOptions({ source, session, close, discuss }: Pick<Props, 'source' | 'session' | 'close' | 'discuss'>) {
   const selection = session.sketchSelection;
   const [subject, setSubject] = useState(selection?.subject ?? '');
@@ -81,66 +92,131 @@ export function SketchOptions({ source, session, close, discuss }: Pick<Props, '
   const topic = selection.topic;
   const busy = session.busy('background-analysis');
   const names = session.characterSuggestions(source);
+  const hasDiscussion = session.sketchHasDiscussion(source);
+  const enabled = !busy && !working && !finding && !session.sketchBlocked && hasDiscussion;
+  const append = !session.canUndoChecklistInsertion && !!session.snapshot.drafts.brainstorm;
+  const subjectLabels: Partial<Record<typeof topic, string>> = { main_characters: 'Who?', supporting_cast: 'Who?',
+    relationships: 'Which relationship?', setting: 'Which place or routine?', rules: 'Which rule or limit?', opening: 'Which situation?' };
+  const subjectLabel = subjectLabels[topic] ?? 'Who or what?';
+  const label = source.kind === 'story' && topic !== 'premise' ? storySketchLabel(topic) : storyTopics[topic][0];
   function insert(name: string, text?: string) {
-    if (session.insertSketch(source.id, topic, name, text)) { close(); discuss(); }
+    if (session.insertSketch(source.id, topic, name, text)) discuss();
   }
-  return <Dialog title={`Sketch · ${storyTopics[topic][0]}`} close={close}>
-    <label>Who?<input value={subject} maxLength={100} onChange={event => { operation.current?.abort(); setSubject(event.target.value); setResult(undefined); }} /></label>
+  return <Dialog title={`Sketch · ${label}`} close={close} className="story-sketch-dialog">
+    <label>{subjectLabel}<input value={subject} maxLength={100}
+      placeholder={topic === 'sensory' ? 'Mara, the kitchen at closing, Otis, the ferry in winter…' : undefined}
+      onChange={event => { operation.current?.abort(); setSubject(event.target.value); setResult(undefined); setScope(''); }} /></label>
     <div className="actions">
-      <button type="button" disabled={session.readOnly} onClick={() => insert(subject)}>Use for this sketch</button>
-      <button type="button" disabled={session.readOnly} onClick={() => insert('')}>Use the discussion</button>
+      <button type="button" disabled={session.sketchBlocked} onClick={() => insert(subject)}>{append ? 'Append to draft' : 'Use for this sketch'}</button>
+      <button type="button" disabled={session.sketchBlocked} onClick={() => insert('')}>{append ? 'Append generic sketch' : 'Use the discussion'}</button>
     </div>
     {!!names.length && <div className="story-name-list">{names.map(name => <details key={name.name}><summary>{name.name} · {name.label}</summary>
       {name.quote && <blockquote>{name.quote}</blockquote>}
-      <button type="button" disabled={session.readOnly} onClick={() => insert(name.name)}>Use {name.name}</button>
+      <button type="button" disabled={session.sketchBlocked} onClick={() => insert(name.name)}>{append ? 'Append sketch for' : 'Use'} {name.name}</button>
     </details>)}</div>}
     <div className="actions">
-      <button type="button" disabled={busy || session.readOnly || !source.brainstorm.length} onClick={async () => {
+      <button type="button" disabled={!enabled} onClick={async () => {
         setFinding(true);
         const controller = new AbortController();
         operation.current = controller;
         const found = await session.sketchAnalysis(source.id, 'names', controller.signal);
         setFinding(false);
-        setScope(found ? `${found.heading} · From recent discussion. For older material use Scan discussion.` : '');
+        if (!controller.signal.aborted) setScope(found?.heading ?? 'No current results. You can still use the local sketch.');
       }}>Find more characters</button>
-      <button type="button" disabled={busy || session.readOnly || !source.brainstorm.length} onClick={async () => {
-        const requested = subject;
+      <button type="button" disabled={!enabled} onClick={async () => {
         setWorking(true);
+        setScope('');
+        setResult(undefined);
         const controller = new AbortController();
         operation.current = controller;
-        const result = await session.sketchAnalysis(source.id, { topic, subject: requested }, controller.signal);
+        const tailored = await session.sketchAnalysis(source.id, { topic, subject: subject.trim() }, controller.signal);
         setWorking(false);
         if (controller.signal.aborted) return;
-        setResult(result);
-        setSelected(result?.facets.map((_, index) => index) ?? []);
+        setResult(tailored);
+        setSelected(tailored?.facets.map((_, index) => index) ?? []);
+        if (!tailored) setScope('No current questions. You can still use the local sketch.');
       }}>Tailor with AI</button>
       {(working || finding) && <button type="button" onClick={() => operation.current?.abort()}>Cancel</button>}
     </div>
+    {!hasDiscussion && <p className="muted">Discuss a sketch first to tailor questions or look up names in that discussion.</p>}
     {scope && <p role="status">{scope}</p>}
-    {result?.facets.length ? <fieldset>
+    {result?.facets.length && result.current() ? <fieldset>
       <legend>{result.heading}</legend>
       {result.facets.map((row, index) => <label className="check" key={row.prompt}><input type="checkbox" checked={selected.includes(index)}
         onChange={event => setSelected(event.target.checked ? [...selected, index] : selected.filter(item => item !== index))} />
         <span><strong>{row.label}</strong><br />{row.prompt}</span></label>)}
-      <button type="button" className="primary" disabled={!selected.length} onClick={() =>
-        insert(subject, result.facets.filter((_, index) => selected.includes(index)).map(row => row.prompt).join('\n\n'))}>Use selected</button>
+      <button type="button" className="primary" disabled={!selected.length || session.sketchBlocked} onClick={() => {
+        if (!result.current()) { setResult(undefined); setScope('The discussion changed. Tailor a fresh sketch or use the local starter.'); return; }
+        const questions = result.facets.filter((_, index) => selected.includes(index)).map(row => row.prompt).join('\n\n');
+        const focus = subject.trim();
+        insert(subject, focus && !questions.includes(focus) ? `About ${focus}:\n\n${questions}` : questions);
+      }}>{append ? 'Append selected questions' : 'Use selected'}</button>
     </fieldset> : null}
   </Dialog>;
 }
+
+export function SketchPassageActions({ source, session, message, open }: Pick<Props, 'source' | 'session' | 'open'> & { message: Message }) {
+  const captured = useRef<string>(undefined);
+  if (!sketchReplyAuthor(source, message)) return null;
+  function selectedText() {
+    const selection = window.getSelection();
+    const text = document.getElementById(`discussion-text-${message.id}`);
+    if (selection?.rangeCount !== 1 || selection.isCollapsed || !text) return;
+    const range = selection.getRangeAt(0);
+    if (text.contains(range.startContainer) && text.contains(range.endContainer)) return range.toString();
+  }
+  return <div className="actions">
+    <button type="button" className="preparation-link" disabled={session.readOnly}
+      onPointerDown={() => { captured.current = selectedText(); }} onPointerCancel={() => { captured.current = undefined; }}
+      onClick={event => {
+        const seed = selectedText() ?? (event.detail && window.getSelection()?.isCollapsed ? captured.current : undefined);
+        captured.current = undefined;
+        open({ kind: 'save-sketch', message, seed: seed || undefined });
+      }}>Save to Background</button>
+    {source.receipts.filter(receipt => sketchReceiptMatches(receipt, message)).map(receipt => {
+      const part = source.background?.find(part => part.id === receipt.object);
+      if (!part || receipt.proposal.kind !== 'background-supplement') return null;
+      return <div className="background-save-receipt" key={receipt.id}>
+        <small>Saved to Background · {receipt.proposal.title ?? part.title}</small>
+        <button type="button" disabled={session.readOnly || part.revision !== receipt.backgroundUndo?.revision}
+          aria-label={`Undo Background save · ${receipt.proposal.title ?? part.title}`}
+          onClick={() => void session.undo(receipt)}>Undo Background save</button>
+      </div>;
+    })}
+  </div>;
+}
+
 export function SketchSupplement({ source, session, message, seed, close }: Pick<Props, 'source' | 'session' | 'close'> & { message: Message; seed?: string }) {
+  const [author] = useState(() => sketchReplyAuthor(source, message));
   const [title, setTitle] = useState('Discussion sketch');
-  const [text, setText] = useState(seed || message.text);
+  const [text, setText] = useState(seed ?? message.text);
   const [saving, setSaving] = useState(false);
-  return <Dialog title="Save to Background" className="preparation-sheet" close={() => { if (!saving) close(); }}>
+  const [failed, setFailed] = useState(false);
+  const pending = useRef(false);
+  const current = source.brainstorm.find(row => row.id === message.id);
+  const currentAuthor = current && sketchReplyAuthor(source, current);
+  const stale = !current || !sameSpan(discussionSpan(message), current) || !author || !currentAuthor || !sameSpan(discussionSpan(author), currentAuthor);
+  const duplicate = source.background?.some(part => detailKey(part.text) === detailKey(text));
+  const overlong = text.length > 24_000;
+  const blocked = saving || session.readOnly || stale || duplicate || overlong || !title.trim() || !text.trim();
+  return <Dialog title="Save to Background" className="preparation-sheet" close={() => { if (!pending.current) close(); }}>
     <form className="preparation-body note-form" onSubmit={async event => {
       event.preventDefault();
+      if (pending.current || blocked) return;
+      pending.current = true;
       setSaving(true);
-      if (await session.saveSketch(source.id, message, title, text)) close();
-      else setSaving(false);
+      setFailed(false);
+      if (await session.saveSketch(source.id, message, title, text, author)) close();
+      else { pending.current = false; setSaving(false); setFailed(true); }
     }}>
+      <small>{seed === undefined ? 'Whole reply' : 'Selected text'}{source.kind === 'story' && message.anchor ? ` · ${anchorText(message.anchor, source)}` : ''}</small>
       <label>Passage title<input name="title" value={title} maxLength={120} onChange={event => setTitle(event.target.value)} /></label>
       <label>Passage<textarea name="passage" value={text} rows={10} maxLength={24_000} onChange={event => setText(event.target.value)} /></label>
-      <button className="primary" type="submit" disabled={saving || session.readOnly || !title.trim() || !text.trim()}>Save passage</button>
+      {stale ? <p role="status">This reply changed. Open Save to Background from the current reply to review it again.</p>
+        : duplicate ? <p role="status">This passage is already in Background.</p>
+        : overlong ? <p role="status">Shorten the passage to 24,000 characters or select a smaller excerpt.</p>
+        : failed ? <p role="status">The passage could not be saved. Your edits are still here.</p> : null}
+      <button className="primary" type="submit" disabled={blocked}>Save passage</button>
     </form>
   </Dialog>;
 }

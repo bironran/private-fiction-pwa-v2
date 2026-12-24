@@ -7,12 +7,15 @@ export const storyTopics = {
   relationships: ['Relationships', 'a relationship at the start of the story'],
   supporting_cast: ['Supporting cast', 'the supporting cast'],
   setting: ['Places & routines', 'a place or daily routine'],
+  sensory: ['Sensory details', 'recognizable physical details and how they change with activity, familiarity or conditions'],
   rules: ['Rules & limits', 'an important rule, cost or exception'],
   opening: ['Opening situation', 'the situation in the first scene'],
 } as const;
 
 export type StoryTopic = keyof typeof storyTopics;
 export const topicOrder = Object.keys(storyTopics) as StoryTopic[];
+
+export const materialTopicGuidance = 'Mark sensory only when the discussion develops a concrete physical or sensory detail, even for one subject or alongside other topics. A bare name, generic adjective or question alone is insufficient.';
 
 export function readTopics(value: unknown): StoryTopic[] {
   if (!Array.isArray(value)) return [];

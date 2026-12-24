@@ -2,13 +2,13 @@ import { effectiveNarrativeStyle, narrativeStyleGuidance, supportsNarrativeStyle
 
 // Situations worth exploring in conversation. Leave sentence-level choices to the writer.
 const angles: Partial<Record<(typeof narrativeTechniques)[number]['id'], string>> = {
-  'habit-of-attention': 'what they notice first',
+  'habit-of-attention': 'what they notice first or would notice had changed',
   'inner-voice': 'a private association if allowed',
-  'life-around-the-scene': 'nearby activity',
+  'life-around-the-scene': 'nearby activity or a physical detail that changes what someone can hear or do',
   blocking: 'who is within earshot or reach',
   subtext: 'a line with two meanings',
   status: 'who gets a say',
-  'speaking-voice': 'a voice shaped by its listener',
+  'speaking-voice': 'how a voice sounds and how its wording changes with its listener',
   aftermath: 'a changed routine',
   'care-in-action': 'a small act of care',
   'changed-repetition': 'a gesture used differently',
