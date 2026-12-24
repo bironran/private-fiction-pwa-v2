@@ -314,7 +314,7 @@ export function AIConnection({ connection, disabled, showHelp = false, allowRemo
       <label>Maximum parallel analysis requests<input name="parallel-analysis" type="number" min={1} max={maxParallelAnalysis} step={1}
         placeholder={String(defaultParallelAnalysis)} value={draft.parallelAnalysis} aria-describedby={`${helpId}-parallel`}
         onChange={event => update({ parallelAnalysis: event.target.value })} /></label>
-      <small id={`${helpId}-parallel`} className="muted">Defaults to {defaultParallelAnalysis}. Use 1 to send Background and Source Preparation requests one at a time.</small>
+      <small id={`${helpId}-parallel`} className="muted">Defaults to {defaultParallelAnalysis}. Use 1 to send Background, Source Preparation and Organize notes requests one at a time.</small>
     </details>
     {connection.parameterError && <small className="warning" role="status">{connection.parameterError}</small>}
     {custom && connection.endpoint && <div className="custom-endpoint">

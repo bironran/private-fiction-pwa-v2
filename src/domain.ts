@@ -1,3 +1,4 @@
+import type { StoryTopic } from './storyBuilderTopics';
 import { acceptedPlanning, eligiblePlanning, planningWitness, type Coverage, type DetailReview, type DiscussionSpan, type PlanningAction, type ReviewRange } from './planning';
 import type { UsageSummary } from './usageSummary';
 import { remapIdeaTiming, remapTimingLink, resolveSceneLink, sceneAt, type IdeaActivation, type IdeaSwap, type IdeaTiming, type Replacement, type ProposalTiming, type ConditionDecision } from './ideaTiming';
@@ -157,10 +158,12 @@ export interface Message {
   rewriteDirections?: string;
   detailReview?: DetailReview;
   coverage?: Coverage;
+  topicsDiscussed?: StoryTopic[];
   discussionSource?: 'brief' | 'adaptation' | 'scene';
 }
 export interface Receipt { id: string; proposal: Proposal; selection: 'accepted' | 'rejected'; object?: string; text?: string; previous?: Idea; source?: string; document?: { before: string; after: string }
   reviewFrom?: DiscussionSpan[];
+  factBefore?: Fact;
   backgroundUndo?: { revision: string; section?: BriefSection; correction?: BackgroundBrief['corrections'][number]; span?: { start: number; end: number } };
 }
 export interface Direction { id: string; text: string; consumed?: string }
@@ -190,6 +193,7 @@ export interface Source {
   receipts: Receipt[];
   directions: Direction[];
   opening: string;
+  topicOverrides?: Partial<Record<StoryTopic, boolean>>;
   released: string[];
   rootSceneTitle?: string;
   plannedScenes?: PlannedScene[];
@@ -207,8 +211,15 @@ export function usesSceneAuthority(source: Source) {
     source.receipts.some(receipt => extended(receipt.proposal));
 }
 
+export function usesStoryBuilderAuthority(source: Source) {
+  return Boolean(source.topicOverrides || source.brainstorm.some(message => message.topicsDiscussed?.length ||
+    (message.planning?.kind === 'setup' && message.planning.reviewAuthority) ||
+    message.detailReview?.rows.some(row => row.suggested)) ||
+    source.receipts.some(({ proposal, factBefore }) => factBefore || proposal.kind === 'background-supplement' && proposal.title));
+}
+
 export function usesPlanningAuthority(source: Source) {
-  return [...source.writing, ...source.brainstorm].some(message => message.planning || message.rewriteDirections ||
+  return usesStoryBuilderAuthority(source) || [...source.writing, ...source.brainstorm].some(message => message.planning || message.rewriteDirections ||
     message.detailReview || message.coverage || message.proposals?.some(item => 'whole' in item && item.whole)) ||
     source.receipts.some(({ proposal, reviewFrom }) => reviewFrom || 'whole' in proposal && proposal.whole);
 }
@@ -525,7 +536,7 @@ export function remapSourceIds(source: Omit<Source, 'id'>, assign = storyIdRemap
       messages: source.discussionRetirements.messages.map(assign), posts: source.discussionRetirements.posts.map(assign),
     } }),
     receipts: source.receipts.map(receipt => ({ ...receipt, id: assign(receipt.id), object: optional(receipt.object),
-      source: optional(receipt.source), reviewFrom: receipt.reviewFrom?.map(span => ({
+      source: optional(receipt.source), factBefore: receipt.factBefore && { ...receipt.factBefore, id: assign(receipt.factBefore.id), suppressesId: optional(receipt.factBefore.suppressesId) }, reviewFrom: receipt.reviewFrom?.map(span => ({
         ...span, message: assign(span.message), revision: optional(span.revision),
       })), backgroundUndo: receipt.backgroundUndo && {
         ...receipt.backgroundUndo, revision: assign(receipt.backgroundUndo.revision),

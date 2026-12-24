@@ -73,6 +73,7 @@ export function PrepareStory({ source, session, close, edit, discuss, ideas, sug
       <PreparationRow icon="book" title="Background & reference" status={`Optional · ${backgroundStatus(source, session)}`}
         action={() => edit({ kind: 'references' })} />
       <PreparationRow icon="conversation" title="Discuss with Coauthor" status={summary.count ? `${summary.count} saved discussion messages` : 'Explore your premise'} action={discuss} />
+      <PreparationRow icon="conversation" title="Story checklist" status="Optional · Discuss any topic" action={() => edit({ kind: 'story-checklist' })} />
       <PreparationRow icon="users" title="POV & agency" status={agreementStatus(source)} action={() => edit({ kind: 'partnership' })} />
       <PreparationRow icon="pencil" title="Narrative style" status={narrativeStyleLabel(source.narrativeStyle)} action={() => setEditingStyle(true)} />
       <h3 className="eyebrow">Foundation &amp; opening</h3>
@@ -84,6 +85,7 @@ export function PrepareStory({ source, session, close, edit, discuss, ideas, sug
       <PreparationRow icon="bulb" title="Starting ideas" status={`Optional · ${source.ideas.length} saved`} action={ideas} />
       <PreparationRow icon="conversation" title="Discussion summary" status={summary.label} action={() => edit({ kind: 'discussion-summary' })} />
       <PreparationRow icon="users" title="Coauthor" status={coauthorStatus(source)} action={() => edit({ kind: 'personality' })} />
+      <PreparationRow icon="book" title="Organize notes" status={session.notesStatus(source)} action={() => edit({ kind: 'organize-notes' })} />
     </div>
     <footer className="preparation-footer">
       <button type="button" className="primary" onClick={review}>Review &amp; create story</button>
@@ -173,7 +175,7 @@ export function ReviewStory({ source, session, close, edit: drill, draft, change
           : <p role="status">Creation will use the saved version. Your edits will stay with the generator.</p>}
       </section>}
       <h3 className="eyebrow">Additional material</h3>
-      <PreparationRow icon="book" title="Remembered details" status={`${source.facts.length} saved · ${pendingDetails} to review`}
+      <PreparationRow icon="book" title="Remembered details" status={`${source.facts.filter(fact => fact.text && !fact.legacy).length} saved · ${pendingDetails} to review`}
         action={() => edit({ kind: 'remembered-review' })} />
       <PreparationRow icon="book" title="Background & Brief" status={options.background ? background : `Excluded from the copy · ${background}`}
         label="Review" include={include('background', 'Include background and its accepted brief')} action={() => edit({ kind: 'references' })} />
@@ -188,6 +190,7 @@ export function ReviewStory({ source, session, close, edit: drill, draft, change
         {summary.accepted.length > 0 && <p className="preparation-note">{summary.accepted.length} accepted {summary.accepted.length === 1 ? 'summary' : 'summaries'}
           {options.summaries ? ' included' : ' excluded'}</p>}
       </div>
+      <PreparationRow icon="book" title="Organize notes" status={session.notesStatus(source)} action={() => edit({ kind: 'organize-notes' })} />
     </form>
     <footer className="preparation-footer">
       <small className={error || conflict || changed || session.readOnly || summary.warning ? 'warning' : undefined}

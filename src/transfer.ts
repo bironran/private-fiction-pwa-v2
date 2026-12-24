@@ -1,11 +1,12 @@
+import { topicOrder } from './storyBuilderTopics';
 import { remapSceneObservation, remapSceneSummary, resolveScenes, retainedSceneObservation, sceneBasis } from './scenes';
 import { resolveBackgroundReference } from './background';
-import { acceptedPlanning } from './planning';
+import { acceptedPlanning, detailReviewLimit } from './planning';
 import { makeVault, unlockVault, VaultCipher } from './crypto';
 import { decodeHeader, decodeRecord, encodeHeader, encodeRecord, type WireEnvelope, type WireHeader } from './recordWire';
 import { unzipSync } from 'fflate';
 import { z } from 'zod';
-import { compatibleBatches, conversationModes, currentSummaryRevision, foundationFields, id, ideaModes, ideaScopes, initialGlobals, memoryAdditions, memoryEvent, newSource, remapSourceIds, retainedConversation, storyIdRemapper, usesDiscussionAuthority, usesPlanningAuthority, usesSceneAuthority, type Derived, type IdeaType, type Source, type Voice } from './domain';
+import { compatibleBatches, conversationModes, currentSummaryRevision, foundationFields, id, ideaModes, ideaScopes, initialGlobals, memoryAdditions, memoryEvent, newSource, remapSourceIds, retainedConversation, storyIdRemapper, usesDiscussionAuthority, usesPlanningAuthority, usesSceneAuthority, usesStoryBuilderAuthority, type Derived, type IdeaType, type Source, type Voice } from './domain';
 
 z.config({ jitless: true });
 
@@ -60,7 +61,7 @@ const proposal = z.discriminatedUnion('kind', [
   z.object({ id: tag, kind: z.literal('opening'), text, before: text, whole: z.literal(true).optional() }),
   z.object({ id: tag, kind: z.literal('fact'), text }),
   z.object({ id: tag, kind: z.literal('next'), text }),
-  backgroundChange.extend({ kind: z.literal('background-supplement') }),
+  backgroundChange.extend({ kind: z.literal('background-supplement'), title: z.string().min(1).max(120).optional() }),
   backgroundChange.extend({ kind: z.literal('background-replace'), target: tag, revision: tag, before: text }),
   backgroundChange.extend({ kind: z.literal('background-brief'), target: tag, brief: tag, before: text, references: z.array(backgroundReferenceSchema).max(32) }),
 ]);
@@ -68,7 +69,7 @@ const discourseRef = z.object({ message: tag, revision: tag.optional(), proposal
 const planning = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('ordinary') }),
   z.object({ kind: z.literal('setup'), scope: z.enum(['foundation', 'opening', 'both']), origin: discourseRef.optional(),
-    directions: z.string().max(2000).optional(), keepWords: z.string().max(240).optional() }),
+    directions: z.string().max(2000).optional(), keepWords: z.string().max(240).optional(), reviewAuthority: z.string().max(256).optional() }),
   z.object({ kind: z.literal('proposal-discussion'), origin: discourseRef, directions: z.string().max(2000).optional() }),
 ]);
 const discussionSpan = z.object({ message: tag, revision: tag.optional(), witness: tag,
@@ -77,7 +78,7 @@ const reviewCoverage = z.object({ direct: z.array(discussionSpan), via: z.array(
   copied: z.literal(true).optional() });
 const reviewRange = z.object({ first: tag, last: tag, start: z.number().int().nonnegative().optional(), end: z.number().int().positive().optional() });
 const detailReview = z.object({ basis: z.string().max(256), partial: z.literal(true).optional(), reviewSummaryEdit: z.literal(true).optional(),
-  rows: z.array(z.object({ id: tag, text: z.string().min(1).max(1200), from: z.array(discussionSpan).min(1).max(4), compare: tag.optional(), wordingCheck: z.literal(true).optional() })).max(16)
+  rows: z.array(z.object({ id: tag, text: z.string().min(1).max(1200), from: z.array(discussionSpan).min(1).max(4), compare: tag.optional(), wordingCheck: z.literal(true).optional(), suggested: z.literal(true).optional() })).max(detailReviewLimit)
     .refine(rows => new Set(rows.map(row => row.id)).size === rows.length),
 });
 const message = z.object({ id: tag, kind: z.enum(['author', 'partner', 'epoch', 'summary', 'imported']), text, at: z.number(),
@@ -85,6 +86,7 @@ const message = z.object({ id: tag, kind: z.enum(['author', 'partner', 'epoch', 
   undoneIdeas: z.array(ideaProposal).optional(), idea: tag.optional(), revision: text.optional(), replyTo: tag.optional(), turnId: tag.optional(),
   planning: planning.optional(), rewriteDirections: z.string().max(2000).optional(),
   detailReview: detailReview.optional(), coverage: reviewCoverage.optional(),
+  topicsDiscussed: z.array(z.enum(topicOrder)).max(topicOrder.length).optional(),
   discussionSource: z.enum(['brief', 'adaptation', 'scene']).optional() });
 const sceneCut = z.object({ id: tag, ref: z.string().regex(/^(?:s\d+)?p\d+$/u).max(20).optional(),
   position: scenePosition, title: z.string().max(100).optional(), previousTitle: z.string().max(100).optional(),
@@ -98,6 +100,7 @@ const sceneObservation = z.object({ id: tag, version: tag, predecessor: tag.opti
   item.proposals.every(cut => cut.position.version === item.version)) &&
   (item.assessment !== 'pending' || !item.cuts.length && (item.proposals?.length ?? 0) >= 2));
 const sceneSummary = z.object({ id: tag, basis: z.object({ start: scenePosition, end: scenePosition, versions: z.array(tag) }), text: z.string().max(1200), title: z.string().max(100).optional() });
+const factSchema = z.object({ id: tag, text, suppresses: text.optional(), suppressesId: tag.optional(), legacy: z.boolean().optional() });
 const transferSchema = z.object({
   sceneSummaryEdits: z.array(sceneSummary).optional(),
   sceneMarks: z.array(sceneMark).optional(),
@@ -116,12 +119,13 @@ const transferSchema = z.object({
     personality: z.object({ active: tag, definitions: z.record(tag, z.object({ name: tag, description: text })) }),
     participation: z.object({ conversation: z.enum(conversationModes), ideas: z.enum(ideaModes) }).optional(),
   }),
-  facts: z.array(z.object({ id: tag, text, suppresses: text.optional(), suppressesId: tag.optional(), legacy: z.boolean().optional() })),
+  facts: z.array(factSchema),
+  topicOverrides: z.partialRecord(z.enum(topicOrder), z.boolean()).optional(),
   turns: z.array(z.object({ id: tag, version: tag, input: text, prose: text, pov: tag.or(z.literal('')), mode,
     discussion: tag.optional(), generated: z.literal(true).optional() })),
   ideas: z.array(idea), writing: z.array(message), brainstorm: z.array(message),
   discussionRetirements: z.object({ messages: z.array(tag), posts: z.array(tag) }).optional(),
-  receipts: z.array(z.object({ id: tag, proposal, selection: z.enum(['accepted', 'rejected']), object: tag.optional(), text: text.optional(), previous: idea.optional(), source: tag.optional(), reviewFrom: z.array(discussionSpan).max(4).optional(), document: z.object({ before: text, after: text }).optional(),
+  receipts: z.array(z.object({ id: tag, proposal, selection: z.enum(['accepted', 'rejected']), object: tag.optional(), text: text.optional(), previous: idea.optional(), source: tag.optional(), factBefore: factSchema.optional(), reviewFrom: z.array(discussionSpan).max(4).optional(), document: z.object({ before: text, after: text }).optional(),
     backgroundUndo: z.object({ revision: tag, section: backgroundSectionSchema.optional(), correction: backgroundCorrectionSchema.optional(),
       span: z.object({ start: z.number().int().nonnegative(), end: z.number().int().nonnegative() }).optional() }).optional() })),
   directions: z.array(z.object({ id: tag, text, consumed: tag.optional() })),
@@ -277,12 +281,12 @@ function planningPortable({ source, derived }: PortableStory) {
 }
 
 export function encodeTransfer(story: PortableStory, secrets: (string | undefined)[] = []) {
-  return encode({ format: 'private-fiction-v2-story', version: planningPortable(story) ? 4 : usesDiscussionAuthority(story.source) ? 3 : expandedStory(story) ? 2 : 1,
+  return encode({ format: 'private-fiction-v2-story', version: usesStoryBuilderAuthority(story.source) ? 5 : planningPortable(story) ? 4 : usesDiscussionAuthority(story.source) ? 3 : expandedStory(story) ? 2 : 1,
     story: jsonStory(story) }, secrets);
 }
 
 export function encodeLibrary(stories: PortableStory[], secrets: (string | undefined)[] = []) {
-  return encode({ format: 'private-fiction-v2-library', version: stories.some(planningPortable) ? 4 : stories.some(({ source }) => usesDiscussionAuthority(source)) ? 3 : stories.some(expandedStory) ? 2 : 1,
+  return encode({ format: 'private-fiction-v2-library', version: stories.some(({ source }) => usesStoryBuilderAuthority(source)) ? 5 : stories.some(planningPortable) ? 4 : stories.some(({ source }) => usesDiscussionAuthority(source)) ? 3 : stories.some(expandedStory) ? 2 : 1,
     stories: stories.map(jsonStory) }, secrets);
 }
 
@@ -402,7 +406,7 @@ export class BackupPassphraseRequired extends Error {}
 export async function encodeBackup(stories: PortableStory[], password: string, secrets: (string | undefined)[] = []) {
   if (!password) throw new BackupPassphraseRequired('Enter a backup passphrase');
   if (!stories.length || stories.length > 250) throw new Error('The backup supports 1 to 250 stories and projects');
-  const version = stories.some(planningPortable) ? 7 : stories.some(({ source }) => usesDiscussionAuthority(source)) ? 6 : stories.some(({ source }) => source.narrativeStyle !== undefined) ? 5
+  const version = stories.some(({ source }) => usesStoryBuilderAuthority(source)) ? 8 : stories.some(planningPortable) ? 7 : stories.some(({ source }) => usesDiscussionAuthority(source)) ? 6 : stories.some(({ source }) => source.narrativeStyle !== undefined) ? 5
     : stories.some(expandedStory) ? 4 : stories.some(({ source }) => source.writingInstructions !== undefined) ? 3 : 2;
   const content = JSON.parse(encode({ format: backupFormat, version, stories: stories.map(story => snapshotStory(story)) }, secrets));
   const { header, root } = await makeVault(password);
@@ -422,7 +426,7 @@ export async function decodeTransfer(file: Blob, password?: string): Promise<Tra
   let envelope = obj(JSON.parse(decoder.decode(bytes)));
   if (envelope.format === backupFormat) {
     const version = envelope.version;
-    if (version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5 && version !== 6 && version !== 7) throw new Error('This file is not a supported encrypted backup');
+    if (version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5 && version !== 6 && version !== 7 && version !== 8) throw new Error('This file is not a supported encrypted backup');
     if (!password) throw new BackupPassphraseRequired('Enter the backup passphrase');
     const header = decodeHeader(envelope.header as WireHeader);
     const cipher = new VaultCipher(header.vault, await unlockVault(password, header));
@@ -435,7 +439,7 @@ export async function decodeTransfer(file: Blob, password?: string): Promise<Tra
       return result.data.stories.map(restoreStory);
     }
   }
-  if (envelope.version !== 1 && envelope.version !== 2 && envelope.version !== 3 && envelope.version !== 4) throw new Error('This file is not a supported story export');
+  if (envelope.version !== 1 && envelope.version !== 2 && envelope.version !== 3 && envelope.version !== 4 && envelope.version !== 5) throw new Error('This file is not a supported story export');
   const stories = envelope.format === 'private-fiction-v2-story' ? [envelope.story]
     : envelope.format === 'private-fiction-v2-library' && Array.isArray(envelope.stories) ? envelope.stories : [];
   if (!stories.length || stories.length > 250) throw new Error('The export contains no supported stories or exceeds the import limit');
