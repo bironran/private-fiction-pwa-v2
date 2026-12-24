@@ -1,5 +1,5 @@
 import { documentCard, generatorSummary, storyTools } from './storyTools';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 
 const password = 'synthetic story preparation vault';
@@ -149,6 +149,171 @@ test('Story Builder welcome', async ({ page }, info) => {
   await expect(input).toHaveAttribute('placeholder', 'Explore. Ordinary ideas save automatically. Accept a summary for Writing…');
   await expect(heading).toHaveCount(0);
   expect(calls).toBe(1);
+});
+
+function welcomeLayout(pane: ReturnType<Page['getByRole']>) {
+  return pane.evaluate(node => {
+    const edges = (element: Element) => {
+      const { left, right, top, bottom } = element.getBoundingClientRect();
+      return { left, right, top, bottom };
+    };
+    const bounds = (selector: string) => edges(node.querySelector(selector)!);
+    const viewport = window.visualViewport!;
+    const tools = node.closest('.workspace')!.querySelector(
+      node.closest('.project-narrow') ? '.story-tools-trigger' : '.story-tools-tab',
+    )!;
+    const labels = [...node.querySelectorAll('.pane-heading h2, .pane-heading .eyebrow'), tools];
+    return {
+      viewport: {
+        left: viewport.offsetLeft, right: viewport.offsetLeft + viewport.width,
+        top: viewport.offsetTop, bottom: viewport.offsetTop + viewport.height,
+      },
+      workspace: edges(node.closest('.workspace')!),
+      pane: edges(node),
+      heading: bounds('.pane-heading'),
+      tools: edges(tools),
+      labels: labels.map(label => ({ text: label.textContent, clipped: label.scrollWidth > label.clientWidth })),
+      reading: bounds('.reading'),
+      scrollTop: node.querySelector('.reading')!.scrollTop,
+      welcomeActions: Array.from(node.querySelectorAll('.generator-welcome-actions button'), edges),
+      composer: bounds('.composer'),
+      input: bounds('.composer-input'),
+      actions: bounds('.composer-actions'),
+      submit: bounds('.composer .submit'),
+    };
+  });
+}
+
+test('Story Builder welcome fits compact viewports before scrolling', async ({ page }, info) => {
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1:4197\/)/u, route => route.abort());
+  await page.setViewportSize({ width: 360, height: 640 });
+  await vault(page);
+  await create(page, 'A tower below the tide', 'generator');
+  const pane = page.getByRole('region', { name: 'Brainstorm Coauthor' });
+  await expect(pane.getByRole('heading', { name: 'What’s the story so far?' })).toBeVisible();
+
+  const measurements = [];
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme });
+    for (const [width, height] of [[360, 640], [320, 480], [320, 568], [375, 667], [390, 844], [844, 390], [1280, 520], [1280, 860]]) {
+      await page.setViewportSize({ width, height });
+      await expect(page.locator(width <= 760 ? '.project-narrow' : '.project-docked')).toBeVisible();
+      await expect(page.locator('.app-header')).toBeVisible();
+      await expect(pane.locator('.pane-heading')).toBeVisible();
+      await expect(page.locator('html')).toHaveAttribute('data-keyboard', 'closed');
+      const layout = await welcomeLayout(pane);
+      measurements.push({ width, height, colorScheme, ...layout });
+      const context = `${width} × ${height}, ${colorScheme}`;
+      const { viewport, workspace, heading, tools, reading, scrollTop, welcomeActions, composer, input, actions, submit } = layout;
+      const { left, right } = layout.pane;
+      expect.soft(left, `${context}: pane left`).toBeGreaterThanOrEqual(Math.max(workspace.left, viewport.left));
+      expect.soft(right, `${context}: pane right`).toBeLessThanOrEqual(Math.min(workspace.right, viewport.right));
+      expect.soft(heading.right, `${context}: pane heading right`).toBeLessThanOrEqual(Math.min(right, viewport.right));
+      expect.soft(tools.left, `${context}: Story tools left`).toBeGreaterThanOrEqual(viewport.left);
+      expect.soft(tools.right, `${context}: Story tools right`).toBeLessThanOrEqual(viewport.right);
+      expect.soft(layout.labels.filter(label => label.clipped), `${context}: clipped labels`).toEqual([]);
+      expect.soft(input.left - Math.max(composer.left, viewport.left), `${context}: left draft gutter`).toBeGreaterThanOrEqual(14);
+      expect.soft(Math.min(composer.right, viewport.right) - Math.max(input.right, submit.right), `${context}: right composer gutter`).toBeGreaterThanOrEqual(14);
+      expect.soft(input.top, `${context}: draft top`).toBeGreaterThanOrEqual(Math.max(composer.top, viewport.top));
+      expect.soft(input.bottom, `${context}: draft bottom`).toBeLessThanOrEqual(Math.min(composer.bottom, viewport.bottom));
+      expect.soft(actions.bottom, `${context}: action row bottom`).toBeLessThanOrEqual(Math.min(composer.bottom, viewport.bottom));
+      expect.soft(submit.bottom, `${context}: Discuss bottom`).toBeLessThanOrEqual(Math.min(actions.bottom, viewport.bottom));
+      if (width <= 760) {
+        expect.soft(tools.right, `${context}: Story tools fits its heading`).toBeLessThanOrEqual(heading.right);
+        for (const target of [tools, submit, ...welcomeActions]) {
+          expect.soft(target.bottom - target.top, `${context}: touch target height`).toBeGreaterThanOrEqual(44);
+        }
+      }
+      if (width === 360 || width === 375 || width === 390) {
+        expect.soft(scrollTop, `${context}: welcome reading starts at the top`).toBe(0);
+        for (const action of welcomeActions) {
+          expect.soft(action.top, `${context}: welcome action top`).toBeGreaterThanOrEqual(Math.max(reading.top, viewport.top));
+          expect.soft(Math.min(reading.bottom, composer.top, viewport.bottom) - action.bottom, `${context}: welcome clearance`).toBeGreaterThan(0);
+        }
+      }
+      if (width === 360 || width === 844 || height === 480) {
+        await page.screenshot({ path: info.outputPath(`compact-${width}x${height}-${colorScheme}.png`) });
+      }
+    }
+  }
+  await writeFile(info.outputPath('layout.json'), JSON.stringify(measurements, null, 2));
+});
+
+test.describe('Story Builder touch layout', () => {
+  test.use({ viewport: { width: 320, height: 480 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+
+  test('welcome actions stay usable and the first draft survives rotation and submission', async ({ page, context }, info) => {
+    const reply = 'The tower could mark a harbor that disappeared at high tide.';
+    const requests: string[] = [];
+    await page.route(/^https?:\/\/(?!127\.0\.0\.1:4197\/)/u, route => {
+      if (route.request().url() !== 'https://api.venice.ai/api/v1/chat/completions') return route.abort();
+      requests.push(route.request().postData() ?? '');
+      return route.fulfill({ json: { choices: [{ message: { content: JSON.stringify({ reply }) }, finish_reason: 'stop' }] } });
+    });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await vault(page, true);
+    await create(page, 'A harbor out of sight', 'generator');
+    const pane = page.getByRole('region', { name: 'Brainstorm Coauthor' });
+    const reading = pane.locator('.reading');
+    const input = pane.getByRole('textbox', { name: 'Brainstorm draft' });
+    const submit = pane.getByRole('button', { name: 'Discuss', exact: true });
+    const importBackground = reading.getByRole('button', { name: 'Import background · Optional' });
+    const sketch = reading.getByRole('button', { name: 'Sketch a premise' });
+
+    await expect(importBackground).toBeVisible();
+    const portrait = await geometry(page);
+    await importBackground.scrollIntoViewIfNeeded();
+    await expect(importBackground).toBeInViewport({ ratio: 1 });
+    await importBackground.tap();
+    const hub = dialog(page, 'Background & reference');
+    await hub.getByRole('button', { name: 'Back', exact: true }).tap();
+    await expect(hub).toBeHidden();
+    expect(await geometry(page)).toEqual(portrait);
+
+    await input.fill(draft);
+    await expect(submit).toBeEnabled();
+    expect(await geometry(page)).toEqual(portrait);
+    await sketch.evaluate(element => element.scrollIntoView({ block: 'center' }));
+    await expect(sketch).toBeInViewport({ ratio: 1 });
+    expect(await reading.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+    await sketch.tap();
+    await expect(input).toHaveValue(new RegExp(`^${draft}\\n\\nSketch the heart of this story`));
+    expect(await geometry(page)).toEqual(portrait);
+    await pane.getByRole('button', { name: 'Undo sketch insertion' }).tap();
+    await expect(input).toHaveValue(draft);
+    expect(await geometry(page)).toEqual(portrait);
+    expect(requests).toEqual([]);
+
+    await input.blur();
+    await page.setViewportSize({ width: 844, height: 390 });
+    await expect(page.locator('.project-docked')).toBeVisible();
+    await expect(page.locator('.app-header')).toBeVisible();
+    await expect(page.locator('html')).toHaveAttribute('data-keyboard', 'closed');
+    await expect(input).toHaveValue(draft);
+    await expect(submit).toBeEnabled();
+    const safeArea = 21;
+    const cdp = await context.newCDPSession(page);
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { bottom: safeArea } });
+    await page.keyboard.press('Tab');
+    await submit.focus();
+    const landscape = await geometry(page);
+    const { viewport, actions, submit: submitBounds } = await welcomeLayout(pane);
+    const outline = await submit.evaluate(element => {
+      const style = getComputedStyle(element);
+      return parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+    });
+    await writeFile(info.outputPath('landscape.json'), JSON.stringify({ safeArea, viewport, actions, submit: submitBounds, outline }, null, 2));
+    expect(outline).toBeGreaterThan(0);
+    expect(actions.bottom).toBeLessThanOrEqual(viewport.bottom - safeArea);
+    expect(submitBounds.bottom + outline).toBeLessThanOrEqual(viewport.bottom - safeArea);
+    await page.screenshot({ path: info.outputPath('landscape-safe-area-focus.png') });
+    await submit.tap();
+    await expect(reading.getByText(reply, { exact: true })).toBeVisible();
+    await expect(sketch).toHaveCount(0);
+    expect(await geometry(page)).toEqual(landscape);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toContain(draft);
+  });
 });
 
 test('preparation keeps generator discussion direct and review keeps copy choices through an explicit summary retry', async ({ page }, info) => {

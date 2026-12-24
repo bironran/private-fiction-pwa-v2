@@ -195,6 +195,9 @@ summary::-webkit-details-marker { display: none; }
   .generator-welcome { margin-block-start: 8px; }
   .generator-welcome h2 { font-size: 26px; }
 }
+@media (max-width: 760px) and (max-height: 660px) {
+  .generator-welcome { gap: 12px; }
+}
 .turn { padding-bottom: 1.3rem; scroll-margin-top: 12px; }
 .turn + .turn { border-top: 1px solid var(--border); padding-top: .55rem; }
 .turn-header { min-height: 40px; display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--muted); font-size: .79rem; }
@@ -409,7 +412,14 @@ dialog p { overflow-wrap: anywhere; white-space: pre-wrap; }
   .composer-actions .submit { width: min(186px, 61%); }
 }
 @media (max-height: 590px) and (min-width: 761px) {
-  :root { --header: 54px; --heading: 42px; --dock: 158px; --composer-input: 55px; --dock-pad: 7px; }
+  :root {
+    --header: 54px;
+    --heading: 42px;
+    --dock: calc(158px + env(safe-area-inset-bottom, 0px));
+    --composer-input: 55px;
+    --composer-gap: 6px;
+    --dock-pad: 7px;
+  }
 }
 :root[data-keyboard="open"] .app { position: fixed; inset: var(--available-top, 0px) 0 auto; }
 :root[data-keyboard="open"] .app:has(.workspace) {
@@ -439,6 +449,8 @@ dialog p { overflow-wrap: anywhere; white-space: pre-wrap; }
   .workspace-tabs button { padding-inline: 4px; }
   .save-status { max-width: 68px; font-size: .69rem; }
   .pane-heading:has(> .coauthor-menu) h2 { font-size: 1.2rem; }
+  .project-narrow .conversation .pane-heading { gap: 6px; padding-inline: 10px; }
+  .project-narrow .story-tools-trigger { padding-inline: 6px; }
 }
 
 /* Sync diagnostics uses the workspace dialog with independently scrollable evidence. */
@@ -1136,6 +1148,7 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
 .project-narrow .story-tools-tab { display: none; }
 .workspace.project-narrow { display: block; }
 .project-narrow :is(.divider, .pane:not(.mobile-active)) { display: none; }
+.project-narrow .conversation .pane-heading { min-width: 0; }
 .app:has(.project-narrow) .mobile-panes { display: flex; }
 .app:has(.project-narrow) { grid-template-rows: var(--header) var(--tabs) minmax(0, 1fr); }
 :root[data-keyboard="open"] .app:has(.project-narrow) { grid-template-rows: minmax(0, 1fr); }
