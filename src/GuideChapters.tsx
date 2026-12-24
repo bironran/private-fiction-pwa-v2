@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { storyVoices } from './domain';
 import { Icon, type IconName } from './Icon';
 import { VoiceExampleLink } from './VoiceExamples';
@@ -9,10 +10,12 @@ export const chapters = [
   { id: 'brainstorm', title: 'Brainstorm', icon: 'conversation' },
   { id: 'foundation', title: 'Foundation and memory', icon: 'book' },
   { id: 'pov', title: 'POV and agency', icon: 'users' },
-  { id: 'generators', title: 'Create and reuse story generators with your Coauthor', icon: 'copy' },
+  { id: 'generators', title: 'Story Builder', icon: 'copy' },
 ] as const satisfies readonly { id: string; title: string; icon: IconName }[];
 
-export function GuideChapter({ chapter, existingMaterial }: { chapter: number; existingMaterial: () => void }) {
+export function GuideChapter({ chapter, existingMaterial, introVideo }: {
+  chapter: number; existingMaterial: () => void; introVideo?: ReactNode;
+}) {
   switch (chapter) {
     case 0: return <>
       <p>Each story has its own narrative, characters, ideas, memory and creative partnership.</p>
@@ -107,7 +110,7 @@ export function GuideChapter({ chapter, existingMaterial }: { chapter: number; e
       <p>Memory shows the saved text. Open <strong>Edit foundation</strong> or <strong>Edit opening</strong> to change it, then save that field. Draft recovery in <strong>Settings → This device</strong> can restore paused edits after lock. If the saved text changed, review it against your local draft before replacing it. When creating a story from a generator, you can finish your included edits or explicitly use the saved versions, with your drafts still available in the generator.</p>
       <p>Choose <strong>From character card…</strong> in either creation dialog to import into that story or generator. In Brainstorm → Memory, you can also import an original PNG or JSON card from <strong>Story foundation</strong> or <strong>Background &amp; reference</strong>. Enter the character’s story name. If the card uses a player placeholder, answer <strong>Who does the card's player character ({'{{user}}'}) refer to?</strong> for that card. The review shows the mapped names, editable material, and any proposed changes to ownership, voice, or tense.</p>
       <p>A local scan sends compact profiles to Foundation and recommends Background analysis for richer material. Open <strong>Advanced options</strong> to route card material to Foundation or Background, use a card as reference, adjust POV &amp; agency, or select fields, lore and greetings. You can save without analysis. If you choose to analyze, the app saves first, then uses your selected provider to prepare a Background Brief for separate review.</p>
-      <p>Review any proposed opening before saving. It becomes the first passage when you create a story, or stays an editable draft in Story Builder. Existing story passages stay in place. Voice examples and lore are reference material, and lore triggers and reveal rules do not carry over.</p>
+      <p>Review any proposed opening before saving. When you import directly into a new story, the reviewed opening becomes its first passage. In Story Builder, it starts as an editable draft. Save it as the Opening and include it when you create the story. Existing story passages stay in place. Voice examples and lore are reference material, and lore triggers and reveal rules do not carry over.</p>
       <p>Describe your world, characters, relationships, premise and writing preferences in ordinary language.</p>
       <p className="card guide-example">Mara is a retired detective in a small coastal town. She hides her anxiety behind dry humor. Keep dialogue understated and tension gradual.</p>
       <p>Edit the foundation yourself, or ask Coauthor in Writing or Brainstorm to suggest changes. Review changes before accepting them. Brainstorm gives you room to develop the larger foundation.</p>
@@ -138,25 +141,35 @@ export function GuideChapter({ chapter, existingMaterial }: { chapter: number; e
       <p><strong>Knowledge limits</strong> restrict narration to what the viewpoint character knows. <strong>Tense</strong> sets past, present or follows the existing text.</p>
     </>;
     case 6: return <>
-      <p>A story generator is a brainstorming session with your Coauthor, creating a reusable starting point for new stories. Develop a premise, characters, world, ideas and an optional opening before writing.</p>
-      <p>Choose <strong>New story generator</strong> in the Library. Give it a title and paste an existing Opening if you have one. The generator opens in Brainstorm. <strong>Story tools</strong> sits beside Ideas and Memory on wide screens and opens from the conversation header on small screens.</p>
-      <p>Start in chat or choose <strong>Sketch</strong> beside any topic in Story tools. The starter goes into your draft for editing. <strong>Sketch options</strong> lets you choose a name, stay generic or tailor a few questions with AI. Send when you are ready. You can mark or reopen any topic yourself.</p>
-      <p>Review details from a reply or in <strong>Organize notes</strong>. <strong>Scan discussion</strong> can surface older material and check what you have saved. You can keep reviewing earlier choices while a scan runs. <strong>Review revision</strong> from a finding puts directions in the relevant document card.</p>
-      <p>Open <strong>Foundation</strong> or <strong>Opening</strong> to work on that document. Use <strong>Discuss</strong> to ask about the version you see. In <strong>Revise</strong>, <strong>direct edit</strong> opens the manual editor, <strong>Edit</strong> asks Coauthor to revise the visible version and <strong>Retry</strong> starts fresh. <strong>Keep wording</strong> retains an exact phrase for that request. Use <strong>Versions</strong> to find earlier proposals and <strong>Accept</strong> when you want to save a proposal.</p>
-      <p>Use <strong>Story settings</strong> to set POV, agency, Coauthor and prose preferences. <strong>Create story generator</strong> in an existing story’s menu carries its reviewed Foundation and selected ideas into a generator.</p>
-      <figure className="card guide-diagram">
-        <strong>The Coastal Town</strong><small>Story generator</small><Icon name="down" />
-        <div className="guide-branches"><span>The Last Train</span><span>The Empty House</span><span>Winter Secrets</span></div>
-        <figcaption>Independent stories</figcaption>
-      </figure>
-      <p><strong>Review &amp; create story</strong> shows the saved essentials and lets you choose whether to include the opening, Background and Brief, starting ideas, and accepted discussion summaries. On narrow screens the header says <strong>Create story</strong>. Edit the title or revisit any row before you create the independent story.</p>
-      <p>Choose <strong>Summarize discussion</strong> in Story tools or open <strong>Discussion summary</strong> in creation review. Edit and accept the summary to carry decisions and questions forward. Accepted summaries are included by default. A replaced reply can leave a gap, even without new discussion. <strong>Update summary</strong> offers a fresh review, and <strong>Review omitted discussion</strong> lets you choose a range. Earlier accepted summaries stay available.</p>
-      <h4>Adapt an existing story or world</h4>
-      <p>Open <strong>Background &amp; reference</strong> from Story tools, Memory or creation review to bring in existing material and choose how to use it.</p>
+      <p><em>The disconnected phone in a lighthouse starts to ring.</em></p>
+      <p>Story Builder saves a reusable starting point called a <strong>story generator</strong>. Here, keeping the sisters’ secret knock gives Mara a way to recognize Nell on the first page before either of them speaks.</p>
+      {introVideo}
+      <h4>Begin with a question</h4>
+      <p>In the Library, choose <strong>New story generator</strong> (<strong>New generator</strong> on a phone). Enter a title, paste an opening into <strong>Existing text</strong> if you have one, and choose <strong>Create generator</strong>.</p>
+      <p>Brainstorm opens with <strong>What’s the story so far?</strong> Type in the composer, use <strong>Import background</strong> if you have material to bring in, or choose <strong>Sketch a premise</strong> to put a starter in your editable draft. Try asking, “How could Mara recognize her missing sister Nell before either of them speaks?” Choose <strong>Discuss</strong> when you’re ready to send.</p>
+      <h4>Choose what to keep</h4>
+      <p>Find <strong>Story tools</strong> beside Ideas and Memory on a wide screen or in the conversation header on a phone. The topics and <strong>Next</strong> offer optional suggestions. A topic checkmark saves no facts.</p>
+      <p>In <strong>Organize notes</strong>, review the suggestions. Select the sisters’ secret knock, leave the gull imitation unselected, and choose <strong>Save selected (1)</strong>. Use <strong>Scan discussion</strong> when you want to look through earlier exchanges for details you may have missed.</p>
+      <h4>Save the plan and the prose separately</h4>
+      <p><strong>Foundation</strong> holds the premise and lasting constraints. <strong>Opening</strong> is the first passage. In Story tools, open <strong>Foundation</strong>, choose <strong>Draft Foundation</strong>, then review and choose <strong>Accept Foundation</strong>. Open <strong>Opening</strong> and choose <strong>Draft Opening</strong>. Use <strong>Write my own</strong> to start either document by hand.</p>
+      <p>On the Opening, choose <strong>Discuss</strong> and ask, “Can we lose the explanation and let Nell say something that hurts?” When offered, <strong>Use feedback in Revise</strong> puts the feedback into editable directions. If you already have directions, you can append the feedback or replace them.</p>
+      <p><strong>Edit</strong> revises the selected version, <strong>Retry</strong> gives you a fresh alternative, and <strong>direct edit</strong> lets you change the prose yourself. Review the result and save it separately with <strong>Accept Opening</strong> or <strong>Accept revised Opening</strong>, depending on the version. Here’s one way the saved knock could change the first page.</p>
+      <blockquote className="card guide-example">
+        <p>Two quick taps. A pause. One more.</p>
+        <p>“Nell?”</p>
+        <p>“You said you’d keep looking.”</p>
+      </blockquote>
+      <h4>Start an independent story</h4>
+      <p>Whenever you’re ready, open <strong>Review &amp; create story</strong> (<strong>Create story</strong> on a phone). Review the title, saved Foundation, <strong>Remembered details</strong> and story settings. Choose whether to include the saved <strong>Opening</strong> as the first passage, <strong>Starting ideas</strong>, <strong>Background &amp; Brief</strong> together, and any accepted discussion summaries.</p>
+      <p>Saved facts carry over even if you leave summaries out. Pending proposals and the conversation stay with the generator. Choose <strong>Create independent story</strong>. You can return to the generator to try a different opening or create another version.</p>
+      <h4>Optional tools and other starting points</h4>
+      <ul>
+        <li>After a sketch, use <strong>Sketch options</strong> to choose a character, keep the question generic, or ask AI to tailor it. Use <strong>Versions</strong> to revisit saved text and earlier proposals. <strong>Story settings</strong> lets you adjust POV, agency, Coauthor and prose preferences.</li>
+        <li>Choose <strong>Summarize discussion</strong> in Story tools or open <strong>Discussion summary</strong> in creation review. Edit and accept the summary to carry decisions and open questions forward. <strong>Update summary</strong> checks for changes, including replaced replies. <strong>Review omitted discussion</strong> lets you pick a range to summarize.</li>
+        <li>Bring in existing material through <strong>Background &amp; reference</strong>, or use <strong>Create story generator</strong> from an existing story’s menu to reuse its reviewed material.</li>
+        <li>To go straight to Writing, choose <strong>New story</strong> in the Library. <strong>Story setup…</strong> in the story menu reopens the optional setup.</li>
+      </ul>
       <button type="button" className="guide-link" onClick={existingMaterial}>Writing with existing material</button>
-      <h4>Set up a new story</h4>
-      <p><strong>New story</strong> opens Writing with optional setup for POV, Coauthor, Foundation and existing material. Choose <strong>Start writing</strong> when ready. <strong>Story setup…</strong> in the story menu opens it again. In Settings, <strong>Show setup for new stories</strong> controls whether it opens automatically.</p>
-      <p><strong>You’re ready to write.</strong> Start with a sentence, a fully developed world, or an idea you’d like to explore.</p>
     </>;
   }
 }

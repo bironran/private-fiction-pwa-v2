@@ -4,11 +4,14 @@ import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 const baseUrl = 'http://127.0.0.1:4197';
 const playerUrl = 'https://www.youtube-nocookie.com/embed/';
 const watchUrl = 'https://www.youtube.com/watch?v=';
+const builder = ['Story Builder workflow (v2.3)', 'UpbN0PZcRMo', 'Story Builder'] as const;
+const [builderTitle, builderId, builderChapter] = builder;
+const builderDescription = 'A disconnected phone rings. Watch a secret knock go from a suggestion in chat to the opening lines of a lighthouse mystery.';
 const films = [
   ['Meet your AI coauthor', 'a-Ooq5RODeE', 'Meet your Coauthor'],
   ['Save it for the right moment', 'RZmfxCyYjOs', 'Ideas and situations'],
   ['Explore possibilities together', 'hWnG1Aa7j6k', 'Brainstorm'],
-  ['Every story starts somewhere', 'VJP6QNtsfYs', 'Create and reuse story generators with your Coauthor'],
+  builder,
   ['Return to a world you love', 'LAmrR6IonA0', 'Foundation and memory'],
 ] as const;
 const password = 'synthetic showcase vault';
@@ -51,6 +54,18 @@ async function openGuide(page: Page) {
   await press(page, 'Guide');
 }
 
+async function checkBuilderChapter(page: Page) {
+  const reading = guide(page).locator('.guide-content');
+  await expect(reading.getByRole('heading', { name: builderChapter, exact: true })).toBeFocused();
+  await expect(reading.locator(':scope > p').first()).toHaveText('The disconnected phone in a lighthouse starts to ring.');
+  await expect(reading.locator('.showcase-video + h4').first()).toHaveText('Begin with a question');
+  await expect(reading.getByRole('heading', { level: 4 })).toHaveText([
+    'Begin with a question', 'Choose what to keep', 'Save the plan and the prose separately',
+    'Start an independent story', 'Optional tools and other starting points',
+  ]);
+  await expect(reading.getByRole('button', { name: /^Play / })).toHaveCount(1);
+}
+
 test('public showcase opens only the selected video under the Hosting policy', async ({ page, context }, testInfo) => {
   const { requests, block } = await interceptPlayback(context);
   const firebase = JSON.parse(await readFile(new URL('../../firebase.json', import.meta.url), 'utf8')) as typeof import('../../firebase.json');
@@ -68,6 +83,12 @@ test('public showcase opens only the selected video under the Hosting policy', a
   for (const [index, [name]] of films.entries()) {
     await expect(filmButtons.nth(index)).toHaveAccessibleName(`Play ${name}`);
   }
+  const builderCard = play(page, builderTitle);
+  await expect(builderCard).toContainText(builderDescription);
+  await expect(builderCard).toContainText('1:35');
+  await expect(builderCard.locator('img')).toHaveAttribute('src', '/showcase/story-builder.webp');
+  const readme = await readFile(new URL('../../README.md', import.meta.url), 'utf8');
+  expect(readme).toContain(`<a href="${watchUrl + builderId}"><img src="public/showcase/story-builder.webp" width="200" alt="Watch ${builderTitle} on YouTube"></a> | **${builderTitle}** · Story Builder · 1:35<br>${builderDescription}`);
   await expect(showcase.getByRole('link', { name: 'Visit our YouTube channel' })).toHaveAttribute('href',
     'https://www.youtube.com/channel/UCykh7lxqaqxYbytBXPHyNIw/');
   await expect(page.getByRole('button', { name: 'Create vault' })).toBeEnabled();
@@ -82,9 +103,12 @@ test('public showcase opens only the selected video under the Hosting policy', a
     await image.scrollIntoViewIfNeeded();
     await expect.poll(() => image.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
   }
+  expect(await builderCard.locator('img').evaluate((image: HTMLImageElement) => [image.naturalWidth, image.naturalHeight]))
+    .toEqual([800, 450]);
 
   for (const theme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
+    await builderCard.scrollIntoViewIfNeeded();
     await page.screenshot({ path: testInfo.outputPath(`entry-desktop-${theme}.png`) });
   }
   for (const width of [390, 320]) {
@@ -94,8 +118,8 @@ test('public showcase opens only the selected video under the Hosting policy', a
       await page.locator('.gate').evaluate(element => { element.scrollTop = 0; });
       await expect(showcase.getByRole('button', { name: 'Start using Private Fiction' })).toBeInViewport();
       await page.screenshot({ path: testInfo.outputPath(`entry-${width}-${theme}.png`) });
-      await filmButtons.nth(1).scrollIntoViewIfNeeded();
-      await expect(filmButtons.nth(1).locator('img')).toBeInViewport();
+      await builderCard.locator('img').scrollIntoViewIfNeeded();
+      await expect(builderCard.locator('img')).toBeInViewport();
       await page.screenshot({ path: testInfo.outputPath(`gallery-${width}-${theme}.png`) });
     }
     expect(await page.locator('.gate').evaluate(element => element.scrollWidth)).toBe(width);
@@ -112,6 +136,7 @@ test('public showcase opens only the selected video under the Hosting policy', a
     await trigger.press('Enter');
     const popup = player(page, title);
     await expect(popup.frameLocator('iframe').getByText('Intercepted video player')).toBeVisible();
+    await expect(popup.locator('iframe')).toHaveAttribute('title', `${title} · YouTube player`);
     await expect(popup.getByRole('link', { name: 'Watch on YouTube' })).toHaveAttribute('href', watchUrl + id);
     await page.keyboard.press('Escape');
     await expect(page.locator('iframe')).toHaveCount(0);
@@ -131,6 +156,44 @@ test('public showcase opens only the selected video under the Hosting policy', a
   await player(page, title).getByRole('button', { name: 'Close dialog' }).click();
   await expect(page.locator('iframe')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Create vault' })).toBeEnabled();
+});
+
+test('locked Guide puts the Story Builder film before the walkthrough on desktop and phone', async ({ page, context }, testInfo) => {
+  const { requests } = await interceptPlayback(context);
+  const trigger = guide(page).getByRole('button', { name: `Play ${builderTitle}`, exact: true });
+  const reading = guide(page).locator('.guide-content');
+  for (const [width, height] of [[1280, 900], [320, 760]]) {
+    await page.setViewportSize({ width, height });
+    for (const theme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
+      await page.goto('/');
+      await press(page, 'Guide');
+      await press(page, builderChapter);
+      await checkBuilderChapter(page);
+      await expect.poll(() => reading.evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
+      await expect(trigger.locator('img')).toBeInViewport();
+      await page.screenshot({ path: testInfo.outputPath(`locked-guide-${width}-${theme}.png`) });
+      await trigger.scrollIntoViewIfNeeded();
+      const scroll = await reading.evaluate(element => element.scrollTop);
+      const before = requests.length;
+      await expect(page.locator('iframe')).toHaveCount(0);
+      await trigger.click();
+      const popup = player(page, builderTitle);
+      await expect(popup.frameLocator('iframe').getByText('Intercepted video player')).toBeVisible();
+      await expect(popup.getByRole('link', { name: 'Watch on YouTube' })).toHaveAttribute('href', watchUrl + builderId);
+      expect(requests.slice(before)).toEqual([{
+        url: playerUrl + builderId + '?autoplay=1&cc_load_policy=1&playsinline=1&rel=0', referrer: baseUrl + '/',
+      }]);
+      await page.keyboard.press('Escape');
+      await expect(trigger).toBeFocused();
+      await expect(page.locator('iframe')).toHaveCount(0);
+      expect(await reading.evaluate(element => element.scrollTop)).toBe(scroll);
+      await guide(page).getByRole('button', { name: 'Writing with existing material' }).click();
+      await expect(guide(page).getByRole('heading', { name: 'Writing with existing material', exact: true })).toBeFocused();
+      await guide(page).getByRole('button', { name: 'Contents' }).click();
+      await expect(guide(page).getByRole('button', { name: builderChapter })).toBeVisible();
+    }
+  }
 });
 
 test('onboarding and Guide playback preserve setup, reading position and story state through privacy lock', async ({ page, context }, testInfo) => {
@@ -183,6 +246,11 @@ test('onboarding and Guide playback preserve setup, reading position and story s
   await press(page, 'Discover Private Fiction');
   const discovery = page.getByRole('dialog', { name: 'Discover Private Fiction' });
   await openDemo(page, discovery.getByRole('link', { name: /Try the writing demo.*new tab/ }), 'writing');
+  const discoveryPlay = discovery.getByRole('button', { name: `Play ${builderTitle}` });
+  await discoveryPlay.click();
+  await expect(player(page, builderTitle).frameLocator('iframe').getByText('Intercepted video player')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(discoveryPlay).toBeFocused();
   await press(page, 'Return to your workspace');
   await openGuide(page);
   await openDemo(page, guide(page).getByRole('link', { name: /Build a story.*new tab/ }), 'story-builder');
@@ -194,7 +262,8 @@ test('onboarding and Guide playback preserve setup, reading position and story s
     if (chapter === 'Meet your Coauthor') {
       await openDemo(page, guide(page).getByRole('link', { name: /Try it.*Write with Coauthor/ }), 'writing');
     }
-    if (chapter === 'Create and reuse story generators with your Coauthor') {
+    if (chapter === builderChapter) {
+      await checkBuilderChapter(page);
       await openDemo(page, guide(page).getByRole('link', { name: /Try it.*Build a story/ }), 'story-builder');
     }
     await expect(guide(page).getByRole('button', { name: /^Play / })).toHaveCount(1);
@@ -214,24 +283,23 @@ test('onboarding and Guide playback preserve setup, reading position and story s
   await guide(page).getByRole('button', { name: 'Close dialog' }).click();
   await expect(page.getByLabel('Story draft')).toHaveValue('An unsubmitted draft.');
   expect((await writes.jsonValue()).filter(key => key !== 'device/continuity-v1')).toEqual([]);
-  expect(requests.map(({ url }) => url.split('?')[0])).toEqual([films[0], ...films].map(([, id]) => playerUrl + id));
+  expect(requests.map(({ url }) => url.split('?')[0])).toEqual([films[0], builder, ...films].map(([, id]) => playerUrl + id));
 
   await openGuide(page);
-  await press(page, 'Meet your Coauthor');
+  await press(page, builderChapter);
+  await checkBuilderChapter(page);
   for (const theme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme: theme });
     await page.setViewportSize({ width: 1280, height: 900 });
-    await play(page, writingTitle).scrollIntoViewIfNeeded();
+    await play(page, builderTitle).locator('img').scrollIntoViewIfNeeded();
     await page.screenshot({ path: testInfo.outputPath(`guide-desktop-${theme}.png`) });
     await page.setViewportSize({ width: 320, height: 760 });
-    await play(page, writingTitle).scrollIntoViewIfNeeded();
-    await expect(play(page, writingTitle)).toBeInViewport();
+    await play(page, builderTitle).locator('img').scrollIntoViewIfNeeded();
+    await expect(play(page, builderTitle)).toBeInViewport();
     await page.screenshot({ path: testInfo.outputPath(`guide-phone-${theme}.png`) });
   }
-  await press(page, 'Contents');
-  await press(page, 'Ideas and situations');
-  await play(page, 'Save it for the right moment').click();
-  await expect(player(page, 'Save it for the right moment').locator('iframe')).toBeVisible();
+  await play(page, builderTitle).click();
+  await expect(player(page, builderTitle).locator('iframe')).toBeVisible();
   await page.clock.fastForward(16 * 60_000);
   await expect(page.locator('iframe')).toHaveCount(0);
   const unlock = page.getByRole('button', { name: 'Unlock', exact: true });
@@ -266,16 +334,18 @@ test('offline playback has a local fallback and leaves onboarding and the Guide 
   await openGuide(page);
   await press(page, 'Brainstorm');
   await expect(guide(page)).toContainText('Explore the bigger picture with Coauthor');
-  for (const chapter of ['Brainstorm', 'Ideas and situations'] as const) {
-    const [offlineTitle] = films.find(([, , destination]) => destination === chapter)!;
+  for (const chapter of ['Brainstorm', 'Ideas and situations', builderChapter] as const) {
+    const [offlineTitle, id] = films.find(([, , destination]) => destination === chapter)!;
     if (chapter !== 'Brainstorm') {
       await press(page, 'Contents');
       await press(page, chapter);
     }
     await play(page, offlineTitle).click();
     await expect(player(page, offlineTitle).getByRole('status')).toContainText('needs an internet connection');
+    await expect(player(page, offlineTitle).getByRole('link', { name: 'Watch on YouTube' })).toHaveAttribute('href', watchUrl + id);
     await page.keyboard.press('Escape');
     await expect(play(page, offlineTitle)).toBeFocused();
   }
+  await expect(guide(page).getByRole('heading', { name: 'Start an independent story' })).toBeVisible();
   expect(requests).toEqual([]);
 });

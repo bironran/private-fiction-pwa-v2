@@ -744,6 +744,7 @@ dialog p { overflow-wrap: anywhere; white-space: pre-wrap; }
   font-size: .88rem;
 }
 .guide-content .guide-example { margin-block: .9rem; }
+.guide-content blockquote.guide-example { margin-inline: 0; }
 .guide-chapter-nav { display: flex; align-items: center; justify-content: space-between; }
 .guide-topics { display: grid; }
 .guide-demos { display: flex; flex-wrap: wrap; gap: 0 16px; }
@@ -761,8 +762,6 @@ dialog p { overflow-wrap: anywhere; white-space: pre-wrap; }
 .guide-topic + .guide-topic { border-top: 1px solid var(--border); border-radius: 0; }
 .guide-diagram { display: grid; justify-items: center; gap: 5px; text-align: center; margin: 1rem 0; }
 .guide-diagram figcaption { font-size: .85rem; color: var(--muted); }
-.guide-branches { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
-.guide-branches span { background: var(--pressed); padding: 4px 7px; border-radius: 5px; }
 .guide-footer {
   display: flex;
   align-items: center;
