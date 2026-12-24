@@ -190,3 +190,196 @@ mark[data-n]::before,.cue b{content:attr(data-n);display:inline-grid;place-items
 body:not(.video) #guide #caption.live .cue:not(:last-child){font-size:14px;color:#e8dcf6}
 @media(max-width:780px){body:not(.video) #guide #caption.live .cue:not(:last-child){font-size:12px}#guide #caption.live{gap:3px 8px}}
 @media(max-width:1400px){.video .story .turn p{font-size:17px;line-height:1.43}.video .message p,.video .card p{font-size:15px}.video .reading{padding-inline:20px}.video #guide{padding-block:10px 14px}}
+
+/* Story Builder shares the player and guide with the writing replay. */
+.builder .material .head h2{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+.builder .material .head{justify-content:flex-start}
+.builder .head .tabs{max-width:100%}
+.builder .head .tabs button{white-space:nowrap}
+.builder .empty.start{margin:clamp(10px,9vh,94px) auto 12px;max-width:440px}
+.feather{font:24px Georgia;background:var(--soft);color:var(--accent);margin:0 auto 14px;width:46px;height:46px;border-radius:50%;display:grid;place-items:center}
+.start .row{justify-content:center;margin-top:18px;flex-wrap:wrap}
+.start button,.tool-list .tile,.document-editor button{font-size:.94rem}
+.builder .material .reading{padding:12px clamp(12px,1.8vw,28px) 20px}
+.tool-list .tile,.tool-top,.note-choice{margin-bottom:7px;padding:9px 14px}
+.tool-list .tile span,.tool-top small{margin-top:0;line-height:1.3}
+.tool-top{padding-bottom:1px}
+.topics{padding:0;margin:0 0 10px}
+.topics li{display:flex;align-items:center;gap:10px;margin:0 13px 1px;font-size:.93rem}
+.topics li button{margin-left:auto;min-height:25px;padding:2px 5px;font-size:.86rem}
+.check{display:inline-flex;align-items:center;justify-content:center;flex:none;height:16px;width:16px;border:1px solid var(--border);border-radius:4px;background:var(--surface);color:var(--accent);font-size:12px}
+.check.checked{border-color:var(--accent);background:var(--accent);color:var(--on)}
+.notes-count{justify-content:space-between;margin:12px 0}
+.note-choice{display:flex;width:100%;align-items:center;gap:12px;text-align:left;font-weight:430;background:var(--surface);border:1px solid var(--border)}
+.note-choice.selected{background:var(--soft);border-color:var(--accent)}
+.note-choice p{margin:2px 0}
+.document{margin-block:12px 0}
+.document h3,.builder .row h3{margin:0}
+.document .row{gap:4px}
+.document .row button{padding:4px 6px;font-size:.85rem}
+.doc-status{font-size:.87rem;font-weight:600;color:var(--accent)}
+.document details{margin:6px 0;padding:6px 0;border:none}
+.document-editor .row{justify-content:flex-end;flex-wrap:nowrap}
+.document-editor .row button:first-child:not(:only-child){margin-right:auto}
+.recap-card{display:grid;grid-template-columns:auto 1fr;gap:6px 12px}
+.recap-card .label,.recap-card p{grid-column:1/-1}
+.recap-card span{text-align:right;color:var(--muted)}
+.excerpt{white-space:pre-wrap}
+#work .outline{white-space:nowrap}
+#dialogContent .pick small{font-size:.96rem}
+#dialogContent .pick{font-size:1.05rem}
+@media(max-width:780px){
+ .builder .empty.start{margin-top:10px}
+ .start .row{margin-top:10px;gap:6px}
+ .start button{font-size:13px;padding:5px 9px;min-height:33px}
+ .feather{margin-bottom:8px;width:36px;height:36px;font-size:20px}
+ .start h3{font-size:22px}
+ .start p{font-size:14px}
+ .builder .material .head{justify-content:center}
+ .builder .material .head button{font-size:12px}
+ .builder .material .reading{padding:10px 12px 14px}
+ .document{padding:10px 12px}
+ .document .opening p{font-size:16px;line-height:1.46}
+ .document-editor .tools button,.document-editor .row button{padding:4px 6px;font-size:13px}
+ .recap-card{gap:4px 9px;font-size:14px;padding:11px}
+ .builder .draft{height:68px;line-height:1.3;font-size:14px;padding:6px 9px}
+ .builder .tool-list .tile{padding-block:7px}
+ .topics li{font-size:13px}
+}
+@media(max-width:390px){
+ header a{font-size:11px;padding-inline:2px}
+ header #work button{padding-inline:4px}
+ .builder .row .link{font-size:12px}
+}
+@media(max-height:620px){
+ .start .feather,.builder .editor:not(.document-editor) .tools{display:none}
+ .builder .empty.start{margin:0 auto 4px}
+ .builder .start .row{margin-top:4px}
+ .builder .start .row button{font-size:12px;min-height:28px;padding:3px 6px}
+ .builder .empty.start p{font-size:13px;line-height:1.34}
+ .builder .empty.start h3{font-size:19px;margin:0}
+ .builder .editor .draft{height:45px}
+ .builder .document-editor .draft{height:43px}
+ #guide #caption{max-height:19dvh}
+}
+@media(max-height:480px) and (orientation:landscape){
+ header{min-height:32px;padding-block:0}
+ #mobile{padding-block:0}
+ .head,#mobile button,.head button,header button,header a{min-height:25px;padding-block:2px}
+ .editor{grid-template-columns:1fr auto;gap:3px;padding:4px 9px}
+ .editor .tools,.editor small{display:none}
+ .editor.document-editor .tools,.story .editor .tools{display:flex;grid-column:1/-1}
+ .story .editor .tools button{padding-block:1px;min-height:20px}
+ .editor.document-editor .tools button{padding-block:1px;min-height:20px}
+ .editor .draft,.builder .editor .draft{height:38px;padding:3px}
+ .editor .row{gap:3px}
+ .editor .row button,.editor.document-editor .row button{padding:3px;font-size:12px}
+ #guide .ribbon,#guide .controls .spacer,.feather{display:none}
+ #guide .controls{flex-wrap:nowrap}
+ #guide #advance{width:auto;margin-left:auto;white-space:nowrap;font-size:12px}
+ #guide #caption,#guide #caption.recap{font-size:13px;max-height:14vh;margin:1px 0 4px}
+ #guide #credit{font-size:11px;margin:2px 0}
+ #guide .controls button,#guide .controls select{min-height:27px}
+ .builder .empty.start{margin:0 auto}
+}
+
+@media(max-width:350px){
+ #summary{display:none}
+ #mobile button{padding:4px}
+ .builder .head{min-height:32px;padding:2px 10px}
+ .builder .reading{padding-top:8px}
+ .builder .start p{font-size:12px;line-height:1.3;margin:4px auto}
+ .builder .editor:not(.document-editor) .draft{height:61px;font-size:13px}
+ .builder .start .row button{padding-inline:4px;font-size:11px}
+ .builder .head button{min-height:25px}
+ .builder .document-editor .draft{height:60px;font-size:13px}
+}
+@media(max-height:620px){
+ .closing .story .turn p{font-size:16px;line-height:1.3}
+ .closing .story .turn{padding:0}
+ .closing .editor{display:none}
+}
+@media(max-height:480px) and (orientation:landscape){
+ .story .editor .tools .tabs{padding:1px}
+ .editor.document-editor .tools,.story .editor .tools{min-height:20px}
+ .closing .story .turn p{font-size:15px;line-height:1.26}
+ .closing .story .reading{padding-block:3px}
+ #guide #credit{line-height:1.2}
+}
+
+.duration{float:right;font-size:.85rem;font-weight:500;color:#e7d5fa;font-variant-numeric:tabular-nums}
+.exit-arrow{display:inline-block;transform:rotate(-45deg);font-size:.95em}
+.document-editor .row button{padding-inline:8px}
+@media(max-width:390px){
+ .document-editor .row{gap:3px}
+ .document-editor .row button{padding-inline:5px}
+}
+@media(max-height:480px) and (orientation:landscape){
+ .document-editor .row button{padding-inline:3px}
+}
+
+@media(max-width:355px), (max-height:625px){
+ dialog{padding:16px}
+ dialog .badge{font-size:12px}
+ dialog h1{font-size:25px;line-height:1.1;margin:9px 0}
+ #dialogContent .pick{padding:9px 10px;margin-top:7px;font-size:14px}
+ #dialogContent .pick small,dialog small{font-size:12px;line-height:1.32}
+ dialog .duration{font-size:12px}
+ dialog .row{margin-top:10px}
+ dialog p{font-size:15px;line-height:1.4;margin-block:10px}
+}
+
+/* Character sketches use the same two panes and playback controls. */
+.profile-editor{max-width:610px;margin:auto;padding-block:8px}
+.profile-editor h3{font:500 1.45rem/1.17 Georgia,serif}
+.profile-editor .row{margin-block:8px 20px}
+.profile-editor .field-label{font-size:.88rem;color:var(--muted);font-weight:650;margin:14px 0 5px}
+.profile-editor .input-box{padding:9px 12px;background:var(--surface);border:1px solid var(--border);border-radius:7px;min-height:2.8rem;margin-bottom:12px;white-space:pre-wrap}
+.profile-editor .input-box p,.profile-editor .facet p,.passage-tile p,.recap-card span p{margin:0}
+.passage-tile p,.recap-card span p{display:inline;font-size:.9rem;font-weight:450;color:var(--accent)}
+.passage-tile span{display:inline;margin-left:10px}
+.passage-tile p{display:block}
+.profile-editor .facet{display:flex;text-align:left;align-items:flex-start;gap:11px;width:100%;border-radius:9px;padding:11px 13px;border:1px solid var(--border);background:var(--surface);margin:0 0 9px;font-weight:420}
+.profile-editor .facet[aria-checked=true]{background:var(--soft)}
+.profile-editor .facet .check{margin-top:3px}
+.profile-editor .facet p{font-weight:400;font-size:.96rem}
+.sketch-compose .draft{height:96px}
+.sketch-compose .tools .link{font-size:14px}
+#dialog .jump-sketch{color:#f4dcff}
+@media(max-width:780px){
+ .profile-editor{padding:2px 0}
+ .profile-editor h3{font-size:1.27rem}
+ .profile-editor .facet{padding:8px 10px;gap:7px;font-size:.9rem}
+ .profile-editor .input-box p,.profile-editor .facet p{font-size:.94rem;line-height:1.4}
+ .profile-editor .field-label{margin-top:9px}
+ .builder .sketch-compose .tools,.builder .editor.sketch-compose:not(.document-editor) .tools{display:flex;gap:4px}
+ .builder .sketch-compose .tools .accent{font-size:12px}
+ .builder .sketch-compose .tools .link{font-size:13px;padding:3px;min-height:26px}
+ .builder .sketch-compose .draft,.builder .editor.sketch-compose:not(.document-editor) .draft{height:95px;font-size:14px}
+}
+@media(max-width:360px){
+ .builder .sketch-compose .tools .accent{font-size:11px}
+ .builder .sketch-compose .tools .link{font-size:12px}
+ .profile-editor .facet{padding:5px 9px;margin-bottom:6px}
+ .profile-editor .input-box p,.profile-editor .facet p{font-size:13px;line-height:1.36}
+ .profile-editor .input-box{padding:6px 9px;min-height:32px;margin-bottom:6px}
+}
+@media(max-height:480px) and (orientation:landscape){
+ .builder .editor.sketch-compose:not(.document-editor) .tools,.builder .editor.sketch-compose .tools{display:flex}
+ .builder .sketch-compose .tools .accent{display:none}
+ .builder .editor.sketch-compose{grid-template-columns:auto 1fr auto}
+ .builder .editor.sketch-compose:not(.document-editor) .draft,.builder .sketch-compose .draft{height:58px;font-size:13px}
+ .profile-editor .facet{padding:4px 8px;margin-bottom:4px}
+ .profile-editor .field-label{margin:4px 0}
+ .profile-editor .facet p,.profile-editor .input-box p{font-size:13px;line-height:1.3}
+}
+
+/* Let the reader finish the reply before the composer is needed again. */
+@media(max-height:700px){
+ .builder .chat:has([data-act="saveSketch"]) .editor,.first-page .story .editor{display:none}
+ .builder .chat:has([data-act="saveSketch"]) .message:last-of-type{margin-bottom:6px}
+ .builder .chat:has([data-act="saveSketch"]) .message:last-of-type p{font-size:14px;line-height:1.36;margin-block:3px}
+ .first-page .story .turn p,.closing .story .own p{font-size:16px;line-height:1.32;margin-block:3px}
+ .closing .story .own{margin:6px 0}
+ .closing .story .reading{padding-bottom:3px}
+}

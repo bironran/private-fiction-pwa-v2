@@ -8,18 +8,19 @@ Write the narrative in Story and talk it through with Coauthor. Explore possibil
 
 Private Fiction is free and open source. It stores writing in a local encrypted vault and supports writing offline. AI assistance is optional. The provider you select may charge for inference and has its own privacy and content policies.
 
-[Open the official app](https://private-fiction.top/) · **[Try the interactive demos](https://private-fiction.top/demo/)** · [Visit the official YouTube channel](https://www.youtube.com/channel/UCykh7lxqaqxYbytBXPHyNIw/)
+[Open the official app](https://private-fiction.top/) · **[Try the interactive demos in beta](https://private-fiction.top/beta/demo/)** · [Visit the official YouTube channel](https://www.youtube.com/channel/UCykh7lxqaqxYbytBXPHyNIw/)
 
-**Story Builder** lets you turn a question into a reusable story generator. Use **Story tools** to choose what to keep and work on Foundation and Opening separately. The in-app Guide walks through the workflow.
+**Story Builder** lets you turn a question into a reusable story generator. In **Story tools**, choose **Sketch** beside **Main characters**. Ask about a habit, a relationship or a private ambition. With **Save to Background**, you can keep the details you like even if you started without a file. Review Foundation and Opening separately. The in-app Guide walks through the workflow.
 
 ## Try Private Fiction
 
-Explore two guided demonstrations using a real writing project. No account or API key is required.
+Try three guided demos with prepared responses. No account or API key is required.
 
-- [Write together](https://private-fiction.top/demo/#writing) — Discuss a scene with Coauthor, challenge its suggestions, and see how your direction changes the narrative.
-- [Build a story](https://private-fiction.top/demo/#story-builder) — Turn background material into a story brief, develop the premise with Coauthor, and write the opening.
+- [Write together](https://private-fiction.top/demo/#writing) · Discuss a scene with Coauthor, challenge its suggestions, and see how your direction changes the narrative.
+- [Start with one line (beta)](https://private-fiction.top/beta/demo/#story-builder-premise) · Sketch a lighthouse keeper and give her a history with her missing sister. Watch their childhood ritual return in the first scene. Choose **Jump to character sketch** to go straight there.
+- [Start with background](https://private-fiction.top/demo/#story-builder) · Bring in notes for a sequel, find the narrator’s voice and carry a reviewed plan into Writing.
 
-The demos use prepared responses. In the application, you write freely with your chosen AI provider.
+In the application, you write freely with your chosen AI provider.
 
 ## One decision, two views
 

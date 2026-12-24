@@ -91,9 +91,14 @@ export function Showcase({ startLabel, start, inDialog = false }: ShowcaseAction
           <DemoLink demo="writing">Try the writing demo</DemoLink>
         </article>
         <article>
-          <h3>Build a story</h3>
-          <p>Bring in background material, discover the characters’ voices and turn a conversation into the opening of a new story.</p>
-          <DemoLink demo="story-builder">Try Story Builder</DemoLink>
+          <h3>Start with one line</h3>
+          <p>Sketch a lighthouse keeper with Coauthor. See how a childhood ritual changes the way she answers a call.</p>
+          <DemoLink demo="story-builder-premise">Try Story Builder</DemoLink>
+        </article>
+        <article>
+          <h3>Start with background</h3>
+          <p>Bring in notes for a sequel. Give a statesman the private voice of an actor and write the opening together.</p>
+          <DemoLink demo="story-builder">Try the background demo</DemoLink>
         </article>
       </div>
     </section>

@@ -150,6 +150,13 @@ export function GuideChapter({ chapter, existingMaterial, introVideo }: {
       <h4>Choose what to keep</h4>
       <p>Find <strong>Story tools</strong> beside Ideas and Memory on a wide screen or in the conversation header on a phone. The topics and <strong>Next</strong> offer optional suggestions. A topic checkmark saves no facts.</p>
       <p>In <strong>Organize notes</strong>, review the suggestions. Select the sisters’ secret knock, leave the gull imitation unselected, and choose <strong>Save selected (1)</strong>. Use <strong>Scan discussion</strong> when you want to look through earlier exchanges for details you may have missed.</p>
+      <h4>Sketch a character</h4>
+      <p>In <strong>Story tools</strong>, choose <strong>Sketch</strong> beside <strong>Main characters</strong>. Edit the starter yourself, or open <strong>Sketch options</strong> and enter Mara under <strong>Who?</strong> Choose <strong>Tailor with AI</strong> for suggested questions. Select the ones you like and choose <strong>Use selected</strong>. You can still edit the draft before you choose <strong>Discuss</strong>.</p>
+      <blockquote className="card guide-example">
+        <p>What does Mara still do the way her father taught her? How did she comfort Nell after a fight?</p>
+      </blockquote>
+      <p>In the demo, Mara still logs the weather with her father’s yellow pencil. As a girl, Nell knew the click of its brass cap through the bedroom wall. One tap meant “I’m here,” even on nights the sisters weren’t speaking.</p>
+      <p>Choose <strong>Save to Background</strong> under the reply. Give the passage a title, edit it down to what you want to keep and choose <strong>Save passage</strong>. This can be your first piece of Background. You can start without importing a file.</p>
       <h4>Save the plan and the prose separately</h4>
       <p><strong>Foundation</strong> holds the premise and lasting constraints. <strong>Opening</strong> is the first passage. In Story tools, open <strong>Foundation</strong>, choose <strong>Draft Foundation</strong>, then review and choose <strong>Accept Foundation</strong>. Open <strong>Opening</strong> and choose <strong>Draft Opening</strong>. Use <strong>Write my own</strong> to start either document by hand.</p>
       <p>On the Opening, choose <strong>Discuss</strong> and ask, “Can we lose the explanation and let Nell say something that hurts?” When offered, <strong>Use feedback in Revise</strong> puts the feedback into editable directions. If you already have directions, you can append the feedback or replace them.</p>
@@ -162,9 +169,10 @@ export function GuideChapter({ chapter, existingMaterial, introVideo }: {
       <h4>Start an independent story</h4>
       <p>Whenever you’re ready, open <strong>Review &amp; create story</strong> (<strong>Create story</strong> on a phone). Review the title, saved Foundation, <strong>Remembered details</strong> and story settings. Choose whether to include the saved <strong>Opening</strong> as the first passage, <strong>Starting ideas</strong>, <strong>Background &amp; Brief</strong> together, and any accepted discussion summaries.</p>
       <p>Saved facts carry over even if you leave summaries out. Pending proposals and the conversation stay with the generator. Choose <strong>Create independent story</strong>. You can return to the generator to try a different opening or create another version.</p>
+      <p>To follow Mara into Writing, open <strong>Start with one line</strong> below and choose <strong>Jump to character sketch</strong>. Watch what she does with the pencil when Nell finally speaks.</p>
       <h4>Optional tools and other starting points</h4>
       <ul>
-        <li>After a sketch, use <strong>Sketch options</strong> to choose a character, keep the question generic, or ask AI to tailor it. Use <strong>Versions</strong> to revisit saved text and earlier proposals. <strong>Story settings</strong> lets you adjust POV, agency, Coauthor and prose preferences.</li>
+        <li>Use <strong>Versions</strong> to revisit saved text and earlier proposals. <strong>Story settings</strong> lets you adjust POV, agency, Coauthor and prose preferences.</li>
         <li>Choose <strong>Summarize discussion</strong> in Story tools or open <strong>Discussion summary</strong> in creation review. Edit and accept the summary to carry decisions and open questions forward. <strong>Update summary</strong> checks for changes, including replaced replies. <strong>Review omitted discussion</strong> lets you pick a range to summarize.</li>
         <li>Bring in existing material through <strong>Background &amp; reference</strong>, or use <strong>Create story generator</strong> from an existing story’s menu to reuse its reviewed material.</li>
         <li>To go straight to Writing, choose <strong>New story</strong> in the Library. <strong>Story setup…</strong> in the story menu reopens the optional setup.</li>

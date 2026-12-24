@@ -26,6 +26,9 @@ async function openDemo(page: Page, link: ReturnType<Page['getByRole']>, demo: s
   const popup = await opened;
   await expect(popup).toHaveURL(baseUrl + '/demo/#' + demo);
   await expect(popup.getByRole('dialog')).toBeVisible();
+  const intro = demo === 'writing' ? 'Inside the briefing room' :
+    demo === 'story-builder' ? 'From a book to an opening' : 'A call on a cut line';
+  await expect(popup.getByRole('heading', { name: intro, exact: true })).toBeVisible();
   await popup.close();
   await page.bringToFront();
 }
@@ -60,9 +63,12 @@ async function checkBuilderChapter(page: Page) {
   await expect(reading.locator(':scope > p').first()).toHaveText('The disconnected phone in a lighthouse starts to ring.');
   await expect(reading.locator('.showcase-video + h4').first()).toHaveText('Begin with a question');
   await expect(reading.getByRole('heading', { level: 4 })).toHaveText([
-    'Begin with a question', 'Choose what to keep', 'Save the plan and the prose separately',
+    'Begin with a question', 'Choose what to keep', 'Sketch a character', 'Save the plan and the prose separately',
     'Start an independent story', 'Optional tools and other starting points',
   ]);
+  await expect(reading).toContainText('Save to Background');
+  await expect(reading).toContainText('Save passage');
+  await expect(reading).toContainText('Jump to character sketch');
   await expect(reading.getByRole('button', { name: /^Play / })).toHaveCount(1);
 }
 
@@ -88,6 +94,9 @@ test('public showcase opens only the selected video under the Hosting policy', a
   await expect(builderCard).toContainText('1:35');
   await expect(builderCard.locator('img')).toHaveAttribute('src', '/showcase/story-builder.webp');
   const readme = await readFile(new URL('../../README.md', import.meta.url), 'utf8');
+  for (const id of ['writing', 'story-builder']) expect(readme).toContain('https://private-fiction.top/demo/#' + id + ')');
+  expect(readme).toContain('[Try the interactive demos in beta](https://private-fiction.top/beta/demo/)');
+  expect(readme).toContain('[Start with one line (beta)](https://private-fiction.top/beta/demo/#story-builder-premise)');
   expect(readme).toContain(`<a href="${watchUrl + builderId}"><img src="public/showcase/story-builder.webp" width="200" alt="Watch ${builderTitle} on YouTube"></a> | **${builderTitle}** · Story Builder · 1:35<br>${builderDescription}`);
   await expect(showcase.getByRole('link', { name: 'Visit our YouTube channel' })).toHaveAttribute('href',
     'https://www.youtube.com/channel/UCykh7lxqaqxYbytBXPHyNIw/');
@@ -95,9 +104,12 @@ test('public showcase opens only the selected video under the Hosting policy', a
   await expect(page.locator('iframe, link[rel="preconnect"], link[rel="dns-prefetch"]')).toHaveCount(0);
   await expect(page.getByLabel('API key', { exact: true })).toHaveCount(0);
   await openDemo(page, showcase.getByRole('link', { name: /Try the writing demo.*new tab/ }), 'writing');
+  await openDemo(page, showcase.getByRole('link', { name: /Try Story Builder.*new tab/ }), 'story-builder-premise');
+  await openDemo(page, showcase.getByRole('link', { name: /Try the background demo.*new tab/ }), 'story-builder');
   await press(page, 'Guide');
   await expect(guide(page).getByRole('heading', { name: 'Interactive demos' })).toBeVisible();
-  await openDemo(page, guide(page).getByRole('link', { name: /Build a story.*new tab/ }), 'story-builder');
+  await openDemo(page, guide(page).getByRole('link', { name: /Start with one line.*new tab/ }), 'story-builder-premise');
+  await openDemo(page, guide(page).getByRole('link', { name: /Start with background.*new tab/ }), 'story-builder');
   await guide(page).getByRole('button', { name: 'Close dialog' }).click();
   for (const image of await showcase.locator('img').all()) {
     await image.scrollIntoViewIfNeeded();
@@ -246,6 +258,8 @@ test('onboarding and Guide playback preserve setup, reading position and story s
   await press(page, 'Discover Private Fiction');
   const discovery = page.getByRole('dialog', { name: 'Discover Private Fiction' });
   await openDemo(page, discovery.getByRole('link', { name: /Try the writing demo.*new tab/ }), 'writing');
+  await openDemo(page, discovery.getByRole('link', { name: /Try Story Builder.*new tab/ }), 'story-builder-premise');
+  await openDemo(page, discovery.getByRole('link', { name: /Try the background demo.*new tab/ }), 'story-builder');
   const discoveryPlay = discovery.getByRole('button', { name: `Play ${builderTitle}` });
   await discoveryPlay.click();
   await expect(player(page, builderTitle).frameLocator('iframe').getByText('Intercepted video player')).toBeVisible();
@@ -253,7 +267,8 @@ test('onboarding and Guide playback preserve setup, reading position and story s
   await expect(discoveryPlay).toBeFocused();
   await press(page, 'Return to your workspace');
   await openGuide(page);
-  await openDemo(page, guide(page).getByRole('link', { name: /Build a story.*new tab/ }), 'story-builder');
+  await openDemo(page, guide(page).getByRole('link', { name: /Start with one line.*new tab/ }), 'story-builder-premise');
+  await openDemo(page, guide(page).getByRole('link', { name: /Start with background.*new tab/ }), 'story-builder');
   for (const [title, id, chapter] of films) {
     await guide(page).getByRole('button', { name: chapter, exact: true }).click();
     const trigger = play(page, title);
@@ -264,7 +279,8 @@ test('onboarding and Guide playback preserve setup, reading position and story s
     }
     if (chapter === builderChapter) {
       await checkBuilderChapter(page);
-      await openDemo(page, guide(page).getByRole('link', { name: /Try it.*Build a story/ }), 'story-builder');
+      await openDemo(page, guide(page).getByRole('link', { name: /Try it.*Start with one line/ }), 'story-builder-premise');
+      await openDemo(page, guide(page).getByRole('link', { name: /Try it.*Start with background/ }), 'story-builder');
     }
     await expect(guide(page).getByRole('button', { name: /^Play / })).toHaveCount(1);
     await trigger.scrollIntoViewIfNeeded();
@@ -279,7 +295,7 @@ test('onboarding and Guide playback preserve setup, reading position and story s
     await press(page, 'Contents');
   }
   await press(page, 'Writing with existing material');
-  await openDemo(page, guide(page).getByRole('link', { name: /Try it.*Build a story/ }), 'story-builder');
+  await openDemo(page, guide(page).getByRole('link', { name: /Try it.*Start with background/ }), 'story-builder');
   await guide(page).getByRole('button', { name: 'Close dialog' }).click();
   await expect(page.getByLabel('Story draft')).toHaveValue('An unsubmitted draft.');
   expect((await writes.jsonValue()).filter(key => key !== 'device/continuity-v1')).toEqual([]);

@@ -49,7 +49,8 @@ function GuideReading({ page, go, setup, scrollToTop }: {
     <h4>Interactive demos</h4>
     <div className="guide-demos">
       <DemoLink className="guide-link" demo="writing">Write together</DemoLink>
-      <DemoLink className="guide-link" demo="story-builder">Build a story</DemoLink>
+      <DemoLink className="guide-link" demo="story-builder-premise">Start with one line</DemoLink>
+      <DemoLink className="guide-link" demo="story-builder">Start with background</DemoLink>
     </div>
     {setup}
     <h4>Your creative workspace</h4>
@@ -69,7 +70,10 @@ function GuideReading({ page, go, setup, scrollToTop }: {
     <GuideChapter chapter={page} existingMaterial={() => go('existing-material')}
       introVideo={chapter.id === 'generators' ? videoCard : undefined} />
     {chapter.id === 'coauthor' && <DemoLink className="guide-link" demo="writing">Try it — Write with Coauthor</DemoLink>}
-    {chapter.id === 'generators' && <DemoLink className="guide-link" demo="story-builder">Try it — Build a story from background material</DemoLink>}
+    {chapter.id === 'generators' && <div className="guide-demos">
+      <DemoLink className="guide-link" demo="story-builder-premise">Try it · Start with one line and sketch Mara</DemoLink>
+      <DemoLink className="guide-link" demo="story-builder">Try it · Start with background</DemoLink>
+    </div>}
     {chapter.id !== 'generators' && videoCard}
   </>;
 }
