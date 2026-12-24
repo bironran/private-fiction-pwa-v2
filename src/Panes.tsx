@@ -1,4 +1,4 @@
-import { StoryTools } from './StoryBuilderNotes';
+import { SketchPassageActions, StoryTools } from './StoryBuilderNotes';
 import { useStoryDocument, type DocumentNavigation } from './StoryDocument';
 import { RevisionActions } from './RevisionActions';
 import { SavedFact } from './SavedFact';
@@ -31,7 +31,7 @@ export type Panel = { kind: 'settings'; driveData?: boolean; savedBackup?: boole
   { kind: 'prepare-story' | 'review-story' | 'quick-setup' | 'references' | 'opening-editor' | 'discussion-summary' | 'starting-ideas' | 'story-tools' | 'story-settings' | 'story-narrative-style' | 'story-writing-instructions' }
   | { kind: 'organize-notes'; owner?: string }
   | { kind: 'story-document'; navigation: DocumentNavigation }
-  | { kind: 'sketch-options' }
+  | { kind: 'sketch-options' | 'story-sketch-menu' }
   | { kind: 'save-sketch'; message: Message; seed?: string } |
   ({ kind: 'new'; returning?: boolean } & NewSourceDraft) |
   { kind: 'edit' | 'rollback'; turn: Turn } | { kind: 'copy'; through?: string; target: 'story' | 'project' } | { kind: 'remove-source'; entry: Entry } |
@@ -548,6 +548,7 @@ export function ConversationPane({ session, source, active, open, workspace, jum
     .filter(row => row.proposals?.some(proposal => proposal.kind === attachedCard.proposal.kind)).length;
   const input = attached?.input ?? drafts[workspace];
   const starter = brainstorm ? session.planningStarter : undefined;
+  const showSketchTools = brainstorm && !session.planningStarterBlocked;
   const canSummarize = brainstorm && !generator && !input.trim();
   const busySummary = brainstorm && session.busy('summary');
   const showGeneratorWelcome = generator && !documentView && !attached && !summary && !busySummary && !session.busy(task) &&
@@ -709,7 +710,7 @@ export function ConversationPane({ session, source, active, open, workspace, jum
       </div>
       {(old || historical) && <small>Based on an earlier version</small>}
       {old ? <details><summary>Earlier reaction</summary><p>{message.text}</p></details> : message.text.trim()
-        ? <p data-reading-text={message === readingMessage ? '' : undefined}>{message.text}</p> : null}
+        ? <p id={brainstorm ? `discussion-text-${message.id}` : undefined} data-reading-text={message === readingMessage ? '' : undefined}>{message.text}</p> : null}
       {direct && <small className="accent">Next reply{direct.consumed ? ' · used' : ''}</small>}
       {message.idea && <small>Linked idea</small>}
       {generator && message.planning?.kind === 'proposal-discussion' && (() => {
@@ -731,18 +732,7 @@ export function ConversationPane({ session, source, active, open, workspace, jum
       {memoryChanges}
       {brainstorm && message.detailReview && <RememberedDetails session={session} source={source} owner={message.id} review={message.detailReview}
         organize={generator ? () => open({ kind: 'organize-notes' }) : undefined} />}
-      {generator && !historical && message.kind === 'partner' && message.text && (!message.planning || message.planning.kind === 'ordinary') &&
-        !messages.find(row => row.id === message.replyTo)?.discussionSource && <div className="actions">
-          <button type="button" className="preparation-link" disabled={session.readOnly} onClick={() => {
-            const selection = window.getSelection();
-            const article = document.getElementById(`discussion-${message.id}`);
-            const seed = selection?.anchorNode && selection.focusNode && article?.contains(selection.anchorNode) &&
-              article.contains(selection.focusNode) && message.text.includes(selection.toString()) ? selection.toString() : undefined;
-            open({ kind: 'save-sketch', message, seed });
-          }}>Save to Background</button>
-          {source.receipts.filter(receipt => receipt.source === message.id && receipt.proposal.kind === 'background-supplement' && receipt.selection === 'accepted')
-            .map(receipt => <button key={receipt.id} type="button" disabled={session.readOnly} onClick={() => void session.undo(receipt)}>Undo Background save</button>)}
-        </div>}
+      {brainstorm && !old && <SketchPassageActions source={source} session={session} message={message} open={open} />}
       {brainstorm && message.planning?.kind === 'setup' && message.planning.origin && <button type="button" className="preparation-link"
         onClick={() => document.getElementById(`discussion-${message.planning?.kind === 'setup' && message.planning.origin?.message}`)?.scrollIntoView({ block: 'nearest' })}>Compare earlier version</button>}
       {inlineProposals?.map(proposal => <ProposalCard key={proposal.id} proposal={proposal} source={source} session={session} open={open} old={old} message={message} discuss={discuss} />)}
@@ -814,8 +804,10 @@ export function ConversationPane({ session, source, active, open, workspace, jum
           document.getElementById(`discussion-${attachedCard.message.id}`)?.scrollIntoView({ block: 'nearest' })}>Discussing {attachedCard.proposal.kind === 'foundation' ? 'Foundation' : 'Opening'} · version {attachedVersion}</button>
           <button type="button" className="preparation-link" aria-label="Remove proposal attachment" onClick={() => session.detachProposal()}>×</button></>
           : <strong className="accent truncate">Discuss with Coauthor</strong>}
-        {generator && session.sketchSelection && <button type="button" className="preparation-link"
-          onClick={() => open({ kind: 'sketch-options' })}>Sketch options</button>}
+        {showSketchTools && !generator && <button type="button" className="preparation-link planning-starter"
+          disabled={session.sketchBlocked} onClick={() => open({ kind: 'story-sketch-menu' })}>Sketch…</button>}
+        {showSketchTools && session.sketchSelection && <button type="button" className="preparation-link planning-starter"
+          disabled={session.sketchBlocked} onClick={() => open({ kind: 'sketch-options' })}>Sketch options</button>}
         {starter && <button type="button" className="preparation-link planning-starter" title={'Send to Coauthor — ' + starter}
           disabled={session.readOnly || session.busy(task) || busySummary}
           onClick={() => void session.askWhatStandsOut(source.id)}>What stands out?</button>}
@@ -829,7 +821,7 @@ export function ConversationPane({ session, source, active, open, workspace, jum
           : <span className="keyboard-hint">Ctrl / ⌘ + Enter to submit</span>}
         <div className="aux">{(session.busy(task) || busySummary || !brainstorm && session.retryingReaction) &&
           <button type="button" onClick={() => session.cancel(busySummary ? 'summary' : session.retryingReaction && !brainstorm ? 'post' : task)}>Cancel</button>}
-          {generator && !session.busy(task) && !busySummary && !attached && session.canUndoChecklistInsertion &&
+          {showSketchTools && !session.sketchBlocked && session.canUndoChecklistInsertion &&
             <button type="button" aria-label="Undo sketch insertion" onClick={() => {
               session.undoChecklistInsertion();
               document.querySelector<HTMLTextAreaElement>('[aria-label="Brainstorm draft"]')?.focus();

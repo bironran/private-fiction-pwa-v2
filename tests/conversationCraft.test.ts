@@ -60,7 +60,10 @@ test('ordinary planning gets one short cue with the saved effective choices', ()
 
 test('one interpretation of overrides, visible reactions and shared techniques', () => {
   const plan = (s?: Parameters<typeof effectiveNarrativeStyle>[0]) => conversationCraft('brainstorm', s);
-  expect(plan()).toContain('what they notice first');
+  expect(plan()).toContain('what they notice first or would notice had changed');
+  expect(plan()).toContain('a physical detail that changes what someone can hear or do');
+  expect(plan({ omit: ['habit-of-attention', 'life-around-the-scene'] })).not.toMatch(/would notice had changed|physical detail/);
+  expect(plan({ profiles: ['dialogue'] })).toContain('how a voice sounds and how its wording changes with its listener');
   expect(plan({ profiles: ['unknown-profile'] })).toBe(plan());
   expect(plan({ suggest: ['cadence', 'compress', 'linger', 'omission', 'room-to-reply'] })).toBe(plan());
   expect(plan(style).split('a line with two meanings')).toHaveLength(2);

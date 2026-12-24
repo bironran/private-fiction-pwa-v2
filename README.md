@@ -10,7 +10,7 @@ Private Fiction is free and open source. It stores writing in a local encrypted 
 
 [Open the official app](https://private-fiction.top/) · **[Try the interactive demos in beta](https://private-fiction.top/beta/demo/)** · [Visit the official YouTube channel](https://www.youtube.com/channel/UCykh7lxqaqxYbytBXPHyNIw/)
 
-**Story Builder** lets you turn a question into a reusable story generator. In **Story tools**, choose **Sketch** beside **Main characters**. Ask about a habit, a relationship or a private ambition. With **Save to Background**, you can keep the details you like even if you started without a file. Review Foundation and Opening separately. The in-app Guide walks through the workflow.
+**Story Builder** lets you turn a question into a reusable story generator. In **Story tools**, choose **Sketch** beside **Main characters**. Ask about a habit, a relationship or a private ambition. Use **Sensory details** to explore a voice, place or object, or choose **Sketch…** in an existing story’s Brainstorm. With **Save to Background**, you can keep the details you like even if you started without a file. Review Foundation and Opening separately. The in-app Guide walks through the workflow.
 
 ## Try Private Fiction
 

@@ -1,4 +1,4 @@
-import { SketchOptions, SketchSupplement, StoryTools } from './StoryBuilderNotes';
+import { SketchOptions, SketchSupplement, StorySketchMenu, StoryTools } from './StoryBuilderNotes';
 import type { DocumentNavigation } from './StoryDocument';
 import { Dialog } from './ui';
 import { NarrativeStyleDialog } from './NarrativeStyleDialog';
@@ -323,7 +323,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
     }
     if (next.kind === 'references') selectFoundation('background');
     const scoped = next.kind === 'prepare-story' || next.kind === 'quick-setup' || next.kind === 'references' ||
-      next.kind === 'story-settings' || next.kind === 'sketch-options' || next.kind === 'save-sketch' ||
+      next.kind === 'story-settings' || next.kind === 'sketch-options' || next.kind === 'story-sketch-menu' || next.kind === 'save-sketch' ||
       next.kind === 'foundation' || next.kind === 'opening-editor' || next.kind === 'project-text' || next.kind === 'proposal' || next.kind === 'rewrite-directions';
     setOverlay({ panel: next, parents: [], scope: scoped ? source?.id : undefined });
   }
@@ -616,8 +616,10 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
     {panel?.kind === 'story-narrative-style' && source && <NarrativeStyleDialog source={source} session={session} close={closePanel}
       settings={() => drillPanel({ kind: 'settings' })} />}
     {panel?.kind === 'story-writing-instructions' && source && <WritingInstructionsDialog source={source} session={session} close={closePanel} />}
-    {panel?.kind === 'sketch-options' && source?.kind === 'project' && <SketchOptions source={source} session={session} close={closePanel} discuss={goToDiscussion} />}
-    {panel?.kind === 'save-sketch' && source?.kind === 'project' &&
+    {panel?.kind === 'story-sketch-menu' && source?.kind === 'story' && work === 'brainstorm' &&
+      <StorySketchMenu source={source} session={session} close={closePanel} discuss={goToDiscussion} />}
+    {panel?.kind === 'sketch-options' && source && work === 'brainstorm' && <SketchOptions source={source} session={session} close={closePanel} discuss={goToDiscussion} />}
+    {panel?.kind === 'save-sketch' && source && work === 'brainstorm' &&
       <SketchSupplement source={source} session={session} message={panel.message} seed={panel.seed} close={closePanel} />}
     {panel?.kind === 'review-story' && source?.kind === 'project' && reviewDraft?.source.id === source.id &&
       <ReviewStory source={source} session={session} close={closePanel} edit={drillPanel} draft={reviewDraft} change={setReviewDraft}

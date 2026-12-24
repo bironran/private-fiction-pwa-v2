@@ -1155,6 +1155,12 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
 .project-narrow .composer-tools > .planning-starter { flex-shrink: 0; margin-inline-end: 4px; }
 .story-tools-trigger { margin-inline-start: auto; min-width: max-content; }
 .story-tools-body { display: grid; gap: 5px; }
+.story-sketch-dialog .actions { flex-wrap: wrap; }
+.story-sketch-dialog button { min-height: 44px; }
+.story-sketch-choices { display: grid; gap: 4px; }
+.story-sketch-choices button { text-align: start; }
+.background-save-receipt { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; overflow-wrap: anywhere; }
+
 .story-tools-sheet > .story-tools-body { overflow: auto; padding: 0 14px 14px; }
 .story-topic-list { list-style: none; margin: 0; padding: 0 8px; }
 .story-topic-list li { display: flex; align-items: center; gap: 8px; min-height: 44px; }

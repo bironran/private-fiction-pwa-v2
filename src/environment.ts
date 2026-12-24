@@ -1,4 +1,4 @@
-export const storageContract = 'v2-idb2-portable8-r18';
+export const storageContract = 'v2-idb2-portable8-r19';
 export const stableDatabase = 'private-fiction-v2-local';
 
 export function releaseEnvironment(beta: boolean) {

@@ -970,7 +970,9 @@ test('Story tools stay reachable and toggles and Sketch preserve draft and geome
       await page.setViewportSize({ width, height });
       const tools = await storyTools(page);
       const rows = tools.locator('.story-topic-list li');
-      await expect(rows).toHaveCount(7);
+      await expect(rows).toHaveCount(8);
+      await expect(rows.locator('label')).toHaveText(['Premise', 'Main characters', 'Relationships', 'Supporting cast',
+        'Places & routines', 'Sensory details', 'Rules & limits', 'Opening situation']);
       const offset = await rows.first().locator('label').evaluate(el => {
         const box = el.querySelector('input')!.getBoundingClientRect();
         const range = document.createRange();
@@ -995,6 +997,15 @@ test('Story tools stay reachable and toggles and Sketch preserve draft and geome
   await tools.getByRole('button', { name: 'Sketch supporting cast' }).click();
   await expect(draft).toBeFocused();
   await expect(draft).toHaveValue(/June Park has one painting to hang.\n\nSuggest three people/);
+  await button(page, 'Undo sketch insertion').click();
+  await expect(draft).toHaveValue('June Park has one painting to hang.');
+  await (await storyTools(page)).getByRole('button', { name: 'Sketch sensory details' }).click();
+  await expect(draft).toHaveValue(/hang\.\n\nSketch the physical and sensory details of the important people/);
+  await button(page, 'Sketch options').click();
+  const sensory = dialog(page, 'Sketch · Sensory details');
+  await sensory.getByLabel('Who or what?').fill('Ôtis’s paws and the $& latch');
+  await sensory.getByRole('button', { name: 'Use for this sketch', exact: true }).click();
+  await expect(draft).toHaveValue(/Ôtis’s paws and the \$& latch/);
   await button(page, 'Undo sketch insertion').click();
   await expect(draft).toHaveValue('June Park has one painting to hang.');
   expect(external).toEqual([]);
@@ -1074,4 +1085,165 @@ test('named sketch, chosen facets and scan findings lead to independently approv
   await dialog(page, 'Review & create story').getByRole('button', { name: 'Create independent story' }).click();
   await expect(page.getByTestId('story-pane')).toContainText(correctedOpening);
   expect(calls.filter(call => !call.system.startsWith('Extract only'))).toHaveLength(before);
+});
+
+test('existing-story sketches stay local and exact reply wording can become the first Background passage', async ({ page }) => {
+  test.setTimeout(60_000);
+  const selected = 'The fan swallows quiet voices.\nThe latch feels <warm>.';
+  const reply = `${selected}\n\nThe fan swallows quiet voices. It runs all night.`;
+  const opening = 'Mara closed the diner and checked the switch.';
+  const requests: { system: string; user: Record<string, unknown>; stream: boolean }[] = [];
+  let releaseTailoring!: () => void;
+  const delayed = new Promise<void>(resolve => { releaseTailoring = resolve; });
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1:4197\/)/, async route => {
+    if (route.request().url() !== 'https://api.venice.ai/api/v1/chat/completions') return route.abort();
+    const { messages, stream } = route.request().postDataJSON();
+    const system = messages[0].content;
+    const user = JSON.parse(messages[1].content);
+    if (!system.startsWith('Extract only')) requests.push({ system, user, stream });
+    if (stream) return route.fulfill({ contentType: 'text/event-stream', body:
+      `data: ${JSON.stringify({ choices: [{ delta: { content: 'In the quiet, Mara turned the latch.' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n` });
+    let response: unknown = user.currentAuthor ? { reply } : { characters: [], sceneCuts: [], reply: '' };
+    if (system.startsWith('Identify up to five missing details')) {
+      if (user.subject === 'Mara’s kitchen') {
+        await delayed;
+        response = { heading: 'Earlier draft', facets: [{ label: 'Stale', prompt: 'An obsolete question?' }] };
+      } else response = { heading: 'After the shift', facets: [
+        { label: 'Warmth', prompt: 'What holds the warmth after closing?' },
+        { label: 'Airflow', prompt: 'What moves when the door opens?' },
+      ] };
+    }
+    return route.fulfill({ json: { choices: [{ message: { content: JSON.stringify(response) }, finish_reason: 'stop' }] } });
+  });
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await vault(page, true);
+  await create(page, 'After closing');
+  await dialog(page, 'Make it your story').getByRole('button', { name: 'Start writing' }).click();
+  await expect(button(page, 'Sketch…')).toHaveCount(0);
+  await button(page, 'Add passage').click();
+  await dialog(page, 'Add passage').locator('textarea').fill(opening);
+  await button(page, 'Save passage').click();
+  await button(page, 'Brainstorm').click();
+  const draft = page.getByLabel('Brainstorm draft');
+  const sketch = button(page, 'Sketch…');
+  const choices = dialog(page, 'Sketch…');
+  const label = 'Sensory details';
+  await expect(button(page, 'Summarize')).toBeVisible();
+  await expect(button(page, 'What stands out?')).toHaveCount(0);
+  await sketch.click();
+  await expect(choices.locator('.story-sketch-choices button')).toHaveText([
+    'A character', 'A relationship', 'Supporting characters', 'A place or routine', label, 'A world rule or limitation', 'A forthcoming situation',
+  ]);
+  await page.keyboard.press('Escape');
+  await expect(sketch).toBeFocused();
+  for (const choice of ['A character', 'A relationship', 'Supporting characters', 'A place or routine', label, 'A world rule or limitation', 'A forthcoming situation']) {
+    await sketch.click();
+    await choices.getByRole('button', { name: choice, exact: true }).click();
+    await expect(draft).toBeFocused();
+    await expect(draft).toHaveValue(/Use what the retained story establishes\./);
+    await button(page, 'Undo sketch insertion').click();
+    await expect(draft).toHaveValue('');
+  }
+  await draft.fill('Keep this question.\n');
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme });
+    for (const [width, height] of [[320, 480], [320, 568], [360, 640], [375, 667], [390, 844], [844, 390], [1280, 520], [1280, 860]]) {
+      await page.setViewportSize({ width, height });
+      const before = await geometry(page);
+      await sketch.click();
+      await choices.getByRole('button', { name: label, exact: true }).click();
+      await expect(button(page, 'Sketch options')).toBeInViewport();
+      await expect(button(page, 'Discuss')).toBeInViewport({ ratio: 0.98 });
+      await button(page, 'Undo sketch insertion').click();
+      await expect(draft).toHaveValue('Keep this question.\n');
+      expect(await geometry(page)).toEqual(before);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    }
+  }
+  for (const version of ['2.2', '2.3']) {
+    await page.getByLabel('App menu').click();
+    await button(page, 'Settings').click();
+    await page.getByRole('combobox', { name: 'System prompt version' }).selectOption(version);
+    await button(page, 'Save settings').click();
+    await expect(dialog(page, 'Settings')).toBeHidden();
+    await expect(sketch).toBeVisible();
+    await expect(draft).toHaveValue('Keep this question.\n');
+    await draft.press('Control+a');
+    await draft.press('Backspace');
+    await expect(draft).toHaveValue('');
+    await expect(button(page, 'What stands out?')).toHaveCount(version === '2.3' ? 1 : 0);
+    await expect(button(page, 'Summarize')).toBeVisible();
+    await draft.fill('Keep this question.\n');
+  }
+  expect(requests).toEqual([]);
+  await draft.fill('What changes when Mara turns the fan off?');
+  await button(page, 'Discuss').click();
+  const prose = page.locator('.message > p').filter({ hasText: 'It runs all night.' });
+  await expect(prose).toBeVisible();
+  await expect(button(page, 'Summarize')).toBeVisible();
+  expect(requests).toHaveLength(1);
+  expect(JSON.stringify(requests[0].user)).toContain(opening);
+  const save = button(page, 'Save to Background');
+  const review = dialog(page, 'Save to Background');
+  // A cross-boundary selection falls back to the whole reply.
+  await prose.evaluate(node => {
+    const range = document.createRange();
+    range.setStart(node.parentElement!.querySelector('.eyebrow')!.firstChild!, 0);
+    range.setEnd(node.firstChild!, 10);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  });
+  await save.click();
+  await expect(review).toContainText('Whole reply');
+  await expect(review.getByRole('textbox', { name: 'Passage', exact: true })).toHaveValue(reply);
+  await page.keyboard.press('Escape');
+  await prose.evaluate((node, length) => {
+    const range = document.createRange();
+    range.setStart(node.firstChild!, 0);
+    range.setEnd(node.firstChild!, length);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  }, selected.length);
+  await save.click();
+  await expect(review).toContainText('Selected text');
+  await expect(review.getByRole('textbox', { name: 'Passage', exact: true })).toHaveValue(selected);
+  const approved = 'At full speed the extractor swallows quiet voices.\nThe latch feels <warm>.';
+  await review.getByLabel('Passage title').fill('Fan and latch');
+  await review.getByRole('textbox', { name: 'Passage', exact: true }).fill(approved);
+  await review.getByRole('button', { name: 'Save passage' }).click();
+  await expect(review).toBeHidden();
+  await expect(page.getByText('Saved to Background · Fan and latch')).toBeVisible();
+  expect(requests).toHaveLength(1);
+  expect(requests[0].system).toContain('a physical detail that changes what someone can hear or do');
+  await sketch.click();
+  await choices.getByRole('button', { name: label, exact: true }).click();
+  await draft.fill('Keep my edited draft.');
+  await button(page, 'Sketch options').click();
+  const options = dialog(page, 'Sketch · Sensory details');
+  const subject = options.getByLabel('Who or what?');
+  await subject.fill('Mara’s kitchen');
+  await button(page, 'Tailor with AI').click();
+  await expect.poll(() => requests.at(-1)?.user.subject).toBe('Mara’s kitchen');
+  await subject.fill('the night shift');
+  releaseTailoring();
+  await expect(button(page, 'Tailor with AI')).toBeEnabled();
+  await expect(options.getByText('Stale', { exact: true })).toHaveCount(0);
+  await button(page, 'Tailor with AI').click();
+  await options.getByRole('checkbox', { name: /Airflow/ }).uncheck();
+  await button(page, 'Append selected questions').click();
+  await expect(draft).toHaveValue('Keep my edited draft.\n\nAbout the night shift:\n\nWhat holds the warmth after closing?');
+  await expect(button(page, 'Undo sketch insertion')).toBeVisible();
+  await button(page, 'Undo sketch insertion').click();
+  await expect(draft).toHaveValue('Keep my edited draft.');
+  await draft.fill('');
+  await expect(button(page, 'What stands out?')).toBeVisible();
+  await button(page, 'Writing').click();
+  await button(page, 'Continue').click();
+  await expect(page.getByTestId('story-pane')).toContainText('In the quiet, Mara turned the latch.');
+  const written = requests.find(item => item.stream)!;
+  expect(JSON.stringify(written.user)).toContain(JSON.stringify(approved));
+  expect(JSON.stringify(written.user)).not.toContain('It runs all night.');
+  await button(page, 'Brainstorm').click();
+  await page.getByRole('button', { name: 'Undo Background save · Fan and latch' }).click();
+  await expect(page.getByText('Saved to Background · Fan and latch')).toHaveCount(0);
 });
