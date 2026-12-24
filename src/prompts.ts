@@ -1,3 +1,4 @@
+import { topicMarks, topicOrder } from './storyBuilderTopics';
 import { actionFor, priorDraftMask, projectSuggestionRequest, resolveProposal, selectPlanning, setupDirectionSource, setupFields,
   type PlanningProjection, type ReviewRange } from './planning';
 import { conversationCraft } from './conversationCraft';
@@ -273,6 +274,8 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
   if (attachedAction && !attachment) throw new Error('The original setup proposal is no longer available.');
   const ordinaryPlanning = task === 'brainstorm' && !setup && !attachment && !current?.idea &&
     !current?.discussionSource && !context?.adaptationDiscussion && !context?.briefCandidate;
+  const generatorDiscussion = generator && ordinaryPlanning && !extra && current?.kind === 'author';
+  const marks = generatorDiscussion ? topicMarks(source) : undefined;
   const cite = Boolean(setup || ordinaryPlanning || task === 'summary');
   const allPlanning = context?.planningSource ?? source;
   const maskDraft = setup ? priorDraftMask(allPlanning, setup.origin) : undefined;
@@ -442,6 +445,7 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
     ].filter(Boolean).join(' ') : '';
     system = [coauthor, attachment ? attachedDiscussion : currentTask, setupRule || (!attachment && current ? conversationalGrounding : ''),
       ordinaryPlanning && materialPlanning, cite && rememberDetails,
+      generatorDiscussion && 'In this generator discussion you may also offer up to 16 independently selectable invented details in suggestedDetails, each as {"text":"one reusable claim","quote":"a unique exact supporting phrase from your reply"}. These are suggestions, even when the quoted wording fits. Keep established choices in rememberedDetails with their author citations. Give requested sketches fully in reply. Leave gaps open for a known-only request. Optionally return topicsDiscussed using premise, main_characters, relationships, supporting_cast, setting, rules, opening. Mark only substantively developed topics, including details in the current author message. A question alone or a bare mention never counts. When the current discussion naturally winds down, you may suggest one concrete next step based on nextOpenTopic. No question is required.',
       usesCharacterGuidance(version) ? betaCharacterCreation : '',
       fields.includes('opening') && usesCharacterGuidance(version) ? `For the proposed Opening prose only: ${betaCharacterPortrayal}` : '',
       fields.includes('opening') && version === narrativeStyleVersion ? `Apply the following craft suggestions only to the proposed Opening prose. ${narrativeStyleGuidance(source.narrativeStyle)}` : '',
@@ -486,6 +490,7 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
       writingDiscussion: transcript(source.writing.filter(message => message.kind !== 'imported' && message.kind !== 'summary' && message.id !== current?.id &&
         (message.kind !== 'partner' || message.text.trim()) && (!message.post || source.turns.some(turn => turn.version === message.post)))
         .map(message => maskDraft ? { ...message, text: draftMask(message.text, message) } : message), source, task !== 'post'),
+      nextOpenTopic: marks && topicOrder.find(topic => !marks.has(topic)),
       currentAuthor: current?.text, selectedIdea: linked && !linked.role ? ideaData(linked) : undefined,
     };
     if (task === 'discuss' && extra && typeof extra === 'object') {

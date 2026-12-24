@@ -1,3 +1,4 @@
+import { OrganizeNotes, SketchSupplement, StoryChecklist } from './StoryBuilderNotes';
 import type { ScenePosition } from './scenes';
 import { LibraryShelf } from './LibraryShelf';
 import { BackgroundSheet } from './BackgroundGuide';
@@ -250,6 +251,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
     closeMenu();
     if (next.kind === 'references') selectFoundation('background');
     const scoped = next.kind === 'prepare-story' || next.kind === 'quick-setup' || next.kind === 'references' ||
+      next.kind === 'story-checklist' || next.kind === 'organize-notes' || next.kind === 'save-sketch' ||
       next.kind === 'foundation' || next.kind === 'opening-editor' || next.kind === 'project-text' || next.kind === 'proposal' || next.kind === 'rewrite-directions';
     setOverlay({ panel: next, parents: [], scope: scoped ? source?.id : undefined });
   }
@@ -518,6 +520,12 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
       <button type="button" onClick={() => openPanel({ kind: 'diagnostics', chain: state.backgroundNotice!.chain })}>View diagnostics</button>
       <button type="button" aria-label="Dismiss background coverage notice" onClick={session.dismissBackgroundNotice}>×</button>
     </div>}
+    {panel?.kind === 'story-checklist' && source?.kind === 'project' &&
+      <StoryChecklist source={source} session={session} close={closePanel} open={drillPanel} discuss={goToDiscussion} />}
+    {panel?.kind === 'organize-notes' && source?.kind === 'project' &&
+      <OrganizeNotes source={source} session={session} close={closePanel} open={drillPanel} discuss={goToDiscussion} />}
+    {panel?.kind === 'save-sketch' && source?.kind === 'project' &&
+      <SketchSupplement source={source} session={session} message={panel.message} seed={panel.seed} close={closePanel} />}
     {panel?.kind === 'prepare-story' && source?.kind === 'project' &&
       <PrepareStory source={source} session={session} close={closePanel} edit={drillPanel} discuss={goToDiscussion}
         ideas={() => { setOverlay({ parents: [] }); choose('ideas'); }} suggest={suggestProject} review={() => reviewStory(true)} />}

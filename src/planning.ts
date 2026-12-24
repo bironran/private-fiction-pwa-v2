@@ -6,12 +6,14 @@ export type SetupScope = 'foundation' | 'opening' | 'both';
 export type ProposalReference = { message: string; revision?: string; proposal: string };
 export type PlanningAction =
   | { kind: 'ordinary' }
-  | { kind: 'setup'; scope: SetupScope; origin?: ProposalReference; directions?: string; keepWords?: string }
+  | { kind: 'setup'; scope: SetupScope; origin?: ProposalReference; directions?: string; keepWords?: string; reviewAuthority?: string }
   | { kind: 'proposal-discussion'; origin: ProposalReference; directions?: string };
 export type DiscussionSpan = { message: string; revision?: string; witness: string; start?: number; end?: number };
 export type ReviewRange = { first: string; last: string; start?: number; end?: number };
 export type Coverage = { direct: DiscussionSpan[]; via: string[]; missing: number; copied?: true };
-export type Detail = { id: string; text: string; from: DiscussionSpan[]; compare?: string; wordingCheck?: true };
+export type Detail = { id: string; text: string; from: DiscussionSpan[]; compare?: string; wordingCheck?: true; suggested?: true };
+export const detailReviewLimit = 16;
+export type DetailInput = { text: string; selected: boolean; wordingApproved?: true; compared?: true; replaces?: Fact };
 export type DetailReview = { basis: string; rows: Detail[]; partial?: true; reviewSummaryEdit?: true };
 export type PlanningProjection = { coverage: Coverage; aliases: Map<string, DiscussionSpan>; facts: Map<string, string> };
 
@@ -349,7 +351,8 @@ export function selectPlanning({ source, task, current, mask, range, cite, facts
 
 export function detailReviewMatches(source: Source, derived: Derived, owner: string, review: DetailReview) {
   const message = source.brainstorm.find(row => row.id === owner);
-  return !review.reviewSummaryEdit && detailReviewBasis(source, derived, owner, message) === review.basis;
+  return !review.reviewSummaryEdit && (detailReviewBasis(source, derived, owner, message) === review.basis ||
+    source.kind === 'project' && Boolean(message?.detailReview && review.rows.some(row => row.suggested)) && review.rows.every(row => row.suggested || detailEvidenceCurrent(source, row)));
 }
 
 export function detailReviewBasis(source: Source, derived: Derived, owner: string, message = source.brainstorm.find(row => row.id === owner)) {
@@ -377,7 +380,7 @@ export function supersededDetail(source: Source, key: string) {
     if (receipt.selection !== 'accepted' || receipt.proposal.kind !== 'fact' ||
         ![receipt.proposal.text, receipt.text].some(text => text !== undefined && detailKey(text) === key)) continue;
     const fact = source.facts.find(fact => fact.id === receipt.object);
-    if (fact && !fact.legacy && detailKey(fact.text) !== key) return { fact, evidence: receipt.reviewFrom };
+    if (!fact || !fact.legacy && detailKey(fact.text) !== key) return { fact, evidence: receipt.reviewFrom };
   }
 }
 
@@ -388,7 +391,7 @@ export function decodeDetails(value: unknown, projection: PlanningProjection | u
     issue(undefined, 'Expected a list of detail rows');
     return [];
   }
-  if (value.length > 16) issue(undefined, 'Additional rows exceeded the review limit');
+  if (value.length > detailReviewLimit) issue(undefined, 'Additional rows exceeded the review limit');
   const result: Detail[] = [];
   const seen = new Set(source.facts.filter(fact => !fact.legacy).map(fact => detailKey(fact.text)));
   const decided = new Set(source.receipts.map(receipt => receipt.id));
@@ -403,7 +406,7 @@ export function decodeDetails(value: unknown, projection: PlanningProjection | u
       }
     }
   }
-  for (const [index, item] of value.slice(0, 16).entries()) {
+  for (const [index, item] of value.slice(0, detailReviewLimit).entries()) {
     const { text, from, compare, verbatim } = item && typeof item === 'object' ? item : {};
     if (typeof text !== 'string' || !text.trim() || text.length > 1200 || !Array.isArray(from) ||
         !from.length || from.length > 4 || !from.some(alias => typeof alias === 'string' && alias.startsWith('a')) ||
@@ -427,8 +430,45 @@ export function decodeDetails(value: unknown, projection: PlanningProjection | u
     const wordingCheck = verbatim === true && !refs.some(ref => source.brainstorm.find(message => message.id === ref.message)
       ?.text.slice(ref.start, ref.end).includes(text));
     if (wordingCheck) issue(index, 'Verbatim wording needs comparison against its source');
-    result.push({ id: `${generation}/detail/${index}`, text, from: refs, compare: superseded?.fact.id ?? projection.facts.get(compare),
+    result.push({ id: `${generation}/detail/${index}`, text, from: refs, compare: superseded?.fact?.id ?? projection.facts.get(compare),
       wordingCheck: wordingCheck ? true : undefined });
+  }
+  return result;
+}
+
+// Suggested details cite a real span in the reply being admitted, never an author alias.
+export function decodeSuggestedDetails(value: unknown, message: Message, source: Source, accepted: Detail[],
+  issue: (index: number | undefined, reason: string) => void, replacing?: string): Detail[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) {
+    issue(undefined, 'Expected a list of suggested details');
+    return [];
+  }
+  const decided = new Set(source.receipts.map(receipt => receipt.id));
+  const known = new Set([...accepted.map(row => detailKey(row.text)), ...source.facts.map(fact => detailKey(fact.text)),
+    ...source.receipts.filter(receipt => receipt.proposal.kind === 'fact').map(receipt => detailKey(receipt.proposal.text)),
+    ...source.brainstorm.filter(row => row.id !== replacing).flatMap(row => [
+      ...(row.proposals ?? []).filter(item => item.kind === 'fact' && !decided.has(item.id)).map(item => detailKey(item.text)),
+      ...(row.detailReview?.rows ?? []).filter(item => !decided.has(item.id) && detailEvidenceCurrent(source, item)).map(item => detailKey(item.text)),
+    ])]);
+  const result: Detail[] = [];
+  for (const [index, candidate] of value.entries()) {
+    if (accepted.length + result.length === detailReviewLimit) {
+      issue(undefined, 'Additional rows exceeded the review limit');
+      break;
+    }
+    const { text, quote } = candidate && typeof candidate === 'object' ? candidate : {};
+    const start = typeof quote === 'string' && quote.trim() ? message.text.indexOf(quote) : -1;
+    if (typeof text !== 'string' || !text.trim() || text.length > 1200 || start < 0 ||
+        message.text.lastIndexOf(quote) !== start) {
+      issue(index, 'Suggested detail needs an unambiguous quotation from this reply');
+      continue;
+    }
+    const key = detailKey(text);
+    if (known.has(key)) continue;
+    known.add(key);
+    result.push({ id: `${message.operation ?? message.id}/suggested/${index}`, text, suggested: true,
+      from: [{ ...discussionSpan(message), start, end: start + quote.length }] });
   }
   return result;
 }

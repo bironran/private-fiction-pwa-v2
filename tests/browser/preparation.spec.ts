@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 
 const password = 'synthetic story preparation vault';
@@ -54,7 +55,7 @@ test('preparation keeps generator discussion direct and review keeps copy choice
   await create(page, 'The very long house title about a keeper at the threshold', 'generator');
   const prep = dialog(page, 'Prepare your story');
   await expect(prep.locator('.preparation-row-action')).toHaveText([
-    /Background & reference/, /Discuss with Coauthor/, /POV & agency/, /Narrative style/, /Foundation/, /Opening/, /Starting ideas/, /Discussion summary/, /Coauthor/,
+    /Background & reference/, /Discuss with Coauthor/, /Story checklist/, /POV & agency/, /Narrative style/, /Foundation/, /Opening/, /Starting ideas/, /Discussion summary/, /Coauthor/, /Organize notes/,
   ]);
   await expect(prep.getByText('Nothing to summarize yet')).toBeVisible();
   await expect(prep.getByRole('button', { name: 'Continue brainstorming' })).toBeInViewport();
@@ -714,4 +715,138 @@ test('editing a proposed detail keeps a later summary from offering the supersed
   await button(page, 'Accept summary').click();
   expect(outgoing?.corrections).toEqual([corrected]);
   expect(await geometry(page)).toEqual(fixed);
+});
+
+test('Story Builder reviews a manually saved Opening, revises it inside Organize notes, and copies only the approval', async ({ page }, info) => {
+  test.setTimeout(75_000);
+  const old = '“Dad, you’re letting the heat out,” Tamsin called across the lobby.';
+  const revised = '“Mr Reed, mind the draught,” Tamsin said from the lobby stairs.';
+  const direction = 'Use Mr Reed in the lobby. Dad is only for the projection booth.';
+  const requests: Record<string, unknown>[] = [];
+  const rules = JSON.parse(await readFile(new URL('../../firebase.json', import.meta.url), 'utf8'));
+  const csp = rules.hosting.headers[0].headers.find((header: { key: string }) => header.key === 'Content-Security-Policy').value;
+  const policyViolations: string[] = [];
+  await page.exposeFunction('storyBuilderPolicyViolation', (directive: string) => { policyViolations.push(directive); });
+  await page.addInitScript(() => document.addEventListener('securitypolicyviolation', event => {
+    const report = (window as unknown as { storyBuilderPolicyViolation: (directive: string) => Promise<void> }).storyBuilderPolicyViolation;
+    void report(event.violatedDirective);
+  }));
+  await page.route('http://127.0.0.1:4197/', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': csp } });
+  });
+  await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/u, async route => {
+    if (!route.request().url().startsWith('https://api.venice.ai/api/v1/chat/completions')) return route.abort();
+    const { messages } = route.request().postDataJSON();
+    const data = JSON.parse(messages[1].content);
+    requests.push(data);
+    const citation = data.excerpts?.find((row: { text: string }) => row.text === direction)?.alias;
+    const reply = data.task === 'opening' ? { findings: [{ kind: 'conflict', from: [citation],
+      passage: 'Dad, you’re letting the heat out', reason: 'That form of address is reserved for the booth.', direction }] }
+      : data.task === 'facts' || data.task === 'background' || data.task === 'ideas' ? { notes: [] }
+      : data.authorReviewedDirections ? { reply: 'Here is the revised lobby scene.', changes: [{ kind: 'opening', text: revised }] }
+      : { reply: 'That makes the address a quiet public distinction. Rosa runs the night shift.',
+          topicsDiscussed: ['relationships', 'supporting_cast'],
+          suggestedDetails: [{ text: 'Rosa runs the night shift.', quote: 'Rosa runs the night shift.' }] };
+    return route.fulfill({ json: { choices: [{ message: { content: JSON.stringify(reply) }, finish_reason: 'stop' }] } });
+  });
+  await page.setViewportSize({ width: 390, height: 780 });
+  await vault(page, true);
+  await create(page, 'Iris Cinema', 'generator');
+  const prep = dialog(page, 'Prepare your story');
+  await prep.getByRole('button', { name: /^Opening/ }).click();
+  const editor = dialog(page, 'Edit opening');
+  await editor.getByRole('textbox', { name: 'Opening', exact: true }).fill(old);
+  await editor.getByRole('button', { name: 'Save opening', exact: true }).click();
+  await prep.getByRole('button', { name: 'Discuss with Coauthor' }).click();
+  const input = page.getByRole('textbox', { name: 'Brainstorm draft' });
+  await input.fill('Keep my unsent idea.\n');
+  const before = await geometry(page);
+  await button(page, 'Checklist').click();
+  const list = dialog(page, 'Story checklist');
+  await list.getByRole('button', { name: 'Supporting cast' }).click();
+  await list.getByRole('button', { name: 'Sketch it for me' }).click();
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue(/Keep my unsent idea\.[\s\S]*Sketch one or two/);
+  expect(requests).toHaveLength(0);
+  expect(await geometry(page)).toEqual(before);
+  await input.fill(direction);
+  await button(page, 'Discuss').click();
+  await expect(page.getByText(/Discussed · Relationships, Supporting cast/)).toBeVisible();
+  await expect(page.getByText('Remembered details · 0 saved · 1 to review')).toBeVisible();
+  await button(page, 'Save to Background').click();
+  const supplement = dialog(page, 'Save to Background');
+  await supplement.getByRole('textbox', { name: 'Passage title' }).fill('Sunday crew');
+  await supplement.getByRole('textbox', { name: 'Passage', exact: true }).fill('Rosa runs the bakery shift on Sunday.');
+  await supplement.getByRole('button', { name: 'Save passage' }).click();
+  await expect(button(page, 'Undo Background save')).toBeVisible();
+  await input.fill('This draft must stay in the composer.');
+  await page.getByText('Story tools', { exact: true }).click();
+  await button(page, 'Organize notes').click();
+  const notes = dialog(page, 'Organize notes');
+  expect(requests).toHaveLength(1);
+  await notes.getByRole('button', { name: 'Start review' }).click();
+  await expect(notes.getByText('That form of address is reserved for the booth.')).toBeVisible();
+  await expect(notes.getByRole('progressbar')).toHaveAttribute('value', '4');
+  await expect(notes.getByText('No saved Foundation')).toBeVisible();
+  expect(JSON.stringify(requests)).not.toContain('This draft must stay');
+  const check = requests.find(item => item.task === 'opening');
+  expect(check?.documents).toMatchObject({ opening: old, foundation: '' });
+  await notes.getByRole('button', { name: 'Suggest a revised opening' }).click();
+  await expect(notes.getByRole('textbox', { name: 'Directions' })).toHaveValue(direction);
+  await notes.getByRole('button', { name: 'Generate revision' }).click();
+  await expect(notes.getByText(revised, { exact: true })).toBeVisible();
+  expect(JSON.stringify(requests.find(item => item.authorReviewedDirections))).not.toContain(old);
+  await notes.getByRole('button', { name: 'Accept revised opening' }).click();
+  await expect(notes.getByText('Opening saved', { exact: true })).toBeVisible();
+  await expect(notes.getByText('Opening updated · Recheck available', { exact: true })).toBeVisible();
+  await page.screenshot({ path: info.outputPath('story-builder-opening-reviewed-390.png') });
+  await notes.getByRole('button', { name: 'Close dialog' }).click();
+  await expect(input).toHaveValue('This draft must stay in the composer.');
+  await page.getByLabel('App menu').click();
+  await button(page, 'Lock vault').click();
+  await page.getByLabel('Vault passphrase').fill(password);
+  await button(page, 'Unlock').click();
+  await expect(page.getByText('Opening saved', { exact: true })).toBeVisible();
+  await button(page, 'Review & create story').click();
+  const createReview = dialog(page, 'Review & create story');
+  await expect(createReview.getByRole('checkbox', { name: 'Include the opening' })).toBeChecked();
+  await createReview.getByRole('button', { name: 'Create independent story' }).click();
+  await expect(page.getByText(revised, { exact: true })).toBeVisible();
+  await expect(button(page, 'Checklist')).toHaveCount(0);
+  expect(policyViolations).toEqual([]);
+});
+
+test('the checklist fits narrow and wide layouts and keeps the draft and focus when dismissed', async ({ page }) => {
+  await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/u, route => route.abort());
+  await vault(page);
+  await create(page, 'A reusable cinema', 'generator');
+  await dialog(page, 'Prepare your story').getByRole('button', { name: 'Continue brainstorming' }).click();
+  const input = page.getByRole('textbox', { name: 'Brainstorm draft' });
+  await input.fill('Keep the draft as is.\nSecond line.');
+  for (const [width, colorScheme] of [[320, 'dark'], [390, 'light'], [760, 'dark'], [1860, 'light']] as const) {
+    await page.setViewportSize({ width, height: 740 });
+    await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
+    const header = button(page, 'Checklist');
+    const before = await geometry(page);
+    await header.click();
+    const dock = page.getByRole('complementary', { name: 'Story checklist' });
+    const list = dialog(page, 'Story checklist');
+    if (width === 1860) await expect(dock).toBeVisible();
+    const surface = width === 1860 ? dock : list;
+    await surface.getByRole('button', { name: 'Rules & limits' }).click();
+    await expect(surface.getByRole('button', { name: 'Ask me' })).toBeVisible();
+    expect(await surface.evaluate(element => element.scrollWidth)).toBeLessThanOrEqual(width);
+    await page.keyboard.press('Escape');
+    await expect(header).toBeFocused();
+    expect(await geometry(page)).toEqual(before);
+    await expect(input).toHaveValue('Keep the draft as is.\nSecond line.');
+  }
+  await page.setViewportSize({ width: 390, height: 740 });
+  await button(page, 'Checklist').click();
+  await dialog(page, 'Story checklist').getByRole('button', { name: 'Supporting cast' }).click();
+  await dialog(page, 'Story checklist').getByRole('button', { name: 'Sketch it for me' }).click();
+  await button(page, 'Undo checklist insertion').click();
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue('Keep the draft as is.\nSecond line.');
 });

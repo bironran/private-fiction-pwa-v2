@@ -1083,3 +1083,31 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
 .remembered-review textarea {
   width: 100%;
 }
+
+.generator-heading-tools { display: flex; align-items: center; gap: .35rem; flex: none; margin-left: auto; }
+.generator-heading-tools button, .generator-heading-tools summary { min-height: 44px; display: flex; align-items: center; letter-spacing: normal; white-space: nowrap; }
+.generator-heading-tools .turn-actions { position: absolute; right: 0; left: auto; min-width: 13rem; }
+.checklist-topic { border-bottom: 1px solid var(--border); padding-block: .35rem; }
+.checklist-topic > div:first-child { display: flex; align-items: center; gap: .45rem; }
+.checklist-topic .check { min-width: 44px; justify-content: center; }
+.checklist-topic button, .checklist-topic .check { min-height: 44px; }
+.checklist-topic small { margin-inline-start: auto; }
+.note-form { display: grid; gap: .65rem; min-width: 0; }
+.note-form textarea, .note-form input { max-width: 100%; width: 100%; }
+.note-row, .document-check, .notes-progress { overflow-wrap: anywhere; min-width: 0; }
+.notes-progress progress { width: 100%; accent-color: var(--accent); }
+.note-row { border-top: 1px solid var(--border); padding-block: .65rem; }
+.note-row p, .note-evidence p, .document-check blockquote, .saved-fact p { white-space: pre-wrap; }
+.note-evidence blockquote { max-height: 12rem; overflow: auto; }
+.organize-notes .preparation-footer button { min-height: 44px; }
+@media (max-width: 500px) {
+  .generator-heading-tools { gap: 0; }
+  .pane-heading:has(.generator-heading-tools) > .eyebrow { display: none; }
+  .generator-heading-tools summary, .generator-heading-tools > button { padding-inline: .45rem; }
+}
+.conversation.with-checklist { grid-template-columns: minmax(0, 1fr) 17rem; }
+.conversation.with-checklist > .pane-heading, .conversation.with-checklist > .composer { grid-column: 1 / -1; }
+.story-checklist-dock { grid-column: 2; grid-row: 2; overflow: auto; border-inline-start: 1px solid var(--border); background: var(--side); }
+.story-checklist-dock .dialog-heading { padding: .35rem .6rem; gap: .35rem; }
+.story-checklist-dock h2 { font: 700 1rem system-ui, sans-serif; }
+.story-checklist-dock .preparation-body, .story-checklist-dock .preparation-footer { padding-inline: .5rem; }

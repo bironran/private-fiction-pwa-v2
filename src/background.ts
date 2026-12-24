@@ -17,7 +17,7 @@ export type BriefCandidate = Pick<BackgroundBrief, 'basis' | 'sections' | 'cover
 };
 export type BackgroundProposal = { id: string; text: string; basis: BriefBasis } & (
   | { kind: 'background-brief'; target: string; before: string; brief: string; references: BackgroundReference[] }
-  | { kind: 'background-supplement' }
+  | { kind: 'background-supplement'; title?: string }
   | { kind: 'background-replace'; target: string; revision: string; before: string }
 );
 

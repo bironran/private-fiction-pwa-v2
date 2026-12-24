@@ -641,11 +641,12 @@ function ProposalReview({ source, session, proposal, close }: {
   const manual = documentField && session.materialDraft(documentField);
   const producer = source.brainstorm.find(row => row.proposals?.some(item => item.id === proposal.id));
   const setup = actionFor(source, source.brainstorm.find(row => row.id === producer?.replyTo))?.kind === 'setup';
+  const reviewed = producer?.planning?.kind === 'setup' && Boolean(producer.planning.reviewAuthority);
   const exact = proposal.kind === 'opening' || proposal.kind === 'foundation' && (proposal.whole || setup);
   const changed = document !== base;
   const staleTarget = document !== undefined && (proposal.kind === 'foundation' || proposal.kind === 'opening') &&
-    !exact && replaceDocument(document, proposal) === undefined;
-  const disabled = session.readOnly || saving || Boolean(changed || manual || staleTarget || session.snapshot.driveConflicts[`2.1/${source.id}`]);
+    (!exact || reviewed) && replaceDocument(document, proposal) === undefined;
+  const disabled = session.readOnly || saving || Boolean(changed || manual || staleTarget || reviewed && producer && !session.revisedProposalCurrent(source, producer) || session.snapshot.driveConflicts[`2.1/${source.id}`]);
   const dismiss = () => { if (!submitting.current) wording === proposal.text ? close() : setGuard(true); };
   const keep = () => { setGuard(false); requestAnimationFrame(() => textarea.current?.focus({ preventScroll: true })); };
   const save = async () => {
@@ -653,8 +654,8 @@ function ProposalReview({ source, session, proposal, close }: {
     submitting.current = true;
     setSaving(true);
     try {
-      const compared = exact && base !== undefined ? { ...proposal, before: base } : proposal;
-      if (await session.decide(compared, 'accepted', undefined, wording)) close();
+      const compared = !reviewed && exact && base !== undefined ? { ...proposal, before: base } : proposal;
+      if (await session.decide(compared, 'accepted', undefined, wording, undefined, undefined, undefined, undefined, !reviewed && exact ? base : undefined)) close();
       else { setGuard(false); setError(session.snapshot.error || 'The local save failed. Your wording is still available.'); }
     } finally { submitting.current = false; setSaving(false); }
   };
