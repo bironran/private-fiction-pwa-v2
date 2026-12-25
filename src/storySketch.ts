@@ -46,6 +46,13 @@ export function sketchReplyAuthor(source: Source, reply: Message) {
   if (ordinary(reply) && ordinary(author)) return author;
 }
 
+export function retainedSketchReply(source: Source, reviewed: Message, author?: Message) {
+  const reply = source.brainstorm.find(row => row.id === reviewed.id);
+  if (!reply || !author || !sameSpan(discussionSpan(reviewed), reply)) return;
+  const currentAuthor = sketchReplyAuthor(source, reply);
+  if (currentAuthor && sameSpan(discussionSpan(author), currentAuthor)) return reply;
+}
+
 export function sketchReceiptMatches(receipt: Receipt, reply: Message) {
   return receipt.source === reply.id && receipt.proposal.kind === 'background-supplement' && receipt.selection === 'accepted' &&
     (receipt.reviewFrom ? receipt.reviewFrom.some(span => sameSpan(span, reply)) : !reply.revision && receipt.proposal.text === reply.text);

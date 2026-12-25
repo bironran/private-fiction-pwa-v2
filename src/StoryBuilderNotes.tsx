@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { anchorText, id, type Message, type Source } from './domain';
-import { detailEvidenceCurrent, detailKey, detailSupersession, dismissedDetail, sameSpan, discussionSpan } from './planning';
+import { detailEvidenceCurrent, detailKey, detailSupersession, dismissedDetail, sameSpan } from './planning';
 import { type NotePlan } from './organizeNotes';
 import type { Panel } from './Panes';
 import type { Session } from './session';
 import { storyTopics, topicMarks, topicOrder } from './storyBuilderTopics';
-import { sketchReplyAuthor, sketchReceiptMatches, storySketchChoices, storySketchLabel } from './storySketch';
+import { retainedSketchReply, sketchReplyAuthor, sketchReceiptMatches, storySketchChoices, storySketchLabel } from './storySketch';
 import { sketchWording } from './sensoryBatch';
 import { Dialog } from './ui';
 import { PreparationRow } from './StoryPreparation';
@@ -202,9 +202,7 @@ export function SketchSupplement({ source, session, message, seed, close }: Pick
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   const pending = useRef(false);
-  const current = source.brainstorm.find(row => row.id === message.id);
-  const currentAuthor = current && sketchReplyAuthor(source, current);
-  const stale = !current || !sameSpan(discussionSpan(message), current) || !author || !currentAuthor || !sameSpan(discussionSpan(author), currentAuthor);
+  const stale = !retainedSketchReply(source, message, author);
   const duplicate = source.background?.find(part => sketchWording(part.text) === sketchWording(text));
   const overlong = text.length > 24_000;
   const blocked = saving || session.readOnly || stale || overlong || !title.trim() || !text.trim();
