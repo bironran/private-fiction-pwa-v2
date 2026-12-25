@@ -1196,3 +1196,27 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
   .setup-composer .revision-actions button { padding-inline: 4px; min-width: 44px; }
   .setup-composer .revision-actions .remove-turn { width: 57px; }
 }
+
+.story-sketch-choice { display: flex; align-items: stretch; flex-wrap: wrap; }
+.story-sketch-choice > :first-child { flex: 1; }
+.story-topic-list li:has(.preparation-link) { flex-wrap: wrap; column-gap: 8px; row-gap: 0; }
+.story-topic-list li:has(.preparation-link) label { flex-basis: 45%; }
+.sensory-batch { width: min(660px, calc(100% - 24px)); }
+.sensory-batch button { min-height: 44px; }
+.sensory-body, .sensory-footer { overflow-wrap: anywhere; }
+.sensory-body { display: flex; flex-direction: column; gap: 10px; }
+.sensory-body > * { flex-shrink: 0; }
+.sensory-body :is(p, label, ol, ul, fieldset) { margin-block: 0; }
+.sensory-row { min-width: 0; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; }
+.sensory-row legend { max-width: 100%; font-weight: 650; }
+.sensory-fields { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+.sensory-fields > label { flex: 1 1 100px; min-width: 0; }
+.sensory-batch .actions { flex-wrap: wrap; }
+.sensory-footer .actions { justify-content: center; }
+.sensory-prose { white-space: pre-wrap; }
+.sensory-requests li + li { margin-block-start: 8px; }
+.sensory-suggestion { padding-inline: 10px; }
+@media (max-width: 760px) {
+  .sensory-batch { width: 100%; }
+  .sensory-footer { padding-block: 5px; gap: 3px; }
+}

@@ -31,7 +31,7 @@ export type Panel = { kind: 'settings'; driveData?: boolean; savedBackup?: boole
   { kind: 'prepare-story' | 'review-story' | 'quick-setup' | 'references' | 'opening-editor' | 'discussion-summary' | 'starting-ideas' | 'story-tools' | 'story-settings' | 'story-narrative-style' | 'story-writing-instructions' }
   | { kind: 'organize-notes'; owner?: string }
   | { kind: 'story-document'; navigation: DocumentNavigation }
-  | { kind: 'sketch-options' | 'story-sketch-menu' }
+  | { kind: 'sketch-options' | 'story-sketch-menu' | 'sensory-batch' }
   | { kind: 'save-sketch'; message: Message; seed?: string } |
   ({ kind: 'new'; returning?: boolean } & NewSourceDraft) |
   { kind: 'edit' | 'rollback'; turn: Turn } | { kind: 'copy'; through?: string; target: 'story' | 'project' } | { kind: 'remove-source'; entry: Entry } |

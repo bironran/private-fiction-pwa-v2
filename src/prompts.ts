@@ -263,11 +263,12 @@ function participationInstructions(gate: PostGate) {
 export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Source, derived: Derived, input?: Drafts['retry'], current?: Message, extra?: unknown,
   context?: { post?: PostGate; observation?: string; revision?: EditorialRequest; revisionTurn?: string; currentViewpoint?: string; briefCandidate?: BriefCandidate;
     adaptationDiscussion?: { coverage: string; sections: { title: string; text: string }[] }; backgroundBudget?: number; characterBackground?: boolean;
-    systemPromptVersion?: SystemPromptVersion; model?: Model; planningSource?: Source; validatedSetupDirections?: boolean; summaryRange?: ReviewRange }): Packet {
+    systemPromptVersion?: SystemPromptVersion; model?: Model; planningSource?: Source; validatedSetupDirections?: boolean; summaryRange?: ReviewRange; sensorySketch?: boolean }): Packet {
   if (task === 'situation-marker') return situationMarkerPacket(source, derived, source.turns.at(-1), context?.backgroundBudget).packet;
   const version = resolveSystemPromptVersion(context?.systemPromptVersion);
   const generator = task === 'brainstorm' && source.kind === 'project';
-  const action = generator ? actionFor(source, current) : undefined;
+  const sensory = task === 'brainstorm' && context?.sensorySketch;
+  const action = generator && !sensory ? actionFor(source, current) : undefined;
   const setup = action?.kind === 'setup' ? action : undefined;
   const attachedAction = action?.kind === 'proposal-discussion' ? action : undefined;
   const attachment = attachedAction && resolveDocument(context?.planningSource ?? source, attachedAction);
@@ -419,18 +420,21 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
     data = { ...fixed, characterOwnership: characterOwnership(partner), narrativeAgreement: narrativeAgreement(partner, version),
       historicalBackgroundGuide: briefDiscussed ? historicalBackgroundGuide(source) : undefined };
   } else {
-    const currentTask = setup ? 'For this setup request, prepare only the requested complete documents outside the immediate writing flow.'
+    const currentTask = sensory
+      ? 'Answer the sensory sketch question in currentAuthor. Return one complete JSON object with a nonempty reply string. Follow the requested passage format in that string. Keep all suggestions in reply.' +
+        (generator ? ' You may include topicsDiscussed: ["sensory"] when your reply materially develops sensory details. ' + materialTopicGuidance : '')
+      : setup ? 'For this setup request, prepare only the requested complete documents outside the immediate writing flow.'
       : task === 'post' ? post : task === 'brainstorm'
       ? 'Develop the story together outside the immediate writing flow. Explore alternatives and their consequences. Play out promising premises when invited. workingDiscussion is exploratory Brainstorm history. Re-evaluate older or deleted epochs against the current story. Valid structured ideas save under the app’s local rules. New ideas default to Later. Activation is an author action. Foundation, fact, next-reply and opening changes still need review. Accepted summaries and saved ideas can cross into Writing.'
       : 'Engage directly with the current author’s question or direction. Offer your own perspective where it helps. Honor the scope of the request, including a request for a brief answer. Keep tentative possibilities open.';
     const craft = version === narrativeStyleVersion &&
       (task === 'brainstorm' || (task === 'discuss' && source.kind === 'story')) &&
       current?.kind === 'author' && current.text.trim() && !setup && !attachment && !current.idea && !extra &&
-      !briefCandidate && !context?.adaptationDiscussion
+      !sensory && !briefCandidate && !context?.adaptationDiscussion
       ? conversationCraft(generator ? 'project' : task, source.narrativeStyle) : '';
-    const allowsIdeas = !setup && !attachment && !context?.adaptationDiscussion;
+    const allowsIdeas = !sensory && !setup && !attachment && !context?.adaptationDiscussion;
     const opportunity = task === 'post' ? (context?.post ? participationInstructions(context.post) : 'Leave reply empty when conversation would add nothing.')
-      : setup ? '' : 'Respond directly to currentAuthor. Use reply for an answer or discussion. If a specific idea fully answers the author, it may stand on its own with an empty reply string.';
+      : setup || sensory ? '' : 'Respond directly to currentAuthor. Use reply for an answer or discussion. If a specific idea fully answers the author, it may stand on its own with an empty reply string.';
     const presentedIdeas = task !== 'brainstorm' ? recentPresentedIdeas(source, active, bounded, omitted) : [];
     const profile = partner.personality.definitions[partner.personality.active]?.description;
     const fields = setup ? setupFields(setup.scope) : [];
@@ -444,11 +448,11 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
         : 'Write the document afresh. Preserve prior wording only in keepTheseExactWords.'} Follow authorReviewedDirections where supplied.`,
       fields.includes('foundation') && projectSetup[0], projectSetup[1], fields.includes('opening') && projectSetup[2],
     ].filter(Boolean).join(' ') : '';
-    system = [coauthor, attachment ? attachedDiscussion : currentTask, setupRule || (!attachment && current ? conversationalGrounding : ''),
-      ordinaryPlanning && materialPlanning, ordinaryPlanning && !generatorDiscussion && rememberDetails,
-      generatorDiscussion && ('Answer the writer first. When asked to sketch, give usable specifics. For known-only requests leave gaps open. Return topicsDiscussed with every materially developed topic from ' + topicOrder.join(', ') + '. A question alone or a bare name is insufficient. Give independently reviewable rememberedDetails for grounded author decisions as {"text":"one detail","from":["a0"]}, using supplied aliases and an author citation. For adoption, cite the author’s decision and the supplied partner wording where needed. Keep new proposals in suggestedDetails as {"text":"one detail","quote":"a short unique exact phrase in this reply"}. Use at most 16 details total. Copy selected verbatim wording exactly and set verbatim:true. Keep future plans conditional and private knowledge attributed. Optionally identify up to eight explicit people in characterMentions as {"name":"full name","source":"a0 or reply","quote":"unique exact quote containing the name"}. Use an actual supplied alias or reply. Omit guesses. ' + materialTopicGuidance),
-      generatorDiscussion && authorFacts.length > 0 && 'Use compare only to identify a supplied existing fact alias for an explicit comparison. Fact aliases are never discussion citations.',
-      usesCharacterGuidance(version) ? betaCharacterCreation : '',
+    system = [coauthor, attachment ? attachedDiscussion : currentTask, setupRule || (!sensory && !attachment && current ? conversationalGrounding : ''),
+      !sensory && ordinaryPlanning && materialPlanning, !sensory && ordinaryPlanning && !generatorDiscussion && rememberDetails,
+      !sensory && generatorDiscussion && ('Answer the writer first. When asked to sketch, give usable specifics. For known-only requests leave gaps open. Return topicsDiscussed with every materially developed topic from ' + topicOrder.join(', ') + '. A question alone or a bare name is insufficient. Give independently reviewable rememberedDetails for grounded author decisions as {"text":"one detail","from":["a0"]}, using supplied aliases and an author citation. For adoption, cite the author’s decision and the supplied partner wording where needed. Keep new proposals in suggestedDetails as {"text":"one detail","quote":"a short unique exact phrase in this reply"}. Use at most 16 details total. Copy selected verbatim wording exactly and set verbatim:true. Keep future plans conditional and private knowledge attributed. Optionally identify up to eight explicit people in characterMentions as {"name":"full name","source":"a0 or reply","quote":"unique exact quote containing the name"}. Use an actual supplied alias or reply. Omit guesses. ' + materialTopicGuidance),
+      !sensory && generatorDiscussion && authorFacts.length > 0 && 'Use compare only to identify a supplied existing fact alias for an explicit comparison. Fact aliases are never discussion citations.',
+      !sensory && usesCharacterGuidance(version) ? betaCharacterCreation : '',
       openingInstructions && writingInstructionsRule,
       fields.includes('opening') && usesCharacterGuidance(version) ? `For the proposed Opening prose only: ${betaCharacterPortrayal}` : '',
       fields.includes('opening') && version === narrativeStyleVersion ? `Apply the following craft suggestions only to the proposed Opening prose. ${narrativeStyleGuidance(source.narrativeStyle)}` : '',
@@ -483,7 +487,7 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
       keepTheseExactWords: setup?.keepWords,
       revisionInput,
       writingInstructions: openingInstructions,
-      currentAuthorAlias: generatorDiscussion ? 'a0' : undefined,
+      currentAuthorAlias: !sensory && generatorDiscussion ? 'a0' : undefined,
       attachedProposal: attachedAction && attachment && { kind: attachment.field, text: attachment.text,
         feedback: source.brainstorm.filter(message => message.id !== current?.id && message.planning?.kind === 'proposal-discussion' &&
           same(message.planning.origin, attachedAction.origin) && same(message.planning.saved, attachedAction.saved)).slice(-8).map(message => ({ speaker: message.kind, text: message.text })),
@@ -496,7 +500,7 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
       writingDiscussion: transcript(source.writing.filter(message => message.kind !== 'imported' && message.kind !== 'summary' && message.id !== current?.id &&
         (message.kind !== 'partner' || message.text.trim()) && (!message.post || source.turns.some(turn => turn.version === message.post)))
         .map(message => maskDraft ? { ...message, text: draftMask(message.text) } : message), source, task !== 'post'),
-      nextOpenTopic: marks && topicOrder.find(topic => !marks.has(topic)),
+      nextOpenTopic: !sensory && marks ? topicOrder.find(topic => !marks.has(topic)) : undefined,
       currentAuthor: current?.text, selectedIdea: linked && !linked.role ? ideaData(linked) : undefined,
     };
     if (task === 'discuss' && extra && typeof extra === 'object') {
@@ -550,7 +554,7 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
     };
     if (creative) {
       const material = creativeBackground(task, source, system, fields, briefCandidate, budget - margin, true,
-        !setup && !attachment, { size: (rules, fields) => size(rules + planningRules, fields), select });
+        !sensory && !setup && !attachment, { size: (rules, fields) => size(rules + planningRules, fields), select });
       system = material.system;
       fields = material.data;
       background = material.background;

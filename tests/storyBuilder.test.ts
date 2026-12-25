@@ -3,11 +3,13 @@ import { expect, test, vi } from 'vitest';
 import { authoredOpening, id, initialGlobals, newSource, type Activity, type Message } from '../src/domain';
 import { discussionSpan } from '../src/planning';
 import * as organizer from '../src/organizeNotes';
-import { wire, type Completion } from '../src/provider';
-import { backgroundBasis, requestTokens } from '../src/background';
+import { IncompleteStructuredResponse, wire, type Completion } from '../src/provider';
+import { backgroundBasis, newBackgroundPart, requestTokens } from '../src/background';
 import { activityKey, LocalDatabase, Repository, sourceKey } from '../src/repository';
 import { Session } from '../src/session';
 import { sketchReceiptMatches, sketchReplyAuthor } from '../src/storySketch';
+import { readSensoryReply, sensoryPlan, sketchRequestCount, type SketchRow } from '../src/sensoryBatch';
+import { systemPromptVersions } from '../src/writingPrompts';
 import { topicMarks } from '../src/storyBuilderTopics';
 import { decodeTransfer, encodeBackup, encodeLibrary, encodeTransfer } from '../src/transfer';
 
@@ -588,4 +590,222 @@ test('reviewed story passages survive retry, rollback, encrypted reopen and tran
     expect(await reopened.copy('Excluded', 'story', undefined, { ideas: false, summaries: false, opening: true, background: false })).toBe(true);
     expect(reopened.snapshot.source!.background ?? []).toEqual([]);
   } finally { await (reopened ?? session).lock(); local.db.close(); }
+});
+
+const subjectRow = (name: string, kind: SketchRow['kind'] = 'person', level: SketchRow['level'] = 'brief', focus = ''): SketchRow =>
+  ({ id: id(), name, kind, level, focus });
+
+test('sensory plans balance brief groups and bind exact numbered headings to row identity', () => {
+  for (let detailed = 0; detailed <= 9; detailed++) {
+    for (let brief = 0; brief <= 30; brief++) {
+      const rows = [...Array.from({ length: brief }, () => subjectRow('Sâm $& <animal>', 'animal')),
+        ...Array.from({ length: detailed }, () => subjectRow('Sâm $& <animal>', 'place', 'detailed'))];
+      const jobs = sensoryPlan(rows, 'project', '');
+      expect(jobs).toHaveLength(sketchRequestCount(rows));
+      expect(jobs.flatMap(job => job.rows.map(row => row.id))).toEqual([
+        ...rows.slice(brief), ...rows.slice(0, brief),
+      ].map(row => row.id));
+      const sizes = jobs.filter(job => job.level === 'brief').map(job => job.rows.length);
+      if (sizes.length) expect(Math.max(...sizes) - Math.min(...sizes)).toBeLessThanOrEqual(1);
+    }
+  }
+  const a = subjectRow('Ôtis $& <dog>', 'animal', 'brief', 'Gait');
+  const b = subjectRow(a.name, a.kind, a.level, 'After rain');
+  const c = subjectRow('The counter', 'place');
+  const [job] = sensoryPlan([a, b, c], 'story', 'After closing');
+  const first = `1. ${a.name} (animal)\nTwo clicks and a scrape.`;
+  const second = `2. ${a.name} (animal)\nThe coat smells of damp wool.`;
+  const third = '3. The counter (place)\nThe edge chills a bare forearm.';
+  expect(job.question).toContain(`1. ${a.name} (animal)\nFocus for this entry: Gait`);
+  expect(job.question).toContain(`2. ${b.name} (animal)\nFocus for this entry: After rain`);
+  expect(readSensoryReply(job, [third, second, first].join('\n\n'))).toEqual({
+    passages: [{ row: a, text: 'Two clicks and a scrape.' }, { row: b, text: 'The coat smells of damp wool.' },
+      { row: c, text: 'The edge chills a bare forearm.' }], unmatched: false,
+  });
+  expect(readSensoryReply(job, [first, second, '8. An extra crow (animal)\nBlack feathers.', first, third].join('\n\n')))
+    .toMatchObject({ passages: [{ row: b }, { row: c }], unmatched: true });
+  expect(readSensoryReply(job, [first, third].join('\n\n')).passages.map(item => item.row.id)).toEqual([a.id, c.id]);
+  expect(() => sensoryPlan([a, a], 'story', '')).toThrow(/own row/);
+  expect(() => sensoryPlan([subjectRow('First\nSecond')], 'story', '')).toThrow(/one line/);
+});
+
+test('sensory story requests carry retained context in each prompt version and admit only planning text', async () => {
+  const turn = authoredOpening('A foghorn went silent as the ferry tied up.');
+  const reference = 'The waiting room smells of rope. The dog never barks.';
+  const fact = 'The ticket clerk is known only by voice.';
+  const conversation = 'Leave the clerk’s identity unanswered.';
+  const requests: string[] = [];
+  const responses = [
+    'The dog’s brass tag taps twice against the rail when he sits.',
+    '1. Ticket clerk (person)\nHer consonants carry past the booth.\n\n2. Ramp (place)\nThe rail leaves a cold stripe on the palm.\n\n3. Waiting room (place)\nWater tick-ticks down the window.',
+  ];
+  const ordinary = 'Help me choose a future ferry scene.';
+  const { local, repo, session } = await openGenerator(async ({ task, messages }) => {
+    if (task !== 'brainstorm') return '{"characters":[]}';
+    const question = JSON.parse(messages[1].content).currentAuthor;
+    requests.push(JSON.stringify(messages));
+    if (question === ordinary) return '{"reply":"The ferry could wait.","ideas":[{"text":"A delayed ferry can strand the clerk."}]}';
+    return JSON.stringify({ reply: responses[(requests.length - 1) % 2], topicsDiscussed: ['sensory', 'opening'],
+      ideas: [{ text: 'An unauthorized future event.' }], changes: [{ kind: 'fact', text: 'An unauthorized fact.' }],
+      director: 'An unauthorized direction.', rememberedDetails: [{ text: 'An unauthorized detail.' }] });
+  });
+  try {
+    await session.create('Fog at the terminal', 'story', source => ({ ...source, turns: [turn],
+      background: [newBackgroundPart('Waiting room', reference, 'supplement')],
+      facts: [{ id: id(), text: fact }],
+      brainstorm: [{ id: id(), kind: 'author', at: 1, text: conversation }],
+    }));
+    const scope = session.snapshot.source!.id;
+    const row = subjectRow('Dog', 'animal', 'detailed', 'Recognizable while sitting');
+    const group = [subjectRow('Ticket clerk'), subjectRow('Ramp', 'place'), subjectRow('Waiting room', 'place')];
+    const exclude: string[] = [];
+    for (const version of systemPromptVersions) {
+      await session.settings({ ...session.snapshot.globals.settings, systemPromptVersion: version });
+      const preview = session.previewSensoryBatch(scope, [row, ...group], 'On the last ferry', exclude);
+      expect(preview.version).toBe(version);
+      expect(preview.jobs).toHaveLength(2);
+      expect(await session.runSensoryBatch(preview, ({ answer }) => {
+        if (answer) exclude.push(answer.author.id, answer.reply.id);
+      }, () => false)).toEqual({});
+      const [dog, brief] = requests.slice(-2);
+      for (const request of [dog, brief]) {
+        for (const part of [turn.prose, reference, fact, conversation, 'On the last ferry']) expect(request).toContain(part);
+        expect(request).not.toMatch(/nextOpenTopic|topicsDiscussed|Use changes for reviewable corrections|Valid structured ideas save/);
+      }
+      expect(dog).toContain('weight or texture');
+      expect(dog).toContain('Recognizable while sitting');
+      expect(brief).not.toContain('Recognizable while sitting');
+      expect(brief).not.toContain('brass tag');
+    }
+    const durable = await repo.source(scope);
+    expect(durable.turns).toEqual([turn]);
+    expect(durable.writing).toEqual([]);
+    expect(durable.ideas).toEqual([]);
+    expect(durable.directions).toEqual([]);
+    expect(durable.facts.map(row => row.text)).toEqual([fact]);
+    expect(durable.brainstorm.filter(row => row.kind === 'epoch')).toHaveLength(1);
+    expect(durable.brainstorm.filter(row => row.kind === 'partner')).toHaveLength(6);
+    expect(durable.brainstorm.at(-1)).toMatchObject({ replyTo: durable.brainstorm.at(-2)?.id, anchor: { version: turn.version } });
+    expect(durable.background?.map(part => part.text)).toEqual([reference]);
+    expect(await session.discuss('brainstorm', undefined, undefined, ordinary)).toBe(true);
+    expect(requests.at(-1)).toContain('brass tag');
+    expect(session.snapshot.source?.ideas.map(row => row.text)).toContain('A delayed ferry can strand the clerk.');
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test('sensory dispatch stops, fences changed sources, and retains failed writes without another request', async () => {
+  let behavior = 'stop';
+  let release!: () => void;
+  let signal: AbortSignal | undefined;
+  const requests: string[] = [];
+  const { session, local, repo } = await openGenerator(async input => {
+    if (input.task !== 'brainstorm') return '{"characters":[]}';
+    signal = input.signal;
+    requests.push(JSON.parse(input.messages[1].content).currentAuthor);
+    if (behavior === 'stop' && requests.length === 2 || behavior === 'late') {
+      await new Promise<void>(resolve => { release = resolve; });
+    }
+    if (behavior === 'invalid') return '{"reply":';
+    if (behavior === 'incomplete') throw new IncompleteStructuredResponse();
+    if (behavior === 'transport') throw new Error('Synthetic provider rejection');
+    return '{"reply":"The purple latch hums in a cold wind.","topicsDiscussed":["sensory","premise"]}';
+  });
+  try {
+    const scope = session.snapshot.source!.id;
+    const rows = ['Mara', 'Otis', 'The counter'].map(name => subjectRow(name, 'person', 'detailed'));
+    const review = (pending: SketchRow[] = rows) => session.previewSensoryBatch(scope, pending, '');
+    const durable = async () => (await repo.source(scope)).brainstorm.filter(row => row.kind === 'partner');
+    let stop = false;
+    const initial = review();
+    const first = session.runSensoryBatch(initial, () => {}, () => stop);
+    expect(await session.runSensoryBatch(initial, () => {}, () => false)).toHaveProperty('problem');
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    stop = true;
+    release();
+    expect(await first).toEqual({});
+    expect(requests).toHaveLength(2);
+    expect(await durable()).toHaveLength(2);
+    expect([...topicMarks(session.snapshot.source!)]).toEqual(['sensory']);
+    expect(await session.setTopic(scope, 'sensory', false)).toBe(true);
+    for (const failure of ['invalid', 'incomplete', 'transport']) {
+      behavior = failure;
+      const before = requests.length;
+      const result = await session.runSensoryBatch(review(rows.slice(2)), () => {}, () => false);
+      expect(result.problem).toBeTruthy();
+      expect(result.recover).toBeUndefined();
+      expect(requests).toHaveLength(before + 1);
+      expect(await durable()).toHaveLength(2);
+    }
+    behavior = 'write error';
+    const update = repo.update.bind(repo);
+    const failed = vi.spyOn(repo, 'update').mockImplementation((key, operations) => key === sourceKey(scope)
+      ? Promise.reject(new DOMException('Synthetic quota', 'QuotaExceededError')) : update(key, operations));
+    const save = await session.runSensoryBatch(review(rows.slice(2)), () => {}, () => false);
+    failed.mockRestore();
+    expect(save).toHaveProperty('problem');
+    expect(save.recover).toBeTypeOf('function');
+    const beforeRecover = requests.length;
+    expect(await durable()).toHaveLength(2);
+    const recovered = await save.recover!();
+    expect(recovered?.reply.id).toBe((await durable()).at(-1)?.id);
+    expect(requests).toHaveLength(beforeRecover);
+    expect(topicMarks(session.snapshot.source!).has('sensory')).toBe(false);
+
+    behavior = 'late';
+    const late = session.runSensoryBatch(review(), () => {}, () => false);
+    await vi.waitFor(() => expect(requests).toHaveLength(beforeRecover + 1));
+    expect(await session.changeSource(source => ({ ...source, foundation: 'The author revised the premise.' }))).toBe(true);
+    release();
+    expect(await late).toHaveProperty('problem');
+    expect(await durable()).toHaveLength(3);
+
+    const cancelled = session.runSensoryBatch(review(), () => {}, () => false);
+    await vi.waitFor(() => expect(requests).toHaveLength(beforeRecover + 2));
+    await session.open();
+    expect(signal?.aborted).toBe(true);
+    release();
+    expect(await cancelled).toHaveProperty('problem');
+    expect(await durable()).toHaveLength(3);
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test('long sensory questions split before approval and a missing Pepper retries alone', async () => {
+  const requests: string[] = [];
+  const { session, local, repo } = await openGenerator(async ({ task, messages }) => {
+    if (task !== 'brainstorm') return '{"characters":[]}';
+    const { currentAuthor } = JSON.parse(messages[1].content);
+    requests.push(currentAuthor);
+    const answer = requests.length === 1
+      ? '1. Otis (animal)\nOtis scrapes the tile.\n\n2. Ruth (person)\nRuth whispers.\n\n3. The counter (place)\nThe lip is cold.'
+      : '1. Pepper (animal)\nA white tail feather flashes on the awning.';
+    return JSON.stringify({ reply: answer });
+  });
+  try {
+    const scope = session.snapshot.source!.id;
+    const rows = [subjectRow('Otis', 'animal'), subjectRow('Ruth'), subjectRow('The counter', 'place'), subjectRow('Pepper', 'animal')];
+    const oversized = rows.map(row => ({ ...row, focus: 'detail '.repeat(1400) }));
+    const split = session.previewSensoryBatch(scope, oversized, '');
+    expect(split.jobs.map(job => job.rows.map(row => row.id))).toEqual([
+      rows.slice(0, 2).map(row => row.id), rows.slice(2).map(row => row.id),
+    ]);
+    expect(() => session.previewSensoryBatch(scope, [rows[0]], 'long '.repeat(6400))).toThrow(/Shorten the focus for Otis/);
+    expect(requests).toEqual([]);
+    const completed: string[] = [];
+    const discussion: string[] = [];
+    const receive: Parameters<Session['runSensoryBatch']>[1] = ({ answer }) => {
+      if (!answer) return;
+      completed.push(...answer.passages.map(passage => passage.row.id));
+      discussion.push(answer.author.id, answer.reply.id);
+    };
+    expect(await session.runSensoryBatch(session.previewSensoryBatch(scope, rows, ''), receive, () => false)).toEqual({});
+    const remaining = rows.filter(row => !completed.includes(row.id));
+    expect(remaining.map(row => row.name)).toEqual(['Pepper']);
+    const retry = session.previewSensoryBatch(scope, remaining, '', discussion);
+    expect(await session.runSensoryBatch(retry, receive, () => false)).toEqual({});
+    expect(completed).toEqual(rows.map(row => row.id));
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toContain('1. Pepper (animal)');
+    expect(requests[1]).not.toMatch(/Otis|Ruth|counter/);
+    expect((await repo.source(scope)).brainstorm.filter(row => row.kind === 'partner')).toHaveLength(2);
+  } finally { await session.lock(); local.db.close(); }
 });
