@@ -1131,7 +1131,7 @@ test('existing-story sketches stay local and exact reply wording can become the 
   await expect(button(page, 'Summarize')).toBeVisible();
   await expect(button(page, 'What stands out?')).toHaveCount(0);
   await sketch.click();
-  await expect(choices.locator('.story-sketch-choices button')).toHaveText([
+  await expect(choices.locator('.story-sketch-choices button:not(.preparation-link)')).toHaveText([
     'A character', 'A relationship', 'Supporting characters', 'A place or routine', label, 'A world rule or limitation', 'A forthcoming situation',
   ]);
   await page.keyboard.press('Escape');
@@ -1246,4 +1246,234 @@ test('existing-story sketches stay local and exact reply wording can become the 
   await button(page, 'Brainstorm').click();
   await page.getByRole('button', { name: 'Undo Background save · Fan and latch' }).click();
   await expect(page.getByText('Saved to Background · Fan and latch')).toHaveCount(0);
+});
+
+test('Sketch several keeps one mixed diner batch and selectively saves a shared reply', async ({ page }) => {
+  const requests: { system: string; user: { currentAuthor: string } }[] = [];
+  let inFlight = 0, peak = 0;
+  const replies = [
+    'Mara holds her silver hair back with a black binder clip. She speaks in a rough alto and runs out of sound halfway through a laugh.',
+    'Daniel has a button-sized burn on his wrist. He softens the last word when speaking to a regular.',
+    'At full speed the extractor pulls the back door against its frame. The tile by the fryer holds heat past closing.',
+    '1. Otis (animal)\nTwo clicks and a scrape give Otis away on tile.\n\n2. Ruth (person)\nRuth’s visor has gone cloudy.\n\n3. The counter (place)\nThe chrome lip chills bare forearms.\n\n4. Pepper (animal)\nA white tail feather flashes as the crow skitters.',
+  ];
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1:4197\/)/u, async route => {
+    if (route.request().url() !== 'https://api.venice.ai/api/v1/chat/completions') return route.abort();
+    const { messages } = route.request().postDataJSON();
+    const index = requests.length;
+    requests.push({ system: messages[0].content, user: JSON.parse(messages[1].content) });
+    peak = Math.max(peak, ++inFlight);
+    inFlight--;
+    await route.fulfill({ json: { choices: [{ message: { content: JSON.stringify({ reply: replies[index],
+      topicsDiscussed: ['sensory', 'rules'], ideas: [{ text: 'Unsolicited idea' }] }) }, finish_reason: 'stop' }] } });
+  });
+  await vault(page, true);
+  await create(page, 'The last diner shift', 'generator');
+  const composer = page.getByLabel('Brainstorm draft');
+  await composer.fill('My unsent draft about the night shift.');
+  await (await storyTools(page)).getByRole('button', { name: 'Sketch sensory details', exact: true }).click();
+  const inserted = await composer.inputValue();
+  const geometryBefore = await geometry(page);
+  await (await storyTools(page)).getByRole('button', { name: 'Sketch several…' }).click();
+  const list = dialog(page, 'Sketch several');
+  const preview = dialog(page, 'Review requests');
+  const review = dialog(page, 'Review sketches');
+  const add = list.getByRole('group', { name: 'Add subjects' });
+  const append = async (kind: string, level: string, names: string) => {
+    await add.getByLabel('Category').selectOption(kind);
+    await add.getByLabel('Level').selectOption(level);
+    await add.getByLabel('Names (one per line)').fill(names);
+    await expect(list.getByRole('button', { name: 'Review requests' })).toBeDisabled();
+    await add.getByRole('button', { name: 'Add to list' }).click();
+  };
+  await expect(list.getByText('0 sketches · 0 requests')).toBeVisible();
+  await append('person', 'detailed', 'Mara\nDaniel');
+  await append('place', 'detailed', 'The kitchen');
+  await append('animal', 'brief', 'Otis');
+  await append('person', 'brief', 'Ruth');
+  await append('place', 'brief', 'The counter');
+  await append('animal', 'brief', 'Pepper');
+  await list.getByLabel('Shared focus (optional)').fill('What would a regular notice after closing?');
+  await expect(list.getByText('7 sketches · 4 requests')).toBeVisible();
+  const otis = list.getByRole('group', { name: 'Otis', exact: true });
+  await otis.getByLabel('Level').selectOption('detailed');
+  await expect(list.getByText('7 sketches · 5 requests')).toBeVisible();
+  await list.getByRole('button', { name: 'Review requests' }).click();
+  await preview.getByText('Detailed · Otis').click();
+  await expect(preview.getByText(/Give distinctive markings or shape/)).toBeVisible();
+  await preview.getByRole('button', { name: 'Back' }).click();
+  await otis.getByLabel('Level').selectOption('brief');
+  await list.getByRole('button', { name: 'Review requests' }).click();
+  await expect(preview.getByText('7 sketches · 4 requests')).toBeVisible();
+  expect(requests).toEqual([]);
+  await preview.getByRole('button', { name: 'Run 4 requests' }).click();
+  await expect(review.getByText('7 received · 0 saved · 4 of 4 requests attempted this run')).toBeVisible();
+  expect(peak).toBe(1);
+  expect(requests).toHaveLength(4);
+  expect(requests[0].user.currentAuthor).toContain('Mara (person)');
+  expect(requests[1].user.currentAuthor).toContain('Daniel (person)');
+  expect(JSON.stringify(requests.slice(1))).not.toContain('binder clip');
+  expect(requests[2].user.currentAuthor).toContain('The kitchen (place)');
+  expect(requests[3].user.currentAuthor).toContain('4. Pepper (animal)');
+  for (const request of requests) {
+    expect(request.user.currentAuthor.match(/What would a regular notice after closing\?/g)).toHaveLength(1);
+    expect(JSON.stringify(request)).not.toContain('My unsent draft');
+    expect(request.system).not.toContain('Valid structured ideas save');
+  }
+  const reviewOtis = review.getByRole('group', { name: 'Otis · Brief' });
+  const reviewCounter = review.getByRole('group', { name: 'The counter · Brief' });
+  await expect(reviewOtis.getByRole('textbox', { name: 'Passage', exact: true })).toHaveValue('Two clicks and a scrape give Otis away on tile.');
+  await reviewOtis.getByRole('checkbox').check();
+  await reviewCounter.getByRole('checkbox').check();
+  await review.getByRole('button', { name: 'Save selected (2)' }).click();
+  await expect(review.getByText(/7 received · 2 saved/)).toBeVisible();
+  await reviewOtis.getByRole('button', { name: 'Undo Background save' }).click();
+  await expect(review.getByText(/7 received · 1 saved/)).toBeVisible();
+  await review.getByRole('button', { name: 'Done', exact: true }).click();
+  await expect(composer).toHaveValue(inserted);
+  await expect(page.getByText('Saved to Background · The counter')).toBeVisible();
+  await expect(page.getByText('Saved to Background · Otis')).toHaveCount(0);
+  expect(await geometry(page)).toEqual(geometryBefore);
+  await expect(page.getByText('Unsolicited idea')).toHaveCount(0);
+  await button(page, 'Undo sketch insertion').click();
+  await expect(composer).toHaveValue('My unsent draft about the night shift.');
+  expect(requests).toHaveLength(4);
+});
+
+test('Repeated sensory sketches keep their identities through review, retry, copy and reopen', async ({ page }) => {
+  const questions: string[] = [];
+  const appearance = 'Mara pins her silver hair up with a black binder clip.';
+  const voice = 'Toward closing, Mara runs out of sound halfway through a laugh.';
+  const gait = 'Two clicks and a scrape announce Otis on tile.';
+  const rain = 'After rain, the curls on Otis’s neck smell like damp wool.';
+  const responses = [
+    appearance, voice, `1. Otis (animal)\n${gait}`, `1. Otis (animal)\n${rain}`, appearance,
+  ];
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1:4197\/)/u, async route => {
+    if (route.request().url() !== 'https://api.venice.ai/api/v1/chat/completions') return route.abort();
+    const { messages } = route.request().postDataJSON();
+    const { currentAuthor } = JSON.parse(messages[1].content);
+    questions.push(currentAuthor);
+    await route.fulfill({ json: { choices: [{ message: { content: JSON.stringify({ reply: responses[questions.length - 1] }) },
+      finish_reason: 'stop' }] } });
+  });
+  await vault(page, true);
+  await create(page, 'Two looks at the diner', 'story');
+  await dialog(page, 'Make it your story').getByRole('button', { name: 'Start writing' }).click();
+  await button(page, 'Brainstorm').click();
+  const composer = page.getByLabel('Brainstorm draft');
+  await composer.fill('My unrelated question.');
+  const openBatch = async () => {
+    await button(page, 'Sketch…').click();
+    await dialog(page, 'Sketch…').getByRole('button', { name: 'Sketch several…', exact: true }).click();
+  };
+  await openBatch();
+  const list = dialog(page, 'Sketch several');
+  const preview = dialog(page, 'Review requests');
+  const review = dialog(page, 'Review sketches');
+  await page.keyboard.press('Escape');
+  const batchEntry = dialog(page, 'Sketch…').getByRole('button', { name: 'Sketch several…', exact: true });
+  await expect(batchEntry).toBeFocused();
+  await batchEntry.click();
+  const add = list.getByRole('group', { name: 'Add subjects' });
+  await add.getByLabel('Level').selectOption('detailed');
+  await add.getByRole('button', { name: 'Add a row' }).click();
+  await list.getByRole('group', { name: 'New sketch' }).getByLabel('Name', { exact: true }).fill('Mara');
+  await list.getByRole('button', { name: 'Add another sketch for Mara' }).click();
+  const maras = list.getByRole('group', { name: 'Mara', exact: true });
+  await expect(maras).toHaveCount(2);
+  await expect(maras.nth(1).getByLabel('Focus (optional)')).toBeFocused();
+  await maras.nth(0).getByLabel('Focus (optional)').fill('Appearance');
+  await maras.nth(1).getByLabel('Focus (optional)').fill('Voice when tired');
+  await add.getByLabel('Level').selectOption('brief');
+  await add.getByLabel('Category').selectOption('animal');
+  await add.getByLabel('Names (one per line)').fill('Otis\nOtis');
+  await add.getByRole('button', { name: 'Add to list' }).click();
+  const otises = list.getByRole('group', { name: 'Otis', exact: true });
+  await otises.nth(0).getByLabel('Focus (optional)').fill('Gait');
+  await otises.nth(1).getByLabel('Focus (optional)').fill('Smell after rain');
+  await list.getByLabel('Shared focus (optional)').fill('Keep the curtain drawn.');
+  for (const scheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    for (const [width, height] of [[320, 480], [390, 290], [844, 390], [1280, 860]]) {
+      await page.setViewportSize({ width, height });
+      const action = list.getByRole('button', { name: 'Review requests' });
+      await expect(action).toBeInViewport({ ratio: 1 });
+      await action.click();
+      await expect(preview.getByText('4 sketches · 3 requests')).toBeVisible();
+      await expect(preview.getByRole('button', { name: 'Run 3 requests' })).toBeInViewport({ ratio: 1 });
+      await preview.getByRole('button', { name: 'Back', exact: true }).click();
+    }
+  }
+  expect(questions).toEqual([]);
+  await list.getByRole('button', { name: 'Review requests' }).click();
+  await preview.getByRole('button', { name: 'Run 3 requests' }).click();
+  await expect(review.getByText(/3 received · 0 saved/)).toBeVisible();
+  expect(questions[0]).toContain('Appearance');
+  expect(questions[0]).not.toContain('Voice when tired');
+  expect(questions[1]).toContain('Voice when tired');
+  expect(questions[2]).toContain('1. Otis (animal)\nFocus for this entry: Gait\n\n2. Otis (animal)\nFocus for this entry: Smell after rain');
+  const mara = (focus: string) => review.getByRole('group', { name: `Mara · ${focus} · Detailed`, exact: true });
+  const first = mara('Appearance');
+  const second = mara('Voice when tired');
+  await first.getByLabel('Passage title').fill('Mara');
+  await first.getByRole('checkbox').check();
+  await review.getByRole('button', { name: 'Save selected (1)' }).click();
+  await expect(first.getByText('Saved to Background', { exact: true })).toBeVisible();
+  await second.getByLabel('Passage title').fill('Mara');
+  await second.getByRole('textbox', { name: 'Passage', exact: true }).fill(voice + ' Her vowels fray first.');
+  await second.getByRole('checkbox').check();
+  await expect(second.getByText(/wording matches/)).toHaveCount(0);
+  const another = dialog(page, 'Another sketch');
+  await first.getByRole('button', { name: 'Another sketch for Mara' }).click();
+  await another.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(second.getByRole('checkbox')).toBeChecked();
+  await review.getByRole('button', { name: 'Review remaining' }).click();
+  await expect(preview.getByText('1 sketch · 1 request')).toBeVisible();
+  await preview.getByRole('button', { name: 'Run 1 request' }).click();
+  await expect(review.getByText(/4 received · 1 saved/)).toBeVisible();
+  expect(questions[3]).toContain('1. Otis (animal)\nFocus for this entry: Smell after rain');
+  expect(questions[3]).not.toContain('Gait');
+  await first.getByRole('button', { name: 'Another sketch for Mara' }).click();
+  await another.getByLabel('Focus (optional)', { exact: true }).fill('Hands at closing');
+  await another.getByRole('button', { name: 'Review requests' }).click();
+  await expect(preview.getByText('1 sketch · 1 request')).toBeVisible();
+  await preview.getByRole('button', { name: 'Run 1 request' }).click();
+  await expect(review.getByText(/5 received · 1 saved/)).toBeVisible();
+  expect(questions).toHaveLength(5);
+  expect(questions[4]).toContain('Hands at closing');
+  await expect(second.getByRole('checkbox')).toBeChecked();
+  await expect(second.getByRole('textbox', { name: 'Passage', exact: true })).toHaveValue(voice + ' Her vowels fray first.');
+  const copy = mara('Hands at closing');
+  const passage = copy.getByRole('textbox', { name: 'Passage', exact: true });
+  await passage.fill('  ' + appearance.toUpperCase().replaceAll(' ', '  '));
+  await expect(copy.getByText(/This wording matches “Mara”/)).toBeVisible();
+  await passage.fill('The heel of her hand smells of lemon soap.');
+  await expect(copy.getByText(/This wording matches/)).toHaveCount(0);
+  await passage.fill(appearance);
+  await copy.getByRole('checkbox').check();
+  await review.getByRole('button', { name: 'Save selected (2)' }).dblclick();
+  await expect(review.getByText(/5 received · 3 saved/)).toBeVisible();
+  await first.getByRole('button', { name: 'Undo Background save' }).click();
+  await expect(review.getByText(/5 received · 2 saved/)).toBeVisible();
+  await review.getByRole('button', { name: 'Done', exact: true }).click();
+  await expect(composer).toHaveValue('My unrelated question.');
+  await openBatch();
+  await expect(review.getByText(/5 received · 2 saved/)).toBeVisible();
+  await review.getByRole('button', { name: 'Done', exact: true }).click();
+  const original = page.locator('.message').filter({ has: page.locator('p').getByText(appearance, { exact: true }) }).first();
+  await original.getByRole('button', { name: 'Save to Background', exact: true }).click();
+  const editor = dialog(page, 'Save to Background');
+  await expect(editor.getByText(/This wording matches “Mara · Hands at closing”/)).toBeVisible();
+  await editor.getByRole('button', { name: 'Save another copy' }).click();
+  await expect(page.getByText('Saved to Background · Discussion sketch')).toBeVisible();
+  await page.reload();
+  await page.getByLabel('Vault passphrase').fill(password);
+  await button(page, 'Unlock').click();
+  await button(page, 'Brainstorm').click();
+  await expect(page.getByText('Saved to Background · Discussion sketch')).toBeVisible();
+  await expect(page.getByText('Saved to Background · Mara · Hands at closing')).toBeVisible();
+  await openBatch();
+  await expect(list.getByText('0 sketches · 0 requests')).toBeVisible();
+  expect(questions).toHaveLength(5);
 });

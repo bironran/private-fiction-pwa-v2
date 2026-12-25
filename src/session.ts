@@ -1,3 +1,4 @@
+import { readSensoryReply, sensoryPlan, sensoryQuestion, sketchLabel, sketchWording, type SketchJob, type SketchRow, type SketchSubmission } from './sensoryBatch';
 import { discussionCharacterSuggestions, readCharacterMentions, sketchReplyAuthor, sketchStarter, type CharacterMention } from './storySketch';
 import { readTopics, type StoryTopic } from './storyBuilderTopics';
 import { noteJobs, notePacket, planNotes, reviewAuthority, reviewDiscussion, revisionAuthority, sameNoteDiscussion, type Note, type NoteJob, type NotePlan, type NoteProduct, type Observation as NoteObservation } from './organizeNotes';
@@ -46,6 +47,14 @@ import { adaptationBasis, analysisKey, candidatePacket, corpusAnchorPosition, co
   evidenceRecordKeys, extractionPacket, matchingSurvey, planAdaptation, prepareCollection, rangeLabel, reductionPacket, reviewAdaptation, sameAdaptationIntent, stageInputLimit, surveyPacket, validateAdaptationIntent,
   type AdaptationOptions, type AdaptationPacket, type AdaptationPlan, type AdaptationReview, type AdaptationStep, type CorpusManifest,
   type CorpusRecord, type CorpusSnapshot, type EvidenceRecord } from './sourceAdaptation';
+
+type SensoryJob = SketchJob & { author: Message; packet: ReturnType<typeof packet>; estimatedInput: number };
+type SensoryPreview = {
+  source: Source; version: SystemPromptVersion; model: Model; jobs: SensoryJob[]; current: () => boolean;
+};
+type SensoryAnswer = ReturnType<typeof readSensoryReply> & { author: Message; reply: Message; job: SketchJob };
+type SensoryProgress = { index: number; attempted: boolean; job: SketchJob; answer?: SensoryAnswer };
+type SensoryOutcome = { problem?: string; recover?: () => Promise<SensoryAnswer | undefined> };
 
 type Retry = NonNullable<Drafts['retry']>;
 type MaterialField = import('./domain').MaterialField;
@@ -3148,7 +3157,7 @@ export class Session {
 
   private prepareRequest(call: Call, chain: string, source: Source, input?: Retry, current?: Message, extra?: unknown,
     participation?: { post?: PostGate; observation?: string; revision?: EditorialRequest; revisionTurn?: string }, background?: BackgroundPacket,
-    captured?: CapturedConnection, preparation?: PreparationDispatch) {
+    captured?: CapturedConnection, preparation?: PreparationDispatch, onProviderDispatch?: () => void) {
     const task = call.name;
     const { model, key, custom } = captured ?? this.captureConnection(task);
     call.custom = Boolean(custom);
@@ -3197,10 +3206,11 @@ export class Session {
           call.controller.signal.throwIfAborted();
           if (!call.valid()) throw new Error('Operation superseded');
           onDispatch?.();
-          if (!tracksProviderDispatch(this.complete)) observation.begin();
+          const begin = () => { observation.begin(); onProviderDispatch?.(); };
+          if (!tracksProviderDispatch(this.complete)) begin();
           try {
             const response = await this.complete({
-              model, task, key, custom, messages, signal: call.controller.signal, onDispatch: observation.begin,
+              model, task, key, custom, messages, signal: call.controller.signal, onDispatch: begin,
               onUsage: observation.usage,
               onErrorText: text => {
                 if (!call.valid() || !text) return;
@@ -3919,8 +3929,12 @@ export class Session {
       }
       catch { /* Stale proposals stay visible for deliberate review. */ }
     }
+    return this.appendDiscussionAuthor(result, message, workspace);
+  }
+
+  private appendDiscussionAuthor(result: Source, message: Message, workspace: Workspace): Source {
     const timeline = result[workspace];
-    const anchor = anchorOf(source);
+    const anchor = anchorOf(result);
     const previousAnchor = latest(timeline.filter(item => item.kind === 'epoch'))?.anchor;
     const marker: Message[] = workspace === 'brainstorm' && (!previousAnchor || previousAnchor.version !== anchor.version)
       ? [{ id: id(), kind: 'epoch', text: '', at: message.at, anchor }] : [];
@@ -4987,6 +5001,135 @@ export class Session {
       !!(this.state.source && this.state.driveConflicts[sourceKey(this.state.source.id)]);
   }
 
+  get sensoryBatchBlocked() {
+    return this.sketchBlocked || this.rollingBackDiscussion || this.busy('background-analysis');
+  }
+
+  previewSensoryBatch(scope: string, rows: readonly SketchRow[], focus: string, exclude: readonly string[] = []): SensoryPreview {
+    const { source, derived, globals: { settings } } = this.state;
+    if (!source || source.id !== scope || this.sensoryBatchBlocked) throw new Error('Sketch several is unavailable right now.');
+    const version = this.systemPromptVersion;
+    const model = resolveModel(settings, 'brainstorm');
+    const viewpoint = this.selectedViewpoint(source);
+    const ignored = new Set(exclude);
+    const basis = ignored.size ? { ...source, brainstorm: source.brainstorm.filter(row => !ignored.has(row.id)) } : source;
+    const backgroundBudget = backgroundInputBudget(model, 'brainstorm');
+    const materialize = (job: SketchJob): SensoryJob[] => {
+      const author: Message = { id: id(), kind: 'author', text: job.question, at: 0, operation: id() };
+      if (job.question.length <= 32_000) {
+        try {
+          const request = packet('brainstorm', basis, derived, undefined, author, undefined,
+            { model, backgroundBudget, currentViewpoint: viewpoint, systemPromptVersion: version, sensorySketch: true });
+          const estimatedInput = requestTokens(JSON.stringify(wire(model, 'brainstorm', request.messages)));
+          if (estimatedInput <= backgroundBudget) {
+            return [{ ...job, author, packet: request, estimatedInput }];
+          }
+        } catch (error) {
+          if (!(error instanceof Error) || !/exceeds the (?:model’s |app’s background )?context budget/u.test(error.message)) throw error;
+        }
+      }
+      if (job.rows.length === 1) throw new Error(`Shorten the focus for ${sketchLabel(job.rows[0]).slice(0, 120)} or shorten the shared focus.`);
+      const midpoint = Math.ceil(job.rows.length / 2);
+      return [job.rows.slice(0, midpoint), job.rows.slice(midpoint)].flatMap(group =>
+        materialize(sensoryQuestion(group, source.kind, focus)));
+    };
+    return { source, version, model, jobs: sensoryPlan(rows, source.kind, focus).flatMap(materialize),
+      current: () => this.state.source?.id === scope && this.systemPromptVersion === version &&
+        this.selectedViewpoint(this.state.source) === viewpoint &&
+        (this.state.globals.settings === settings || same(this.state.globals.settings, settings)) &&
+        (this.state.derived === derived || same(this.state.derived, derived)) };
+  }
+
+  private async retainSensoryAnswer(expected: Source, answer: SensoryAnswer, guard: () => boolean) {
+    let written: Source | undefined;
+    await this.saveSource(value => {
+      if (!same(value, expected)) throw new Error('The discussion or story changed. Review the remaining requests again.');
+      const next = this.appendDiscussionAuthor(value, answer.author, 'brainstorm');
+      written = { ...next, brainstorm: [...next.brainstorm, answer.reply] };
+      return written;
+    }, { scope: expected.id, guard });
+    return written;
+  }
+
+  async runSensoryBatch(preview: SensoryPreview, progress: (step: SensoryProgress) => void, stopping: () => boolean,
+    signal?: AbortSignal): Promise<SensoryOutcome> {
+    const scope = preview.source.id;
+    const stateAllowsRun = () => !this.readOnly && !this.closed && !this.closing && !this.navigating && !this.rollingBackDiscussion &&
+      !this.planningStarterBlocked && !this.state.driveConflicts[sourceKey(scope)] && !this.busy('summary') && !this.busy('background-analysis') &&
+      !signal?.aborted && preview.current();
+    const changed = 'The discussion, story or connection changed. Review the remaining requests again.';
+    if (!preview.jobs.length || this.sensoryBatchBlocked || !stateAllowsRun() || this.state.source !== preview.source) return { problem: changed };
+    let connection: CapturedConnection;
+    try { connection = this.captureConnection('brainstorm', true); }
+    catch (error) { return { problem: this.diagnostics.clean((error as Error).message, this.providerSecrets) }; }
+    let expected = preview.source;
+    const call = this.start('brainstorm', scope, () => stateAllowsRun() && this.state.source === expected, undefined, preview.version);
+    const abort = () => { if (this.calls.get('brainstorm') === call) this.cancel('brainstorm'); };
+    signal?.addEventListener('abort', abort, { once: true });
+    this.dismiss();
+    try {
+      await this.settled();
+      for (const [offset, job] of preview.jobs.entries()) {
+        if (stopping()) break;
+        if (!call.valid()) return { problem: changed };
+        const index = offset + 1;
+        progress({ index, job, attempted: false });
+        const author = { ...job.author, at: Date.now(), anchor: anchorOf(expected) };
+        const request = this.prepareRequest(call, author.operation!, preview.source,
+          undefined, undefined, undefined, undefined, job.packet, connection, undefined,
+          () => progress({ index, job, attempted: true }));
+        let trace: Trace | undefined;
+        let answer: SensoryAnswer | undefined;
+        try {
+          const received = await request.dispatch();
+          trace = received.trace;
+          if (received.incomplete) throw new Error('The provider returned an incomplete sketch reply.');
+          const object = decodeObject(received.response);
+          const text = plain(object.reply, 32_000);
+          if (!text) throw new Error('The provider did not return usable sketch text.');
+          const extracted = readSensoryReply(job, text);
+          const namesOnly = (wording: string) => sketchWording(wording).replace(/[.!?]+$/u, '');
+          const evidence = extracted.passages.some(passage => namesOnly(passage.text) !== namesOnly(passage.row.name));
+          const reply: Message = { id: id(), kind: 'partner', text, at: Date.now(), anchor: author.anchor, replyTo: author.id, operation: author.operation,
+            topicsDiscussed: expected.kind === 'project' && evidence && readTopics(object.topicsDiscussed).includes('sensory') ? ['sensory'] : undefined };
+          answer = { ...extracted, author, reply, job };
+          const written = await this.retainSensoryAnswer(expected, answer, call.valid);
+          const current = this.state.source;
+          if (current?.id !== scope) return { problem: changed };
+          trace.outcome = 'admitted';
+          trace.after = 'discussion saved';
+          progress({ index, job, attempted: true, answer });
+          // Accept only our own append. Other writes can share the same save flush.
+          if (!same(written, current)) return { problem: changed };
+          expected = current;
+        } catch (error) {
+          const valid = call.valid();
+          if (trace) this.recordReplyFailure(trace, valid, Boolean(answer), error);
+          if (!valid) return { problem: changed };
+          const problem = `${job.rows.map(row => row.name).join(', ')}: ${this.diagnostics.clean((error as Error).message, this.providerSecrets)}`;
+          const unsaved = answer;
+          if (!unsaved) return { problem };
+          const before = expected;
+          return { problem, recover: async () => {
+            const guard = () => stateAllowsRun() && !this.busy('brainstorm') && this.state.source === before;
+            try {
+              if (!guard()) throw new Error(changed);
+              await this.retainSensoryAnswer(before, unsaved, guard);
+              if (trace) { trace.outcome = 'admitted'; trace.after = 'discussion saved'; }
+              return unsaved;
+            } catch (error) { this.error(error); }
+          } };
+        }
+      }
+      return {};
+    } catch (error) {
+      return { problem: this.diagnostics.clean((error as Error).message, this.providerSecrets) };
+    } finally {
+      signal?.removeEventListener('abort', abort);
+      this.finish(call);
+    }
+  }
+
   sketchHasDiscussion(source: Source) {
     return reviewDiscussion(source).some(row => row.role === 'author' || row.role === 'partner');
   }
@@ -5264,22 +5407,42 @@ ${text}` : text;
         byId(source.background ?? [], receipt.object ?? '')?.text;
   }
 
-  async saveSketch(scope: string, message: Message, title: string, text: string, reviewedAuthor?: Message) {
+  async saveSketch(scope: string, reply: Message, title: string, text: string, reviewedAuthor?: Message, keepCopy = false, operation = id()) {
     const source = this.state.source;
-    if (!source || source.id !== scope || this.readOnly || !plain(title, 120) || !plain(text, 24_000)) return false;
-    const author = reviewedAuthor ?? sketchReplyAuthor(source, message);
-    const proposed = { id: id(), kind: 'background-supplement' as const, title: title.trim(), text: message.text };
-    const span = discussionSpan(message);
+    const author = reviewedAuthor ?? (source && sketchReplyAuthor(source, reply));
+    if (!author) return false;
+    return this.saveSketches(scope, [{ id: operation, reply, author, title, text }], keepCopy);
+  }
+
+  async saveSketches(scope: string, items: readonly SketchSubmission[], keepCopies = true) {
+    if (this.state.source?.id !== scope || this.readOnly || !items.length ||
+        new Set(items.map(item => item.id)).size !== items.length ||
+        items.some(item => !item.id || !plain(item.title, 120) || !plain(item.text, 24_000))) return false;
     try {
       await this.saveSource(value => {
-        const reply = byId(value.brainstorm, message.id);
-        const currentAuthor = reply && sketchReplyAuthor(value, reply);
-        if (!reply || !sameSpan(span, reply) || !author || !currentAuthor || !sameSpan(discussionSpan(author), currentAuthor)) {
-          throw new Error('This reply changed. Review the current discussion before saving.');
+        let next = value;
+        for (const item of items) {
+          const { reply: reviewed, author, id, title, text } = item;
+          const reply = byId(value.brainstorm, reviewed.id);
+          const currentAuthor = reply && sketchReplyAuthor(value, reply);
+          const span = discussionSpan(reviewed);
+          if (!reply || !sameSpan(span, reply) || !currentAuthor || !sameSpan(discussionSpan(author), currentAuthor)) {
+            throw new Error('This reply changed. Review the current discussion before saving.');
+          }
+          const prior = byId(next.receipts, id);
+          if (prior) {
+            if (prior.proposal.kind === 'background-supplement' && prior.source === reply.id &&
+                prior.proposal.title === title.trim() && prior.text === text.trim() &&
+                prior.reviewFrom?.some(review => sameSpan(review, reply))) continue;
+            throw new Error('This save was already used. Review your current selection.');
+          }
+          if (!keepCopies && next.background?.some(part => sketchWording(part.text) === sketchWording(text))) {
+            throw new Error('This wording is already in Background. Review it before keeping a copy.');
+          }
+          next = this.receipt(next, { id, kind: 'background-supplement', title: title.trim(), text: reviewed.text,
+            basis: backgroundBasis(next) }, 'accepted', undefined, text.trim(), reply.id);
+          next.receipts.at(-1)!.reviewFrom = [span];
         }
-        if (value.background?.some(part => detailKey(part.text) === detailKey(text))) throw new Error('This passage is already in Background.');
-        const next = this.receipt(value, { ...proposed, basis: backgroundBasis(value) }, 'accepted', undefined, text.trim(), message.id);
-        next.receipts.at(-1)!.reviewFrom = [span];
         return next;
       }, { scope, guard: () => this.state.source?.id === scope && !this.closing && !this.navigating && !this.readOnly &&
         !this.state.driveConflicts[sourceKey(scope)] });

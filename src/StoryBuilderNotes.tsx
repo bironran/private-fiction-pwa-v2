@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { anchorText, type Message, type Source } from './domain';
+import { anchorText, id, type Message, type Source } from './domain';
 import { detailEvidenceCurrent, detailKey, detailSupersession, dismissedDetail, sameSpan, discussionSpan } from './planning';
 import { type NotePlan } from './organizeNotes';
 import type { Panel } from './Panes';
 import type { Session } from './session';
 import { storyTopics, topicMarks, topicOrder } from './storyBuilderTopics';
 import { sketchReplyAuthor, sketchReceiptMatches, storySketchChoices, storySketchLabel } from './storySketch';
+import { sketchWording } from './sensoryBatch';
 import { Dialog } from './ui';
 import { PreparationRow } from './StoryPreparation';
 import { backgroundStatus } from './BackgroundPane';
@@ -46,6 +47,8 @@ export function StoryTools(props: ToolsProps) {
           onChange={event => void session.setTopic(source.id, topic, event.target.checked)} />{storyTopics[topic][0]}</label>
         <button type="button" className="outline" aria-label={`Sketch ${storyTopics[topic][0].toLowerCase()}`} disabled={session.sketchBlocked}
           onClick={() => { if (session.insertSketch(source.id, topic)) discuss(); }}><span aria-hidden="true">✎ </span>Sketch</button>
+        {topic === 'sensory' && <button type="button" className="preparation-link" data-sensory-entry disabled={session.sensoryBatchBlocked}
+          onClick={() => open({ kind: 'sensory-batch' })}>Sketch several…</button>}
       </li>)}
     </ul>
     <details className="story-topic-evidence"><summary>Topic evidence and automatic marks</summary>
@@ -69,16 +72,19 @@ export function StoryTools(props: ToolsProps) {
   </div>;
 }
 
-export function StorySketchMenu({ source, session, close, discuss }: Pick<Props, 'source' | 'session' | 'close' | 'discuss'>) {
+export function StorySketchMenu({ source, session, close, discuss, open }: Props) {
   return <Dialog title="Sketch…" close={close} className="story-sketch-dialog">
-    <div className="story-sketch-choices">{storySketchChoices.map(topic => <button key={topic} type="button"
-      disabled={session.sketchBlocked} onClick={() => { if (session.insertSketch(source.id, topic)) discuss(); }}>
-      {storySketchLabel(topic)}
-    </button>)}</div>
+    <div className="story-sketch-choices">{storySketchChoices.map(topic => <div className="story-sketch-choice" key={topic}>
+      <button type="button" disabled={session.sketchBlocked} onClick={() => { if (session.insertSketch(source.id, topic)) discuss(); }}>
+        {storySketchLabel(topic)}
+      </button>
+      {topic === 'sensory' && <button type="button" className="preparation-link" data-sensory-entry disabled={session.sensoryBatchBlocked}
+        onClick={() => open({ kind: 'sensory-batch' })}>Sketch several…</button>}
+    </div>)}</div>
   </Dialog>;
 }
 
-export function SketchOptions({ source, session, close, discuss }: Pick<Props, 'source' | 'session' | 'close' | 'discuss'>) {
+export function SketchOptions({ source, session, close, discuss, open }: Props) {
   const selection = session.sketchSelection;
   const [subject, setSubject] = useState(selection?.subject ?? '');
   const [result, setResult] = useState<Awaited<ReturnType<Session['sketchAnalysis']>>>();
@@ -110,6 +116,8 @@ export function SketchOptions({ source, session, close, discuss }: Pick<Props, '
       <button type="button" disabled={session.sketchBlocked} onClick={() => insert(subject)}>{append ? 'Append to draft' : 'Use for this sketch'}</button>
       <button type="button" disabled={session.sketchBlocked} onClick={() => insert('')}>{append ? 'Append generic sketch' : 'Use the discussion'}</button>
     </div>
+    {topic === 'sensory' && <button type="button" className="preparation-link" data-sensory-entry disabled={session.sensoryBatchBlocked}
+      onClick={() => open({ kind: 'sensory-batch' })}>Sketch several…</button>}
     {!!names.length && <div className="story-name-list">{names.map(name => <details key={name.name}><summary>{name.name} · {name.label}</summary>
       {name.quote && <blockquote>{name.quote}</blockquote>}
       <button type="button" disabled={session.sketchBlocked} onClick={() => insert(name.name)}>{append ? 'Append sketch for' : 'Use'} {name.name}</button>
@@ -188,6 +196,7 @@ export function SketchPassageActions({ source, session, message, open }: Pick<Pr
 
 export function SketchSupplement({ source, session, message, seed, close }: Pick<Props, 'source' | 'session' | 'close'> & { message: Message; seed?: string }) {
   const [author] = useState(() => sketchReplyAuthor(source, message));
+  const [operation] = useState(id);
   const [title, setTitle] = useState('Discussion sketch');
   const [text, setText] = useState(seed ?? message.text);
   const [saving, setSaving] = useState(false);
@@ -196,9 +205,9 @@ export function SketchSupplement({ source, session, message, seed, close }: Pick
   const current = source.brainstorm.find(row => row.id === message.id);
   const currentAuthor = current && sketchReplyAuthor(source, current);
   const stale = !current || !sameSpan(discussionSpan(message), current) || !author || !currentAuthor || !sameSpan(discussionSpan(author), currentAuthor);
-  const duplicate = source.background?.some(part => detailKey(part.text) === detailKey(text));
+  const duplicate = source.background?.find(part => sketchWording(part.text) === sketchWording(text));
   const overlong = text.length > 24_000;
-  const blocked = saving || session.readOnly || stale || duplicate || overlong || !title.trim() || !text.trim();
+  const blocked = saving || session.readOnly || stale || overlong || !title.trim() || !text.trim();
   return <Dialog title="Save to Background" className="preparation-sheet" close={() => { if (!pending.current) close(); }}>
     <form className="preparation-body note-form" onSubmit={async event => {
       event.preventDefault();
@@ -206,17 +215,17 @@ export function SketchSupplement({ source, session, message, seed, close }: Pick
       pending.current = true;
       setSaving(true);
       setFailed(false);
-      if (await session.saveSketch(source.id, message, title, text, author)) close();
+      if (await session.saveSketch(source.id, message, title, text, author, Boolean(duplicate), operation)) close();
       else { pending.current = false; setSaving(false); setFailed(true); }
     }}>
       <small>{seed === undefined ? 'Whole reply' : 'Selected text'}{source.kind === 'story' && message.anchor ? ` · ${anchorText(message.anchor, source)}` : ''}</small>
       <label>Passage title<input name="title" value={title} maxLength={120} onChange={event => setTitle(event.target.value)} /></label>
       <label>Passage<textarea name="passage" value={text} rows={10} maxLength={24_000} onChange={event => setText(event.target.value)} /></label>
       {stale ? <p role="status">This reply changed. Open Save to Background from the current reply to review it again.</p>
-        : duplicate ? <p role="status">This passage is already in Background.</p>
         : overlong ? <p role="status">Shorten the passage to 24,000 characters or select a smaller excerpt.</p>
         : failed ? <p role="status">The passage could not be saved. Your edits are still here.</p> : null}
-      <button className="primary" type="submit" disabled={blocked}>Save passage</button>
+      {duplicate && <p role="status">This wording matches “{duplicate.title}”. Edit it or save another copy.</p>}
+      <button className="primary" type="submit" disabled={blocked}>{duplicate ? 'Save another copy' : 'Save passage'}</button>
     </form>
   </Dialog>;
 }

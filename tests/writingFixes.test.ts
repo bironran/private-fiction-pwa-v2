@@ -13,8 +13,10 @@ test('production AI transport has only the traced Session dispatch routes', () =
   expect(calls(/this\.complete\s*\(/u)).toEqual(['session.ts']);
   expect(calls(/\/chat\/completions/u).sort()).toEqual(['provider.ts', 'providerConfig.ts']);
   const session = readFileSync(new URL('session.ts', src), 'utf8');
-  expect([...session.matchAll(/this\.complete\(\{[\s\S]*?onDispatch: (attempt|observation)\.begin/gu)].map(match => match[1]))
-    .toEqual(['attempt', 'observation']);
+  expect(session.match(/this\.complete\(\{/gu)).toHaveLength(2);
+  expect([...session.matchAll(/this\.complete\(\{[\s\S]*?onDispatch: (attempt\.begin|begin),/gu)].map(match => match[1]))
+    .toEqual(['attempt.begin', 'begin']);
+  expect(session).toContain('const begin = () => { observation.begin(); onProviderDispatch?.(); };');
 });
 
 test('normalized folders share active filters and retain archived members without a registry', () => {

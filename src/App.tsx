@@ -1,3 +1,4 @@
+import { SensoryBatchDialog } from './SensoryBatchDialog';
 import { SketchOptions, SketchSupplement, StorySketchMenu, StoryTools } from './StoryBuilderNotes';
 import type { DocumentNavigation } from './StoryDocument';
 import { Dialog } from './ui';
@@ -323,7 +324,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
     }
     if (next.kind === 'references') selectFoundation('background');
     const scoped = next.kind === 'prepare-story' || next.kind === 'quick-setup' || next.kind === 'references' ||
-      next.kind === 'story-settings' || next.kind === 'sketch-options' || next.kind === 'story-sketch-menu' || next.kind === 'save-sketch' ||
+      next.kind === 'story-settings' || next.kind === 'sketch-options' || next.kind === 'story-sketch-menu' || next.kind === 'sensory-batch' || next.kind === 'save-sketch' ||
       next.kind === 'foundation' || next.kind === 'opening-editor' || next.kind === 'project-text' || next.kind === 'proposal' || next.kind === 'rewrite-directions';
     setOverlay({ panel: next, parents: [], scope: scoped ? source?.id : undefined });
   }
@@ -393,6 +394,14 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
     const setup: Panel | undefined = saved.kind === 'project' ? undefined :
       !session.readOnly && showStorySetup(session.snapshot.globals.settings) ? { kind: 'quick-setup' } : undefined;
     setOverlay({ panel: after ?? setup, scope, parents: after && setup ? [setup] : [] });
+  }
+  function closeSensoryBatch() {
+    closePanel();
+    requestAnimationFrame(() => {
+      const target = document.querySelector<HTMLElement>('dialog[open] [data-sensory-entry]') ??
+        shell.current?.querySelector<HTMLElement>('[data-sensory-entry]');
+      target?.focus({ preventScroll: true });
+    });
   }
   function goToDiscussion(focus = true) {
     setDocumentFocus(undefined);
@@ -617,8 +626,9 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
       settings={() => drillPanel({ kind: 'settings' })} />}
     {panel?.kind === 'story-writing-instructions' && source && <WritingInstructionsDialog source={source} session={session} close={closePanel} />}
     {panel?.kind === 'story-sketch-menu' && source?.kind === 'story' && work === 'brainstorm' &&
-      <StorySketchMenu source={source} session={session} close={closePanel} discuss={goToDiscussion} />}
-    {panel?.kind === 'sketch-options' && source && work === 'brainstorm' && <SketchOptions source={source} session={session} close={closePanel} discuss={goToDiscussion} />}
+      <StorySketchMenu source={source} session={session} close={closePanel} discuss={goToDiscussion} open={drillPanel} />}
+    {panel?.kind === 'sketch-options' && source && work === 'brainstorm' && <SketchOptions source={source} session={session} close={closePanel} discuss={goToDiscussion} open={drillPanel} />}
+    {source && <SensoryBatchDialog key={source.id} source={source} session={session} open={panel?.kind === 'sensory-batch'} close={closeSensoryBatch} done={goToDiscussion} />}
     {panel?.kind === 'save-sketch' && source && work === 'brainstorm' &&
       <SketchSupplement source={source} session={session} message={panel.message} seed={panel.seed} close={closePanel} />}
     {panel?.kind === 'review-story' && source?.kind === 'project' && reviewDraft?.source.id === source.id &&
