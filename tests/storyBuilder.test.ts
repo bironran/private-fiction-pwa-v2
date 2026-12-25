@@ -552,6 +552,26 @@ test('reviewed story passages survive retry, rollback, encrypted reopen and tran
     expect(replacement).toMatchObject({ id: reply.id, text: reply.text, revision: expect.any(String) });
     expect(saved.receipts.some(row => sketchReceiptMatches(row, replacement))).toBe(false);
     expect(await session.saveSketch(scope, reply, 'Stale', 'A stale preview', author)).toBe(false);
+    const currentSketch = { id: id(), reply: earlier, author: sketchReplyAuthor(session.snapshot.source!, earlier)!,
+      title: 'At closing', text: 'The exhaust fan takes three seconds to stop.' };
+    const stale = { id: id(), reply, author, title: 'Stale', text: 'A stale preview' };
+    expect(await session.saveSketches(scope, [currentSketch, stale])).toBe(false);
+    expect(await session.saveSketches(scope, [{ ...currentSketch, author: { ...currentSketch.author, revision: id() } }])).toBe(false);
+    expect((await repo.source(scope)).receipts).toEqual(saved.receipts);
+    expect((await repo.source(scope)).background).toEqual(saved.background);
+    const saveAndReplay = async (submission: typeof currentSketch) => {
+      expect(await session.saveSketches(scope, [submission])).toBe(true);
+      expect(await session.saveSketches(scope, [submission])).toBe(true);
+      const stored = await repo.source(scope);
+      expect(stored.background?.map(part => part.text)).toEqual([first, second, currentSketch.text]);
+      const receipt = stored.receipts.at(-1)!;
+      expect(receipt.id).toBe(submission.id);
+      expect(await session.undo(receipt)).toBe(true);
+      return receipt;
+    };
+    const undone = await saveAndReplay(currentSketch);
+    const resaved = await saveAndReplay({ ...currentSketch, id: id() });
+    expect(resaved.object).not.toBe(undone.object);
     expect(await session.rollbackDiscussion(session.discussionRollback(scope, 'brainstorm', earlier)!)).toBe(true);
     expect(session.snapshot.source!.background?.map(part => part.text)).toEqual([first, second]);
     expect(session.snapshot.source!.brainstorm.at(-1)?.id).toBe(earlier.id);

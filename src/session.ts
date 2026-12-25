@@ -1,5 +1,5 @@
 import { readSensoryReply, sensoryPlan, sensoryQuestion, sketchLabel, sketchWording, type SketchJob, type SketchRow, type SketchSubmission } from './sensoryBatch';
-import { discussionCharacterSuggestions, readCharacterMentions, sketchReplyAuthor, sketchStarter, type CharacterMention } from './storySketch';
+import { discussionCharacterSuggestions, readCharacterMentions, retainedSketchReply, sketchReplyAuthor, sketchStarter, type CharacterMention } from './storySketch';
 import { readTopics, type StoryTopic } from './storyBuilderTopics';
 import { noteJobs, notePacket, planNotes, reviewAuthority, reviewDiscussion, revisionAuthority, sameNoteDiscussion, type Note, type NoteJob, type NotePlan, type NoteProduct, type Observation as NoteObservation } from './organizeNotes';
 import { actionFor, decodeDetails, decodeSuggestedDetails, discussionSpan, sameSpan, detailEvidenceCurrent, detailKey, detailReviewBasis, detailReviewMatches, detailSupersession, documentLabel, dismissedDetail, priorDraftMask, priorSetupDocuments, replaceDocument, resolveDocument, resolveProposal, savedDocumentReference, setupFields, summaryForDetailRecheck, supersededDetail,
@@ -5423,10 +5423,8 @@ ${text}` : text;
         let next = value;
         for (const item of items) {
           const { reply: reviewed, author, id, title, text } = item;
-          const reply = byId(value.brainstorm, reviewed.id);
-          const currentAuthor = reply && sketchReplyAuthor(value, reply);
-          const span = discussionSpan(reviewed);
-          if (!reply || !sameSpan(span, reply) || !currentAuthor || !sameSpan(discussionSpan(author), currentAuthor)) {
+          const reply = retainedSketchReply(value, reviewed, author);
+          if (!reply) {
             throw new Error('This reply changed. Review the current discussion before saving.');
           }
           const prior = byId(next.receipts, id);
@@ -5441,7 +5439,7 @@ ${text}` : text;
           }
           next = this.receipt(next, { id, kind: 'background-supplement', title: title.trim(), text: reviewed.text,
             basis: backgroundBasis(next) }, 'accepted', undefined, text.trim(), reply.id);
-          next.receipts.at(-1)!.reviewFrom = [span];
+          next.receipts.at(-1)!.reviewFrom = [discussionSpan(reviewed)];
         }
         return next;
       }, { scope, guard: () => this.state.source?.id === scope && !this.closing && !this.navigating && !this.readOnly &&

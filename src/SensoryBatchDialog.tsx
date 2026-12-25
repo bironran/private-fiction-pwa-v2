@@ -2,12 +2,13 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { id, type Source } from './domain';
 import { sketchKinds, sketchLabel, sketchLevels, sketchRequestCount, sketchRowProblem, sketchTitle, sketchWording, type SketchRow } from './sensoryBatch';
 import type { Session } from './session';
+import { retainedSketchReply } from './storySketch';
 import { Dialog } from './ui';
 
 type Preview = ReturnType<Session['previewSensoryBatch']>;
 type Outcome = Awaited<ReturnType<Session['runSensoryBatch']>>;
 type Answer = NonNullable<Awaited<ReturnType<NonNullable<Outcome['recover']>>>>;
-type Result = { row: SketchRow; answer: Answer; title: string; text: string; selected: boolean; operation: string; saved?: string };
+type Result = { row: SketchRow; answer: Answer; title: string; text: string; selected: boolean; operation: string; receiptId?: string };
 type Phase = 'list' | 'preview' | 'running' | 'results' | 'another';
 
 const blank = { name: '', kind: 'person', level: 'brief', focus: '' } satisfies Omit<SketchRow, 'id'>;
@@ -83,9 +84,19 @@ export function SensoryBatchDialog({ source, session, open, close, done }: {
     phaseTitle.current?.focus({ preventScroll: true });
   }, [open, phase]);
 
+  if (!open) return null;
   const outstanding = rows.filter(row => !results.some(result => result.row.id === row.id));
   const editableRows = phase === 'another' && another ? [another] : outstanding;
-  const chosen = results.filter(result => result.selected && !result.saved);
+  const reviewResults = results.map(result => {
+    // Removing or editing a Background part leaves its receipt. Undo removes the receipt too.
+    const receipt = source.receipts.find(item => item.id === result.receiptId);
+    const part = receipt && source.background?.find(item => item.id === receipt.object);
+    const stale = !receipt && !retainedSketchReply(source, result.answer.reply, result.answer.author);
+    return { result, receipt, part, stale };
+  });
+  const chosen = reviewResults.filter(({ result, receipt, stale }) => result.selected && !receipt && !stale).map(({ result }) => result);
+  const savedCount = reviewResults.filter(({ part }) => part).length;
+  const staleCount = reviewResults.filter(({ stale }) => stale).length;
   const connectionIssue = phase === 'preview' ? session.aiConnectionIssue : '';
   const pasted = add.name.split(/[\r\n\u2028\u2029]+/u).map(name => name.trim()).filter(Boolean);
   const invalidPaste = pasted.some(name => name.length > 100);
@@ -171,8 +182,9 @@ export function SensoryBatchDialog({ source, session, open, close, done }: {
       const saved = await session.saveSketches(source.id, chosen.map(({ answer, title, text, operation: id }) =>
         ({ id, author: answer.author, reply: answer.reply, title, text })));
       if (saved) {
-        setResults(previous => previous.map(result => chosen.includes(result)
-          ? { ...result, selected: false, saved: result.operation } : result));
+        const completed = new Map(chosen.map(result => [result,
+          { ...result, selected: false, receiptId: result.operation, operation: id() }]));
+        setResults(previous => previous.map(result => completed.get(result) ?? result));
       } else setProblem('The selection could not be saved. Your edits are still here.');
     } finally { pendingSave.current = false; setSaving(false); }
   }
@@ -183,17 +195,11 @@ export function SensoryBatchDialog({ source, session, open, close, done }: {
     setAdd({ ...add, name: '' });
   }
 
-  if (!open) return null;
   const names = phase === 'list' ? session.characterSuggestions(source) : [];
-  const receiptFor = (result: Result) => source.receipts.find(receipt => receipt.id === result.saved);
-  const savedCount = results.filter(result => {
-    const receipt = receiptFor(result);
-    return receipt && source.background?.some(part => part.id === receipt.object);
-  }).length;
   const prior = new Map((source.background ?? []).map(part => [sketchWording(part.text), part.title]));
   const matches = new Map<string, string>();
-  for (const result of results) {
-    if (result.saved) continue;
+  for (const { result, receipt, stale } of reviewResults) {
+    if (receipt || stale) continue;
     const key = sketchWording(result.text);
     const match = prior.get(key);
     if (match) matches.set(result.row.id, match);
@@ -259,7 +265,8 @@ export function SensoryBatchDialog({ source, session, open, close, done }: {
       </>}
       {phase === 'running' && <p role="status">{progress}{stopping ? ' · Stopping after this request' : ''}</p>}
       {(phase === 'running' || phase === 'results') && <>
-        <p>{results.length} received · {savedCount} saved{preview ? ` · ${attempts} of ${preview.jobs.length} requests attempted this run` : ''}</p>
+        <p>{staleCount ? `${results.length - staleCount} available · ${staleCount} out of date` : `${results.length} received`}
+          {' · '}{savedCount} saved{preview ? ` · ${attempts} of ${preview.jobs.length} requests attempted this run` : ''}</p>
         {outstanding.length > 0 && <details><summary>{outstanding.length} outstanding</summary>
           <ul>{outstanding.map(row => <li key={row.id}>{sketchLabel(row)}</li>)}</ul>
         </details>}
@@ -280,33 +287,30 @@ export function SensoryBatchDialog({ source, session, open, close, done }: {
           <summary>Original reply · {answer.job.rows.map(sketchLabel).join(', ')}{answer.unmatched ? ' · Unassigned text' : ''}</summary>
           <p className="sensory-prose">{answer.reply.text}</p>
         </details>)}
-        {results.map(result => {
-          const { row, saved } = result;
-          const receipt = receiptFor(result);
-          const part = source.background?.find(item => receipt?.object === item.id);
+        {reviewResults.map(({ result, receipt, part, stale }) => {
+          const { row } = result;
+          const edited = part && part.revision !== receipt?.backgroundUndo?.revision;
           return <fieldset className="sensory-row" key={row.id} disabled={phase === 'running' || saving}>
             <legend>{sketchLabel(row)} · {caps(row.level)}</legend>
-            {saved ? <><p>{part ? 'Saved to Background' : 'Removed from Background'}</p>
+            {receipt ? <><p>{part ? edited ? 'Edited in Background' : 'Saved to Background' : 'Removed from Background'}</p>
               <p className="sensory-prose">{part?.text ?? result.text}</p>
-              {part && receipt && <button type="button" disabled={session.readOnly || part.revision !== receipt.backgroundUndo?.revision}
+              {part && <button type="button" disabled={session.readOnly || edited}
                 onClick={async () => {
                   if (pendingSave.current) return;
                   pendingSave.current = true;
                   setSaving(true);
                   try {
                     await session.undo(receipt);
-                    if (!session.snapshot.source?.receipts.some(item => item.id === receipt.id)) {
-                      changeResult(row.id, { saved: undefined, operation: id() });
-                    }
                   } finally { pendingSave.current = false; setSaving(false); }
                 }}>Undo Background save</button>}</> : <>
-              <label className="check"><input type="checkbox" checked={result.selected}
-                onChange={event => changeResult(row.id, { selected: event.target.checked })} />Select for saving</label>
-              <label>Passage title<input maxLength={120} value={result.title}
+              {stale ? <p role="status" className="warning">This discussion exchange changed or was removed. You can copy this draft. Review any replacement in the discussion before saving it.</p>
+                : <label className="check"><input type="checkbox" checked={result.selected}
+                  onChange={event => changeResult(row.id, { selected: event.target.checked })} />Select for saving</label>}
+              <label>Passage title<input maxLength={120} value={result.title} readOnly={stale}
                 onChange={event => changeResult(row.id, { title: event.target.value })} /></label>
-              <label>Passage<textarea rows={3} maxLength={24_000} value={result.text}
+              <label>Passage<textarea rows={3} maxLength={24_000} value={result.text} readOnly={stale}
                 onChange={event => changeResult(row.id, { text: event.target.value })} /></label>
-              {result.text.length > 24_000 && <p className="warning">Shorten this passage to 24,000 characters before saving.</p>}
+              {!stale && result.text.length > 24_000 && <p className="warning">Shorten this passage to 24,000 characters before saving.</p>}
               {matches.has(row.id) && <p className="warning" role="status">This wording matches “{matches.get(row.id)}”. Edit it or select it to save another copy.</p>}
             </>}
             <button type="button" className="outline" disabled={session.sensoryBatchBlocked || !!recover} onClick={() => {
@@ -350,7 +354,7 @@ export function SensoryBatchDialog({ source, session, open, close, done }: {
               disabled={session.sensoryBatchBlocked || saving || !!recover || pendingNames}>Review remaining</button>}
             <button type="button" onClick={() => setPhase('list')} disabled={saving || !!recover}>Edit list</button>
             <button type="button" disabled={saving} onClick={() => {
-              if (outstanding.length || recover || results.some(result => !result.saved)) setConfirmNew(true);
+              if (outstanding.length || recover || reviewResults.some(({ receipt }) => !receipt)) setConfirmNew(true);
               else fresh();
             }}>New batch…</button>
           </div>

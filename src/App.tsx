@@ -628,7 +628,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
     {panel?.kind === 'story-sketch-menu' && source?.kind === 'story' && work === 'brainstorm' &&
       <StorySketchMenu source={source} session={session} close={closePanel} discuss={goToDiscussion} open={drillPanel} />}
     {panel?.kind === 'sketch-options' && source && work === 'brainstorm' && <SketchOptions source={source} session={session} close={closePanel} discuss={goToDiscussion} open={drillPanel} />}
-    {source && <SensoryBatchDialog key={source.id} source={source} session={session} open={panel?.kind === 'sensory-batch'} close={closeSensoryBatch} done={goToDiscussion} />}
+    {source && <SensoryBatchDialog key={`sensory-batch:${source.id}`} source={source} session={session} open={panel?.kind === 'sensory-batch'} close={closeSensoryBatch} done={goToDiscussion} />}
     {panel?.kind === 'save-sketch' && source && work === 'brainstorm' &&
       <SketchSupplement source={source} session={session} message={panel.message} seed={panel.seed} close={closePanel} />}
     {panel?.kind === 'review-story' && source?.kind === 'project' && reviewDraft?.source.id === source.id &&
