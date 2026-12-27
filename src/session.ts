@@ -536,7 +536,10 @@ export class Session {
       },
     } : undefined;
     const keys = [...this.providerSecrets, key];
-    const trace = this.providerTrace('connection-test', id(), model, keys, connectionTestBody(model), connectionTestAllowance);
+    let body: ReturnType<typeof connectionTestBody>;
+    try { body = connectionTestBody(model); }
+    catch (error) { return this.diagnostics.redact((error as Error).message, keys); }
+    const trace = this.providerTrace('connection-test', id(), model, keys, body, connectionTestAllowance);
     const attempt = this.diagnostics.attempt(undefined, trace, keys, testSignal);
     return testAIConnection(model, key, testSignal, undefined, custom, {
       ...attempt,

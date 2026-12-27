@@ -1,8 +1,8 @@
 import { expect, test, vi } from 'vitest';
 import { Diagnostics, formatDiagnosticRequest } from '../src/diagnostics';
-import { backgroundInputBudget, createCompletion, fallbackBackgroundInputBudget, MissingAIConnection, resolveModel, testAIConnection, wire } from '../src/provider';
+import { backgroundInputBudget, connectionTestBody, createCompletion, fallbackBackgroundInputBudget, MissingAIConnection, resolveModel, testAIConnection, wire } from '../src/provider';
 import { initialGlobals, type Model } from '../src/domain';
-import { hypercovePresets, normalizeCustomUrl, parallelAnalysisLimit, parseParameters, providerIds, providers } from '../src/providerConfig';
+import { normalizeCustomUrl, parallelAnalysisLimit, parseParameters, providerIds, providers, recommendedModel, recommendedModels } from '../src/providerConfig';
 
 test.each([
   ['venice', 'https://api.venice.ai/api/v1/chat/completions'],
@@ -108,7 +108,7 @@ test.each([
 });
 
 test.each([
-  testEnvelope('{"status":"ok"', 'stop'), testEnvelope('{"status":"ok"}', 'length'),
+  testEnvelope('{"status":"ok"', 'stop'),
   testEnvelope({ status: 'ok' }), testEnvelope('{"status":"wrong"}'), testEnvelope('{"status":"ok","extra":1}'),
   testEnvelope("{status:'ok'}"), testEnvelope('{"status":"ok"} trailing prose'),
   { ...testEnvelope('{"status":"ok"}'), error: 'response-secret-canary' }, { choices: {} }, {},
@@ -117,6 +117,21 @@ test.each([
   expect(await testAIConnection(initialGlobals().settings.model, 'synthetic-test-key', new AbortController().signal, fetcher))
     .toBe('Connected, but the model did not return the expected JSON.');
   expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+test.each([
+  testEnvelope('{"status":"ok"}', 'length'),
+  testEnvelope(null, 'length'),
+  testEnvelope('<think>{"status":"ok"}</think>'),
+])('a truncated or reasoning-only Test reports a connected but incomplete reply', async payload => {
+  const fetcher = vi.fn<typeof fetch>(async () => Response.json(payload));
+  const response = vi.fn();
+  const model = { provider: 'hypercove', id: 'kimi-k3.2-flash' } as const;
+  expect(await testAIConnection(model, 'synthetic-test-key', new AbortController().signal, fetcher, undefined,
+    { begin() {}, usage() {}, response, result() {} })).toBe('Connected, but the model did not finish a visible JSON reply within the test allowance.');
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(fetcher.mock.calls[0][1]?.body).toBe(JSON.stringify(connectionTestBody(model)));
+  expect(JSON.stringify(response.mock.calls)).not.toContain('hidden-canary');
 });
 
 test('connection test sanitizes network and timeout errors and honors cancellation', async () => {
@@ -239,7 +254,7 @@ test('diagnostics redact JSON-escaped fragments of credentials even in a malform
   expect(diagnostics.clean(`{"reply":"${escaped}"`, ['old-custom-key'])).toBe('{"reply":"[redacted]"');
 });
 
-test.each(hypercovePresets)('$label uses the native endpoint and accounting for Test, structured and streaming requests', async ({ id }) => {
+test.each(recommendedModels.hypercove)('$label uses the native endpoint and accounting for Test, structured and streaming requests', async ({ id, reasoningEfforts }) => {
   const model: Model = { provider: 'hypercove', id };
   const onUsage = vi.fn();
   const response = vi.fn();
@@ -289,11 +304,74 @@ test.each(hypercovePresets)('$label uses the native endpoint and accounting for 
       credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer' });
     const body = JSON.parse(init!.body as string);
     expect(body).toEqual({ model: id, messages: index ? messages : [{ role: 'user', content: 'This is a connection test.\nReturn only this JSON object:\n{"status":"ok"}' }],
-      stream: index === 2, max_tokens: index ? 8192 : 128, include_deepshi_system_prompt: false, reasoning_effort: 'none' });
+      stream: index === 2, max_tokens: index ? 8192 : 128, include_deepshi_system_prompt: false, reasoning_effort: reasoningEfforts ? 'low' : 'none' });
   }
   expect(backgroundInputBudget(model, 'narrative')).toBe(900_000 - 8192);
   expect(backgroundInputBudget({ ...model, id: id + '-unknown' }, 'narrative')).toBe(fallbackBackgroundInputBudget);
-  expect(backgroundInputBudget({ ...model, provider: 'venice' }, 'narrative')).toBe(fallbackBackgroundInputBudget);
+  expect(backgroundInputBudget({ ...model, provider: 'custom' }, 'narrative')).toBe(fallbackBackgroundInputBudget);
+});
+
+test.each([
+  ['venice', 'kimi-k3-2-flash'],
+  ['venice', 'mistral-5-flash'],
+  ['openrouter', 'moonshotai/kimi-k3.2-flash'],
+  ['openrouter', 'mistralai/mistral-5-flash'],
+  ['huggingface', 'mistralai/NemoChonk-Flash-422B-A24B-Preview'],
+  ['nanogpt', 'moonshotai/kimi-k3.2-flash'],
+  ['nanogpt', 'mistralai/mistral-5-flash'],
+  ['hypercove', 'mistral-5-flash'],
+  ['hypercove', 'kimi-k3.2-flash'],
+] as const)('%s %s uses one reasoning dialect consistently and leaves settings alone', (provider, id) => {
+  const model: Model = { provider, id, parameters: { frequency_penalty: 0.25 } };
+  const reasoningBody = (effort: 'low' | 'high') => provider === 'openrouter'
+    ? { reasoning: { effort, exclude: true } } : { reasoning_effort: effort };
+  const fields = ['reasoning_effort', 'reasoning', 'thinking'];
+  const expectReasoning = (body: ReturnType<typeof wire>, effort: 'low' | 'high') => {
+    expect(Object.fromEntries(Object.entries(body).filter(([name]) => fields.includes(name)))).toEqual(reasoningBody(effort));
+    if (provider === 'venice') expect(body).toMatchObject({ store: false, venice_parameters: {
+      enable_web_search: 'off', include_venice_system_prompt: false, disable_thinking: false,
+    } });
+    if (provider === 'openrouter') expect(body).toMatchObject({ provider: { allow_fallbacks: false } });
+    if (provider === 'hypercove') expect(body).toMatchObject({ include_deepshi_system_prompt: false });
+  };
+  expectReasoning(connectionTestBody(model), 'low');
+  expect(connectionTestBody(model)).toMatchObject({ model: id, frequency_penalty: 0.25, max_tokens: 128, stream: false });
+  for (const [task, max_tokens] of [['narrative', 8192], ['post', 8192], ['background-analysis', 8192], ['memory', 3072],
+    ['foundation', 3072], ['summary', 3072], ['situation-marker', 1024]] as const) {
+    expectReasoning(wire(model, task, []), 'low');
+    expect(wire(model, task, [])).toMatchObject({ max_tokens, stream: task === 'narrative' });
+    expect(backgroundInputBudget(model, task)).toBe(provider === 'huggingface' ? 24_000 : 900_000 - max_tokens);
+  }
+  expect(model.parameters).toEqual({ frequency_penalty: 0.25 });
+  const override = provider === 'openrouter' || provider === 'venice' || provider === 'nanogpt'
+    ? { reasoning: { effort: 'high' as const } } : { reasoning_effort: 'high' as const };
+  expectReasoning(connectionTestBody({ ...model, parameters: { ...model.parameters, ...override } }), 'high');
+  const off = provider === 'openrouter' ? { reasoning: { enabled: false } } : { reasoning_effort: 'none' as const };
+  expect(() => connectionTestBody({ ...model, parameters: off })).toThrow(/always reasons.*Use/);
+  const nearMiss = { provider, id: id + '-other' };
+  expect(backgroundInputBudget(nearMiss, 'memory')).toBe(24_000);
+  expect(recommendedModel(provider, id.toUpperCase())).toBeUndefined();
+  expect(recommendedModel('custom', id)).toBeUndefined();
+  expect(wire(nearMiss, 'narrative', [])).not.toMatchObject(reasoningBody('low'));
+});
+
+test('the original suggestions retain their defaults, and exact model limits do not leak across providers', () => {
+  for (const provider of ['venice', 'openrouter', 'huggingface', 'nanogpt', 'hypercove'] as const) {
+    expect(recommendedModels[provider][0].id).toBe(providers[provider].model);
+    expect(recommendedModels[provider][0].reasoningEfforts).toBeUndefined();
+  }
+  expect(backgroundInputBudget({ provider: 'venice', id: providers.venice.model }, 'narrative')).toBe(230_400 - 8192);
+  expect(backgroundInputBudget({ provider: 'openrouter', id: providers.openrouter.model }, 'summary')).toBe(235_929 - 3072);
+  expect(backgroundInputBudget({ provider: 'nanogpt', id: providers.nanogpt.model }, 'narrative')).toBe(900_000 - 8192);
+  expect(connectionTestBody({ provider: 'nanogpt', id: providers.nanogpt.model })).not.toHaveProperty('reasoning_effort');
+  for (const id of ['mistral-5-flash', 'moonshotai/kimi-k3.2-flash', 'hypercove-pro-3.5', 'constructor']) {
+    expect(recommendedModel('huggingface', id)).toBeUndefined();
+    expect(backgroundInputBudget({ provider: 'huggingface', id }, 'narrative')).toBe(24_000);
+    expect(wire({ provider: 'huggingface', id }, 'narrative', [])).not.toHaveProperty('reasoning_effort');
+  }
+  expect(() => parseParameters('{"reasoning_effort":"medium"}', 'venice', 'mistral-5-flash')).toThrow(/low, high, max/);
+  expect(() => parseParameters('{"thinking":{"type":"disabled"}}', 'huggingface',
+    'mistralai/NemoChonk-Flash-422B-A24B-Preview')).toThrow(/always reasons/);
 });
 
 test('Hypercove accepts supported sampling and effort only and protects provider controls', () => {

@@ -80,13 +80,17 @@ Keep the vault passphrase and a separate backup. In **Settings → Drive & data*
 
 ## AI providers
 
-Venice is the initial selection. Settings and the Guide also offer OpenRouter, Hugging Face, NanoGPT, Hypercove and Custom (OpenAI-compatible). The NanoGPT preset suggests `z-ai/glm-5.3`. Hypercove offers Flash 3.5 and Pro 3.5, with Flash suggested when you select the provider. Get a key from the [Hypercove API dashboard](https://deepshi.ai/api-integration). Both presets default to reasoning off. Pro uses its highest effort whenever reasoning is enabled. The same model handles Narrative, Coauthor, situation checks, automatic Memory and Background analysis.
+Venice with Gemma 4 31B IT is the initial selection. Venice, OpenRouter, Hugging Face, NanoGPT and Hypercove each have a **recommended models** menu in onboarding and Settings. Choose a recommendation or type an exact **Model ID**. Custom (OpenAI-compatible) uses manual entry. The same saved model handles Narrative, Coauthor, situation checks, automatic Memory and Background analysis.
+
+Hypercove recommendations show the categories reported by its catalog on December 26, 2026. Flash 3.5, Pro 3.5 and Mistral 5 Flash are listed as **Verifiably Private**, and Kimi K3.2 Flash is listed as **Incognito**. [Hypercove model catalog](https://deepshi.ai/api-integration/models)
 
 After an eligible generated reply is saved, a separate request runs alongside Coauthor. It checks for a significant situation change and independently considers up to three waiting ideas at a time. Delayed Memory can also find an earlier change. Review or adjust dividers in Coauthor.
 
 For Custom, use the provider’s HTTPS base URL (for example, `https://api.example.com/v1`), exact model ID and API key. The key is bound to the full Chat Completions endpoint, including its path and port. The app shows the destination and asks you to authorize it separately on each device. Drive can sync the encrypted connection settings and key. Approval stays in the browser and can be revoked in Settings. Your endpoint needs a trusted TLS certificate and browser CORS support for POST requests with `Authorization` and `Content-Type`. Check the browser Network and Console tabs and the provider’s CORS policy if the request fails.
 
-The optional advanced JSON editor accepts documented generation controls such as `{"temperature":0.85}`. Private Fiction recommends disabling reasoning/thinking or setting it to Low for best narrative results. Higher reasoning settings may increase latency, consume output tokens and produce less natural creative writing. Results vary by model. **Test** sends a short synthetic prompt to check a nonstreaming JSON response. Streaming and narrative quality require separate checks.
+The optional advanced JSON editor accepts generation controls supported by the selected route. The recommended Kimi K3.2 Flash and Mistral 5 Flash routes, including the Hugging Face Mistral preview, require reasoning and use Low by default. Use a supported explicit effort to override it. Hypercove Flash 3.5 and Pro 3.5 default to reasoning off. Pro uses its highest effort whenever reasoning is enabled. Results vary by model and provider.
+
+**Test** sends a synthetic prompt with a 128-token allowance and checks for a complete JSON reply. Reasoning can use that allowance before any answer appears. The Test reports this separately from rejected credentials. Streaming and narrative quality require separate checks.
 
 ## Optional Google Drive
 
