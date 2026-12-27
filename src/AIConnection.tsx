@@ -1,7 +1,8 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { id, type Model, type Provider, type Settings } from './domain';
-import { customAddress, defaultParallelAnalysis, hypercovePresets, isProvider, maxParallelAnalysis, normalizeCustomUrl, parseParameters, providerIds, providerKey,
-  providers, reasoningRecommendation, validApiKey, validBinding, validModelId, validParallelAnalysis } from './providerConfig';
+import { customAddress, defaultParallelAnalysis, hypercovePrivacyCatalog, hypercovePrivacyGroups, isProvider, maxParallelAnalysis, normalizeCustomUrl,
+  parseParameters, providerIds, providerKey, providers, reasoningRecommendation, recommendedModel, recommendedModels,
+  validApiKey, validBinding, validModelId, validParallelAnalysis } from './providerConfig';
 import { Icon } from './Icon';
 import { Dialog } from './ui';
 import type { Session } from './session';
@@ -119,7 +120,7 @@ export function useAIConnection(session: Session) {
     ? 'Enter the bare Hypercove model ID, without spaces or option suffixes.' : 'Enter the exact model ID, without spaces.';
   let parameters: Model['parameters'];
   let parameterError = '';
-  try { parameters = parseParameters(draft.parameters, provider); }
+  try { parameters = parseParameters(draft.parameters, provider, modelId); }
   catch (error) { parameterError = session.diagnostics.redact((error as Error).message, [...session.providerSecrets, key]); }
   const parallelAnalysis = draft.parallelAnalysis.trim() ? Number(draft.parallelAnalysis) : undefined;
   if (parallelAnalysis !== undefined && !validParallelAnalysis(parallelAnalysis)) {
@@ -281,6 +282,9 @@ export function AIConnection({ connection, disabled, showHelp = false, allowRemo
   const custom = provider === 'custom';
   const help = !custom && providerHelp[provider];
   const helpId = useId();
+  const models = custom ? [] : recommendedModels[provider];
+  const selected = recommendedModel(provider, draft.model);
+  const modelOption = (model: typeof models[number]) => <option key={model.id} value={model.id}>{model.label}</option>;
   return <fieldset className="ai-connection" disabled={disabled} aria-label="Provider configuration">
     <label>Provider<select name="provider" aria-label="Provider" value={provider} onChange={event => select(event.target.value as Provider)}>
       {providerIds.map(value => <option key={value} value={value}>{providers[value].label}</option>)}
@@ -298,16 +302,27 @@ export function AIConnection({ connection, disabled, showHelp = false, allowRemo
         <ol>{help.steps.map((step, index) => <li key={index}>{step}</li>)}</ol>
       </> : <p>Get a key from the provider you selected and enter its documented Chat Completions base URL. The endpoint must allow browser requests with Authorization and Content-Type headers.</p>}
     </details>
-    {provider === 'hypercove' && <label>Hypercove model preset<select name="hypercove-preset"
-      value={hypercovePresets.some(preset => preset.id === draft.model) ? draft.model : ''}
+    {!custom && <label><span id={`${helpId}-recommended`}>{providers[provider].label} recommended models</span>
+      <select name="recommended-model" aria-labelledby={`${helpId}-recommended`}
+      value={selected?.id ?? ''} aria-describedby={selected?.privacy ? `${helpId}-privacy` : undefined}
       onChange={event => update({ model: event.target.value })}>
       <option value="" disabled>Other model ID</option>
-      {hypercovePresets.map(preset => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
+      {provider === 'hypercove' ? <>
+        {hypercovePrivacyGroups.map(group => <optgroup key={group} label={group}>
+          {models.filter(model => model.privacy === group).map(modelOption)}
+        </optgroup>)}
+        {models.filter(model => !model.privacy).map(modelOption)}
+      </> : models.map(modelOption)}
     </select></label>}
     <label>Model ID<input name="model-id" aria-describedby={helpId} autoComplete="off" spellCheck={false} autoCapitalize="none"
       aria-invalid={Boolean(connection.modelError)} value={draft.model} onChange={event => update({ model: event.target.value })} /></label>
     <small id={helpId} className={connection.modelError ? 'warning' : 'muted'}>{connection.modelError ||
       'Use the suggested model or enter another model ID. A newly selected provider starts with its suggested ID and empty options. Changing the ID within a provider keeps the visible options.'}</small>
+    {selected?.privacy && <small id={`${helpId}-privacy`} className="muted">
+      Hypercove lists {selected.label} as {selected.privacy}.{' '}
+      <a href={hypercovePrivacyCatalog.url} target="_blank" rel="noopener noreferrer">Provider catalog</a>
+      {' '}checked {hypercovePrivacyCatalog.date}.
+    </small>}
     {configured && draft.replacement === undefined && !draft.remove ? <div className="configured-key">
       <strong>API key</strong>
       <button type="button" className="outline" onClick={() => update({ replacement: '' })}>Configured · Replace</button>
@@ -326,7 +341,8 @@ export function AIConnection({ connection, disabled, showHelp = false, allowRemo
         placeholder="{}" aria-invalid={Boolean(connection.parameterError)} aria-describedby={`${helpId}-parameters`}
         value={draft.parameters} onChange={event => update({ parameters: event.target.value })} /></label>
       <small id={`${helpId}-parameters`} className="muted">Leave empty for defaults. Your provider and model determine which parameters work. {reasoningRecommendation}</small>
-      {provider === 'hypercove' && <small className="muted">Hypercove defaults to reasoning off. Use reasoning_effort with none, low, medium or high. Pro uses its highest effort whenever reasoning is on.</small>}
+      {selected?.reasoningEfforts ? <small className="muted">This model always reasons. With no reasoning options, requests use Low.</small>
+        : provider === 'hypercove' && <small className="muted">For Flash 3.5 and Pro 3.5, the app defaults to reasoning off. Pro uses its highest effort whenever reasoning is on.</small>}
       <label>Maximum parallel analysis requests<input name="parallel-analysis" type="number" min={1} max={maxParallelAnalysis} step={1}
         placeholder={String(defaultParallelAnalysis)} value={draft.parallelAnalysis} aria-describedby={`${helpId}-parallel`}
         onChange={event => update({ parallelAnalysis: event.target.value })} /></label>

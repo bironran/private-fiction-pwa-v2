@@ -2230,6 +2230,41 @@ test('Request estimate is read-only, and reported usage folds into ordinary priv
   } finally { await session.lock(); local.db.close(); }
 });
 
+test.each([
+  ['huggingface', 'mistralai/NemoChonk-Flash-422B-A24B-Preview', false],
+  ['venice', 'mistral-5-flash', true],
+] as const)('%s keeps preview and dispatched Background coverage aligned for the selected route', async (provider, modelId, full) => {
+  const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+    const sent = JSON.parse(String(init?.body));
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content: sent.stream ? 'The ferry slowed.' : emptyPost,
+      reasoning_content: 'hidden synthetic reasoning' } }] });
+  });
+  const { session, local, repo, scope } = await story(createCompletion(fetcher));
+  const model = { provider, id: modelId, parameters: { frequency_penalty: 0.25 } };
+  const text = 'A brass lantern marked the road to the old docks.\n\n'.repeat(3500);
+  try {
+    await session.settings({ ...session.snapshot.globals.settings, model, keys: { [provider]: 'synthetic-route-key' } });
+    await session.changeSource(source => ({ ...source, background: [newBackgroundPart('Harbor notes', text, 'paste')] }));
+    session.draft('story', 'The ferry rounded the headland.');
+    const preview = session.requestEstimate()!;
+    const omission = 'background passages beyond the request budget';
+    expect(preview.omitted.includes(omission)).toBe(!full);
+    expect(fetcher).not.toHaveBeenCalled();
+    await session.sendNarrative();
+    const raw = String(fetcher.mock.calls[0][1]?.body);
+    const body = JSON.parse(raw);
+    const data = JSON.parse(body.messages[1].content);
+    expect(body).toMatchObject({ model: modelId, reasoning_effort: 'low', frequency_penalty: 0.25, stream: true, max_tokens: 8192 });
+    expect(data.background.coverage.complete).toBe(full);
+    expect(preview.estimatedTokens).toBe(requestTokens(raw));
+    expect(session.diagnostics.list().find(trace => trace.task === 'narrative')?.omitted.includes(omission)).toBe(!full);
+    const story = await repo.source(scope);
+    expect(story.background?.[0].text).toBe(text);
+    expect(story.turns.at(-1)?.prose).toBe('The ferry slowed.');
+    expect((await repo.globals()).settings.model).toEqual(model);
+  } finally { await session.lock(); local.db.close(); }
+});
+
 test('A forward attempt cancelled before Completion leaves edit history and observed usage intact', async () => {
   const narrative: Record<string, unknown>[] = [];
   const { session, local, repo } = await story(async ({ task, messages }) => {

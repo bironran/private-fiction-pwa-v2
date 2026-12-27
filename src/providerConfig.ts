@@ -8,13 +8,51 @@ export const providers = {
   hypercove: { label: 'Hypercove', baseUrl: 'https://api.deepshi.ai/v1', model: 'hypercove-flash-3.5' },
   custom: { label: 'Custom (OpenAI-compatible)', baseUrl: '', model: '' },
 } as const;
-export const hypercovePresets = [
-  { id: providers.hypercove.model, label: 'Hypercove Flash 3.5' },
-  { id: 'hypercove-pro-3.5', label: 'Hypercove Pro 3.5' },
-] as const;
 export type Provider = keyof typeof providers;
 export const providerIds = Object.keys(providers) as Provider[];
 export const isProvider = (value: unknown): value is Provider => typeof value === 'string' && Object.hasOwn(providers, value);
+
+export const hypercovePrivacyGroups = ['Verifiably Private', 'Incognito'] as const;
+export const hypercovePrivacyCatalog = { url: 'https://deepshi.ai/api-integration/models', date: 'December 26, 2026' };
+type RecommendedModel = {
+  id: string;
+  label: string;
+  privacy?: typeof hypercovePrivacyGroups[number];
+  // Present for routes that require reasoning. Low is the app's request default.
+  reasoningEfforts?: readonly Effort[];
+};
+const mistralEfforts = ['low', 'high', 'max'] as const;
+const kimiEfforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export const recommendedModels: Record<Exclude<Provider, 'custom'>, readonly RecommendedModel[]> = {
+  venice: [
+    { id: providers.venice.model, label: 'Gemma 4 31B IT' },
+    { id: 'kimi-k3-2-flash', label: 'Kimi K3.2 Flash', reasoningEfforts: ['low', 'medium', 'high', 'max'] },
+    { id: 'mistral-5-flash', label: 'Mistral 5 Flash', reasoningEfforts: mistralEfforts },
+  ],
+  openrouter: [
+    { id: providers.openrouter.model, label: 'Gemma 4 31B IT' },
+    { id: 'moonshotai/kimi-k3.2-flash', label: 'Kimi K3.2 Flash', reasoningEfforts: kimiEfforts },
+    { id: 'mistralai/mistral-5-flash', label: 'Mistral 5 Flash', reasoningEfforts: mistralEfforts },
+  ],
+  huggingface: [
+    { id: providers.huggingface.model, label: 'Gemma 4 31B IT' },
+    { id: 'mistralai/NemoChonk-Flash-422B-A24B-Preview', label: 'Mistral 5 Flash Preview', reasoningEfforts: mistralEfforts },
+  ],
+  nanogpt: [
+    { id: providers.nanogpt.model, label: 'GLM 5.3' },
+    { id: 'moonshotai/kimi-k3.2-flash', label: 'Kimi K3.2 Flash', reasoningEfforts: kimiEfforts },
+    { id: 'mistralai/mistral-5-flash', label: 'Mistral 5 Flash', reasoningEfforts: mistralEfforts },
+  ],
+  hypercove: [
+    { id: providers.hypercove.model, label: 'Hypercove Flash 3.5', privacy: 'Verifiably Private' },
+    { id: 'hypercove-pro-3.5', label: 'Hypercove Pro 3.5', privacy: 'Verifiably Private' },
+    { id: 'mistral-5-flash', label: 'Mistral 5 Flash', privacy: 'Verifiably Private', reasoningEfforts: mistralEfforts },
+    { id: 'kimi-k3.2-flash', label: 'Kimi K3.2 Flash', privacy: 'Incognito', reasoningEfforts: kimiEfforts },
+  ],
+};
+
+export const recommendedModel = (provider: Provider, id: string) =>
+  provider === 'custom' ? undefined : recommendedModels[provider].find(model => model.id === id);
 
 export const defaultParallelAnalysis = 4;
 export const maxParallelAnalysis = 8;
@@ -92,7 +130,7 @@ function effort(value: unknown, field: string): Effort {
   return value as Effort;
 }
 
-export function validateParameters(value: unknown, provider: Provider): GenerationParameters {
+export function validateParameters(value: unknown, provider: Provider, modelId?: string): GenerationParameters {
   if (value === undefined) return {};
   if (!object(value)) throw new Error('Advanced model parameters must be a JSON object.');
   const result: GenerationParameters = {};
@@ -135,21 +173,35 @@ export function validateParameters(value: unknown, provider: Provider): Generati
   if (provider === 'venice' && thinking) throw new Error('For Venice use reasoning.enabled, reasoning.effort or reasoning_effort.');
   if (provider === 'openrouter' && (thinking || topLevel)) throw new Error('For OpenRouter use reasoning.enabled or reasoning.effort.');
   if (provider === 'nanogpt' && (thinking || reasoning?.enabled !== undefined)) throw new Error('For NanoGPT use reasoning_effort or reasoning.effort.');
+  const requiredEfforts = modelId === undefined ? undefined : recommendedModel(provider, modelId)?.reasoningEfforts;
   if (provider === 'hypercove') {
-    if (thinking || reasoning || (topLevel && !hypercoveEfforts.includes(topLevel))) {
+    if (!requiredEfforts && (thinking || reasoning || (topLevel && !hypercoveEfforts.includes(topLevel)))) {
       throw new Error('For Hypercove use reasoning_effort set to none, low, medium or high.');
     }
     if (result.temperature !== undefined && result.top_p !== undefined) throw new Error('For Hypercove use temperature or top_p.');
   }
+  if (requiredEfforts) {
+    const requestedEffort = topLevel ?? reasoning?.effort;
+    const field = provider === 'openrouter' ? 'reasoning.effort' : 'reasoning_effort';
+    const useEffort = `Use ${field} set to ${requiredEfforts.join(', ')} or leave reasoning options empty for Low.`;
+    if (requestedEffort === 'none' || reasoning?.enabled === false || thinking?.type === 'disabled') {
+      throw new Error(`This model always reasons. ${useEffort}`);
+    }
+    if ((requestedEffort && !requiredEfforts.includes(requestedEffort)) || thinking ||
+        (provider === 'hypercove' && reasoning) ||
+        (provider === 'huggingface' && reasoning?.enabled && !requestedEffort)) {
+      throw new Error(useEffort);
+    }
+  }
   return result;
 }
 
-export function parseParameters(text: string, provider: Provider) {
+export function parseParameters(text: string, provider: Provider, modelId?: string) {
   if (text.length > 4096 || bytes(text) > 4096) throw new Error('Advanced model parameters are limited to 4 KiB.');
   if (!text.trim()) return {};
   let value: unknown;
   try { value = JSON.parse(text); } catch { throw new Error('Enter valid JSON for advanced model parameters.'); }
-  return validateParameters(value, provider);
+  return validateParameters(value, provider, modelId);
 }
 
 // When a Custom selection is involved, both writers' model/options and binding
@@ -168,13 +220,13 @@ export function mergeAISelection(
   };
 }
 
-export const reasoningRecommendation = 'Private Fiction recommends disabling reasoning/thinking or setting it to Low for best narrative results. Higher reasoning settings may increase latency, consume output tokens and produce less natural creative writing. Results vary by model.';
+export const reasoningRecommendation = 'For creative writing, try Low reasoning or turn reasoning off where the model allows it. Higher effort can increase latency and use more output tokens. Writing results vary by model and provider.';
 
 export const customAuthorizationStorageKey = (database: string, vault: string) => `${database}/custom-ai/${vault}`;
 
 export function validatedModel(model: Model): Model {
   if (!isProvider(model?.provider) || !validModelId(model.id, model.provider)) throw new Error('Choose a provider and enter a valid model ID in Settings.');
-  const parameters = validateParameters(model.parameters, model.provider);
+  const parameters = validateParameters(model.parameters, model.provider, model.id);
   return { provider: model.provider, id: model.id, ...(Object.keys(parameters).length && { parameters }),
     ...(validParallelAnalysis(model.parallelAnalysis) && { parallelAnalysis: model.parallelAnalysis }) };
 }

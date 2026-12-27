@@ -1,5 +1,5 @@
 import type { Model, Settings, Task } from './domain';
-import { hypercovePresets, normalizeCustomUrl, providers, validApiKey, validatedModel } from './providerConfig';
+import { normalizeCustomUrl, providers, recommendedModel, validApiKey, validatedModel, type Provider } from './providerConfig';
 import type { Prompt } from './prompts';
 
 type Responsibility = 'narrative' | 'coauthor' | 'memory';
@@ -15,11 +15,16 @@ export function completionAllowance(task: Task) {
 
 export const fallbackBackgroundInputBudget = 24_000;
 
+// Published windows for exact provider and model IDs, independent of the recommendations.
+const contextWindows: Partial<Record<Provider, ReadonlyMap<string, number>>> = {
+  venice: new Map([[providers.venice.model, 256_000], ['kimi-k3-2-flash', 1_000_000], ['mistral-5-flash', 1_000_000]]),
+  openrouter: new Map([[providers.openrouter.model, 262_144], ['moonshotai/kimi-k3.2-flash', 1_000_000], ['mistralai/mistral-5-flash', 1_000_000]]),
+  nanogpt: new Map([[providers.nanogpt.model, 1_000_000], ['moonshotai/kimi-k3.2-flash', 1_000_000], ['mistralai/mistral-5-flash', 1_000_000]]),
+  hypercove: new Map([[providers.hypercove.model, 1_000_000], ['hypercove-pro-3.5', 1_000_000], ['mistral-5-flash', 1_000_000], ['kimi-k3.2-flash', 1_000_000]]),
+};
+
 export function backgroundInputBudget(model: Model, task: Task) {
-  // Published service windows for these exact IDs. Arbitrary models and routed Hugging Face deployments use the app fallback.
-  const window = model.provider === 'hypercove' && hypercovePresets.some(preset => preset.id === model.id) ? 1_000_000
-    : model.id === providers[model.provider].model
-      ? (model.provider === 'venice' ? 256_000 : model.provider === 'openrouter' ? 262_144 : undefined) : undefined;
+  const window = contextWindows[model.provider]?.get(model.id);
   return window ? Math.floor(window * 0.9) - completionAllowance(task) : fallbackBackgroundInputBudget;
 }
 
@@ -29,14 +34,18 @@ export function wire(model: Model, task: Task, messages: Prompt) {
 
 function completionBody(model: Model, messages: Prompt, stream: boolean, maxTokens: number) {
   const selected = validatedModel(model);
+  const requiredEfforts = recommendedModel(selected.provider, selected.id)?.reasoningEfforts;
   const { reasoning, ...parameters } = selected.parameters ?? {};
-  const effort = reasoning?.effort ?? parameters.reasoning_effort;
+  const defaultEffort = requiredEfforts && !reasoning ? 'low' : undefined;
+  const effort = reasoning?.effort ?? parameters.reasoning_effort ?? defaultEffort;
   const enabled = reasoning?.enabled ?? (effort !== undefined && effort !== 'none');
+  const body = { model: selected.id, messages, stream, max_tokens: maxTokens, ...parameters };
   return {
-    model: selected.id, messages, stream, max_tokens: maxTokens,
-    ...parameters,
+    ...body,
     ...(model.provider === 'venice' ? {
-      store: false, reasoning: reasoning?.effort ? { effort, ...(reasoning.enabled !== undefined && { enabled }) } : { enabled },
+      store: false,
+      ...(requiredEfforts && effort ? { reasoning_effort: effort }
+        : { reasoning: reasoning?.effort ? { effort, ...(reasoning.enabled !== undefined && { enabled }) } : { enabled } }),
       ...(stream && { stream_options: { include_usage: true } }),
       venice_parameters: {
         enable_web_search: 'off', enable_web_scraping: false, enable_web_citations: false,
@@ -44,11 +53,11 @@ function completionBody(model: Model, messages: Prompt, stream: boolean, maxToke
         disable_thinking: !enabled, strip_thinking_response: false,
       },
     } : model.provider === 'openrouter' ? {
-      reasoning: { ...(reasoning?.effort ? { effort: reasoning.effort } : { enabled }), exclude: true },
+      reasoning: { ...(effort ? { effort } : { enabled }), exclude: true },
       provider: { allow_fallbacks: false },
     } : model.provider === 'hypercove' ? {
-      include_deepshi_system_prompt: false, reasoning_effort: parameters.reasoning_effort ?? 'none',
-    } : reasoning ? { reasoning } : {}),
+      include_deepshi_system_prompt: false, reasoning_effort: effort ?? 'none',
+    } : requiredEfforts ? { reasoning_effort: effort } : reasoning ? { reasoning } : {}),
   };
 }
 
@@ -125,6 +134,7 @@ function completionChoice(payload: WireResponse, onErrorText?: (text: string) =>
 
 const connectionTestPrompt: Prompt = [{ role: 'user', content: 'This is a connection test.\nReturn only this JSON object:\n{"status":"ok"}' }];
 const invalidTestResponse = 'Connected, but the model did not return the expected JSON.';
+const incompleteTestResponse = 'Connected, but the model did not finish a visible JSON reply within the test allowance.';
 const unreachableProvider = 'Could not reach the provider to complete the test. Try again.';
 
 export const connectionTestAllowance = 128;
@@ -136,7 +146,10 @@ export async function testAIConnection(model: Model, key: string, signal: AbortS
   let outcome: TestOutcome = 'invalid payload';
   try {
     requestSignal.throwIfAborted();
-    const response = await requestCompletion(fetcher, model, key, connectionTestBody(model), requestSignal, custom, observer?.begin);
+    let body: ReturnType<typeof connectionTestBody>;
+    try { body = connectionTestBody(model); }
+    catch { outcome = 'skipped'; return 'Review the model ID and advanced parameters before testing.'; }
+    const response = await requestCompletion(fetcher, model, key, body, requestSignal, custom, observer?.begin);
     requestSignal.throwIfAborted();
     if (!response.ok) {
       outcome = `HTTP ${response.status}`;
@@ -154,6 +167,7 @@ export async function testAIConnection(model: Model, key: string, signal: AbortS
       else if (visible !== undefined) observer?.response(visible);
       if (!payload || !Array.isArray(payload.choices)) return invalidTestResponse;
       const choice = completionChoice(payload);
+      if (choice?.finish_reason === 'length' || (choice && (content == null || visible?.trim() === ''))) return incompleteTestResponse;
       if (visible === undefined || (choice?.finish_reason != null && choice.finish_reason !== 'stop')) return invalidTestResponse;
       const parsed: unknown = JSON.parse(visible.trim());
       if (!parsed || typeof parsed !== 'object' || Object.keys(parsed).length !== 1 || !('status' in parsed) || parsed.status !== 'ok') return invalidTestResponse;

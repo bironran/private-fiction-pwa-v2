@@ -211,11 +211,12 @@ export function Guide({ entry, session, close }: { entry: GuideEntry; session: S
       </>} />}
       {page === 'ai' && <>
         <p>Connect one AI provider from your own account. Choose Venice, OpenRouter, Hugging Face, NanoGPT, Hypercove or a Custom endpoint.</p>
+        <p>For a named provider, choose from its recommended models or enter an exact Model ID. For a Custom endpoint, enter the ID from your endpoint’s catalog.</p>
         {!canEdit && <p className="muted">Open the editable tab to change or test the connection.</p>}
         <form id={formId} onSubmit={event => { event.preventDefault(); void saveAI(); }}>
           <AIConnection connection={connection} showHelp disabled={!canEdit || saving} />
         </form>
-        <p className="guide-note">{reasoningRecommendation} Test checks a short nonstreaming JSON response. Streaming and narrative quality require separate checks.</p>
+        <p className="guide-note">{reasoningRecommendation} Test sends a short synthetic JSON prompt. A reasoning model can connect successfully and use the test allowance before it finishes a visible reply.</p>
         <p className="guide-note">Custom requires a trusted HTTPS endpoint that allows browser requests. The app asks for approval on each device, even if Drive syncs the key. Hosting permits HTTPS connections in the browser’s content security policy. Endpoint approval is enforced by the app.</p>
       </>}
       {page === 'drive' && <>

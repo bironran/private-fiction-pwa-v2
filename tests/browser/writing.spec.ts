@@ -1363,7 +1363,7 @@ test('a reusable project creates independent stories and the built shell reopens
   await expect(page.getByTestId('story-pane').getByText('The ferry passed the smallest island.', { exact: true })).toBeVisible();
 });
 
-test('NanoGPT uses its preset for Test, streamed Narrative, Coauthor and admitted Memory', async ({ page }) => {
+test('a NanoGPT recommendation uses Low for Test, streamed Narrative, Coauthor and admitted Memory', async ({ page }) => {
   const mock = await fakeProvider(page, undefined, 'https://api.nano-gpt.com/api/v1/chat/completions');
   await setup(page, 'NanoGPT station', false);
   await page.getByLabel('App menu').click();
@@ -1372,12 +1372,17 @@ test('NanoGPT uses its preset for Test, streamed Narrative, Coauthor and admitte
   await expect(settings.getByLabel('Provider', { exact: true }).locator('option')).toHaveCount(6);
   await settings.getByLabel('Provider', { exact: true }).selectOption('nanogpt');
   await expect(settings.getByLabel('Model ID')).toHaveValue('z-ai/glm-5.3');
+  const recommendations = settings.getByLabel('NanoGPT recommended models', { exact: true });
+  await expect(recommendations).toHaveValue('z-ai/glm-5.3');
+  await recommendations.selectOption('mistralai/mistral-5-flash');
+  await expect(settings.getByLabel('Model ID')).toHaveValue('mistralai/mistral-5-flash');
   await expect(settings.getByLabel('API base URL')).toHaveValue('https://api.nano-gpt.com/api/v1');
   await expect(settings.getByLabel('API base URL')).not.toBeEditable();
   await expect(settings.getByLabel('Generation parameters (JSON)')).toBeHidden();
   await settings.getByText('Advanced model parameters (optional)', { exact: true }).click();
-  await settings.getByLabel('Generation parameters (JSON)').fill('{"reasoning_effort":"low","temperature":0.85}');
+  await settings.getByLabel('Generation parameters (JSON)').fill('{"temperature":0.85}');
   await settings.getByLabel('API key', { exact: true }).fill(syntheticKey);
+  expect(mock.calls).toHaveLength(0);
   await settings.getByRole('button', { name: 'Test', exact: true }).click();
   await expect(page.getByRole('status', { name: 'AI connection test result' })).toHaveText('Connection and JSON response verified.');
   await expect(page.getByRole('dialog', { name: 'Authorize custom provider' })).toHaveCount(0);
@@ -1395,7 +1400,7 @@ test('NanoGPT uses its preset for Test, streamed Narrative, Coauthor and admitte
   await page.locator('.memory-disclosure > summary').filter({ hasText: 'Remembered details' }).click();
   await expect(page.getByText('Orla folded the map.', { exact: true })).toBeVisible();
   for (const call of mock.calls) {
-    expect(call.model).toBe('z-ai/glm-5.3');
+    expect(call.model).toBe('mistralai/mistral-5-flash');
     expect(call.authorization).toBe('Bearer ' + syntheticKey);
     expect(call.parameters).toEqual({ max_tokens: call.task === 'test' ? 128 : call.task === 'memory' ? 3072 : 8192, reasoning_effort: 'low', temperature: 0.85 });
   }
@@ -1407,9 +1412,89 @@ test('NanoGPT uses its preset for Test, streamed Narrative, Coauthor and admitte
   await page.getByLabel('App menu').click();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await expect(settings.getByLabel('Provider', { exact: true })).toHaveValue('nanogpt');
+  await expect(recommendations).toHaveValue('mistralai/mistral-5-flash');
   await expect(settings.getByLabel('Generation parameters (JSON)')).toBeHidden();
   await settings.getByText('Advanced model parameters (optional)', { exact: true }).click();
-  expect(JSON.parse(await settings.getByLabel('Generation parameters (JSON)').inputValue())).toEqual({ reasoning_effort: 'low', temperature: 0.85 });
+  expect(JSON.parse(await settings.getByLabel('Generation parameters (JSON)').inputValue())).toEqual({ temperature: 0.85 });
+});
+
+test('changing a recommendation preserves the draft and fences both a cancelled and a superseded Test', async ({ page }) => {
+  const endpoint = 'https://api.deepshi.ai/v1/chat/completions';
+  const calls: string[] = [];
+  const releases: (() => void)[] = [];
+  await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/, async route => {
+    if (route.request().url() !== endpoint) return route.abort();
+    const attempt = calls.push(route.request().postDataJSON().model);
+    if (attempt <= 2) {
+      await new Promise<void>(resolve => releases.push(resolve));
+      await route.fulfill({ status: 401 }).catch(() => {}); // The browser may already have aborted it.
+    } else {
+      await route.fulfill({ json: { choices: [{ finish_reason: 'stop', message: { content: '{"status":"ok"}' } }] } });
+    }
+  });
+  await setup(page, 'Station connection', false);
+  const openSettings = async () => {
+    await page.getByLabel('App menu').click();
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  };
+  await openSettings();
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  const provider = settings.getByLabel('Provider', { exact: true });
+  const recommendations = settings.getByLabel('Hypercove recommended models', { exact: true });
+  const key = settings.getByLabel('API key', { exact: true });
+  const parameters = settings.getByLabel('Generation parameters (JSON)');
+  const parallel = settings.getByLabel('Maximum parallel analysis requests');
+  const result = settings.getByRole('status', { name: 'AI connection test result' });
+  const testButton = settings.getByRole('button', { name: 'Test', exact: true });
+  const save = settings.getByRole('button', { name: 'Save settings', exact: true });
+  await provider.selectOption('hypercove');
+  await settings.getByText('Advanced model parameters (optional)', { exact: true }).click();
+  await parameters.fill('{"reasoning_effort":');
+  await parallel.fill('2');
+  await key.fill(syntheticKey);
+  await recommendations.selectOption('kimi-k3.2-flash');
+  await expect(parameters).toHaveValue('{"reasoning_effort":');
+  await expect(testButton).toBeDisabled();
+  await expect(save).toBeDisabled();
+  await provider.selectOption('openrouter');
+  await expect(settings.getByLabel('OpenRouter recommended models', { exact: true })).toHaveValue('google/gemma-4-31b-it');
+  await expect(key).toBeEmpty();
+  await provider.selectOption('hypercove');
+  await expect(recommendations).toHaveValue('kimi-k3.2-flash');
+  await expect(parameters).toHaveValue('{"reasoning_effort":');
+  await expect(parallel).toHaveValue('2');
+  await expect(key).toHaveValue(syntheticKey);
+  await parameters.fill('{"reasoning_effort":"none"}');
+  await expect(settings.getByText(/This model always reasons\. Use/)).toBeVisible();
+  await expect(testButton).toBeDisabled();
+  await recommendations.selectOption('hypercove-flash-3.5');
+  await expect(parameters).toHaveValue('{"reasoning_effort":"none"}');
+  expect(calls).toEqual([]);
+  await testButton.click();
+  await expect.poll(() => releases.length).toBe(1);
+  await settings.getByRole('button', { name: 'Cancel test', exact: true }).click();
+  releases[0]();
+  await expect(result).toHaveText('Test cancelled.');
+  await testButton.click();
+  await expect.poll(() => releases.length).toBe(2);
+  await recommendations.selectOption('mistral-5-flash');
+  await expect(result).toBeEmpty();
+  await parameters.fill('{"temperature":0.5}');
+  await testButton.click();
+  await expect(result).toHaveText('Connection and JSON response verified.');
+  releases[1]();
+  await expect(result).toHaveText('Connection and JSON response verified.');
+  expect(calls).toEqual(['hypercove-flash-3.5', 'hypercove-flash-3.5', 'mistral-5-flash']);
+  await save.click();
+  await openSettings();
+  await expect(recommendations).toHaveValue('mistral-5-flash');
+  await settings.getByRole('button', { name: 'Remove key on save', exact: true }).click();
+  await recommendations.selectOption('hypercove-pro-3.5');
+  await expect(settings.getByText('The saved key will be removed when you save settings.')).toBeVisible();
+  await settings.getByRole('button', { name: 'Close dialog' }).click();
+  await openSettings();
+  await expect(recommendations).toHaveValue('mistral-5-flash');
+  await expect(settings.getByRole('button', { name: 'Configured · Replace', exact: true })).toBeVisible();
 });
 
 test('The brass ticket crosses library, revisions, scenes, scheduling and Diagnostics', async ({ page }, testInfo) => {

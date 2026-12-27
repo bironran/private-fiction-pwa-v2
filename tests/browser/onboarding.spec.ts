@@ -612,6 +612,7 @@ test('Custom consent binds the exact destination through Test, save, reopen and 
   const parameters = page.getByLabel('Generation parameters (JSON)');
   const consent = page.getByRole('dialog', { name: 'Authorize custom provider' });
   await provider.selectOption('custom');
+  await expect(page.getByLabel(/recommended models/)).toHaveCount(0);
   await expect(url).toBeEditable();
   await url.fill('http://custom-fixture.invalid/Story');
   await page.getByLabel('Model ID').fill('fixture-model');
@@ -711,20 +712,24 @@ for (const width of [390, 1280]) {
       await press(page, 'Get started');
       const provider = page.getByLabel('Provider', { exact: true });
       const model = page.getByRole('textbox', { name: 'Model ID', exact: true });
-      const preset = page.locator('select[name="hypercove-preset"]');
+      const recommendations = page.getByLabel('Hypercove recommended models', { exact: true });
       const key = page.getByLabel('API key', { exact: true });
       await press(page, theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme');
       await press(page, `Switch to ${theme} theme`);
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
       await expect(provider).toHaveValue('venice');
       await provider.selectOption('hypercove');
-      await expect(preset).toBeVisible();
-      await expect(preset.locator('option:not([disabled])')).toHaveText(['Hypercove Flash 3.5', 'Hypercove Pro 3.5']);
+      await expect(recommendations).toBeVisible();
+      expect(await recommendations.locator('optgroup').evaluateAll(groups => groups.map(group => group.getAttribute('label'))))
+        .toEqual(['Verifiably Private', 'Incognito']);
+      await expect(recommendations.locator('option:not([disabled])')).toHaveText([
+        'Hypercove Flash 3.5', 'Hypercove Pro 3.5', 'Mistral 5 Flash', 'Kimi K3.2 Flash',
+      ]);
       await expect(model).toHaveValue('hypercove-flash-3.5');
       await expect(page.getByLabel('API base URL')).not.toBeEditable();
       await expect(page.getByRole('link', { name: 'Open the Hypercove API dashboard' })).toHaveAttribute('href', 'https://deepshi.ai/api-integration');
-      await preset.focus();
-      await preset.press('ArrowDown');
+      await recommendations.focus();
+      await recommendations.press('ArrowDown');
       await expect(model).toHaveValue('hypercove-pro-3.5');
       await key.fill('fixture-hypercove-key');
       await expect(key).toHaveAttribute('type', 'password');
@@ -742,10 +747,18 @@ for (const width of [390, 1280]) {
       await expect(model).toHaveValue('hypercove-pro-3.5');
       await expect(key).toHaveCount(0);
       await expect(page.getByRole('button', { name: /Configured · Replace/ })).toBeVisible();
-      await preset.selectOption('hypercove-flash-3.5');
+      await expect(recommendations).toHaveValue('hypercove-pro-3.5');
+      await recommendations.selectOption('kimi-k3.2-flash');
+      await expect(recommendations).toHaveAccessibleDescription(/Hypercove lists Kimi K3.2 Flash as Incognito.*December 26, 2026/);
+      await expect(page.getByRole('link', { name: 'Provider catalog' })).toHaveAttribute('href', 'https://deepshi.ai/api-integration/models');
       await model.fill('another-bare-id');
-      await expect(preset).toHaveValue('');
-      await preset.selectOption('hypercove-flash-3.5');
+      await expect(recommendations).toHaveValue('');
+      await expect(recommendations.locator('option:checked')).toHaveText('Other model ID');
+      await expect(page.getByRole('link', { name: 'Provider catalog' })).toHaveCount(0);
+      await model.fill('mistral-5-flash');
+      await expect(recommendations).toHaveValue('mistral-5-flash');
+      await expect(recommendations).toHaveAccessibleDescription(/Hypercove lists Mistral 5 Flash as Verifiably Private/);
+      await recommendations.selectOption('hypercove-flash-3.5');
       await press(page, 'Test');
       await expect(status(page)).toHaveText('Connection and JSON response verified.');
       expect(calls).toEqual([
@@ -753,8 +766,52 @@ for (const width of [390, 1280]) {
         { model: 'hypercove-flash-3.5', authorization: 'Bearer fixture-hypercove-key' },
       ]);
       await provider.selectOption('venice');
+      await expect(page.getByRole('link', { name: 'Provider catalog' })).toHaveCount(0);
       await expect(key).toHaveValue('');
       await expect(page.getByRole('button', { name: 'Test', exact: true })).toBeDisabled();
     });
   }
+}
+
+for (const width of [320, 1280]) {
+  test(`all five recommendation menus fit and round-trip exact model IDs at ${width}px`, async ({ page, context }) => {
+    const external: string[] = [];
+    await context.route(/https?:\/\/(?!127\.0\.0\.1:4197)/, route => {
+      external.push(route.request().url());
+      return route.abort();
+    });
+    await page.setViewportSize({ width, height: 800 });
+    await createVault(page);
+    await press(page, 'Get started');
+    const provider = page.getByLabel('Provider', { exact: true });
+    const model = page.getByLabel('Model ID', { exact: true });
+    for (const [id, label, suggested, alternate, names] of [
+      ['venice', 'Venice', 'google-gemma-4-31b-it', 'kimi-k3-2-flash', ['Gemma 4 31B IT', 'Kimi K3.2 Flash', 'Mistral 5 Flash']],
+      ['openrouter', 'OpenRouter', 'google/gemma-4-31b-it', 'moonshotai/kimi-k3.2-flash', ['Gemma 4 31B IT', 'Kimi K3.2 Flash', 'Mistral 5 Flash']],
+      ['huggingface', 'Hugging Face', 'google/gemma-4-31B-it', 'mistralai/NemoChonk-Flash-422B-A24B-Preview', ['Gemma 4 31B IT', 'Mistral 5 Flash Preview']],
+      ['nanogpt', 'NanoGPT', 'z-ai/glm-5.3', 'mistralai/mistral-5-flash', ['GLM 5.3', 'Kimi K3.2 Flash', 'Mistral 5 Flash']],
+      ['hypercove', 'Hypercove', 'hypercove-flash-3.5', 'kimi-k3.2-flash', ['Hypercove Flash 3.5', 'Hypercove Pro 3.5', 'Mistral 5 Flash', 'Kimi K3.2 Flash']],
+    ] as const) {
+      await provider.selectOption(id);
+      const recommendations = page.getByLabel(`${label} recommended models`, { exact: true });
+      await expect(recommendations.locator('option:not([disabled])')).toHaveText([...names]);
+      await expect(recommendations).toHaveValue(suggested);
+      await expect(model).toHaveValue(suggested);
+      await recommendations.selectOption(alternate);
+      await expect(model).toHaveValue(alternate);
+      await expect(model).toBeEditable();
+      expect(await gettingStarted(page).evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth)).toBe(true);
+      expect((await recommendations.boundingBox())!.width).toBeLessThan(width);
+      await model.fill(alternate.toUpperCase());
+      await expect(recommendations).toHaveValue('');
+      await model.fill(alternate);
+      await expect(recommendations).toHaveValue(alternate);
+      await recommendations.selectOption(suggested);
+      await expect(model).toHaveValue(suggested);
+    }
+    await provider.selectOption('custom');
+    await expect(page.getByLabel(/recommended models/)).toHaveCount(0);
+    await expect(model).toBeEmpty();
+    expect(external).toEqual([]);
+  });
 }
