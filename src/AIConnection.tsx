@@ -1,6 +1,6 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { id, type Model, type Provider, type Settings } from './domain';
-import { customAddress, defaultParallelAnalysis, isProvider, maxParallelAnalysis, normalizeCustomUrl, parseParameters, providerIds, providerKey,
+import { customAddress, defaultParallelAnalysis, hypercovePresets, isProvider, maxParallelAnalysis, normalizeCustomUrl, parseParameters, providerIds, providerKey,
   providers, reasoningRecommendation, validApiKey, validBinding, validModelId, validParallelAnalysis } from './providerConfig';
 import { Icon } from './Icon';
 import { Dialog } from './ui';
@@ -37,6 +37,14 @@ const providerHelp = {
       <>Sign in and create a key for Private Fiction.</>,
       <>Use an inference-only, scoped or spending-limited key where available.</>,
       <>If you use a subscription, choose a subscription-only key where offered. Check model coverage before use.</>,
+    ],
+  },
+  hypercove: {
+    link: 'Open the Hypercove API dashboard', url: 'https://deepshi.ai/api-integration',
+    steps: [
+      <>Sign in and open the API dashboard.</>,
+      <>Create an API key for Private Fiction and copy it.</>,
+      <>Check your available API credits before using the connection.</>,
     ],
   },
 } satisfies Record<Exclude<Provider, 'custom'>, { link: string; url: string; steps: ReactNode[] }>;
@@ -107,7 +115,8 @@ export function useAIConnection(session: Session) {
   const replacement = draft.replacement?.trim();
   const key = draft.remove ? '' : replacement || configuredKey;
   const modelId = draft.model.trim();
-  const modelError = validModelId(modelId) ? '' : 'Enter the exact model ID, without spaces.';
+  const modelError = validModelId(modelId, provider) ? '' : provider === 'hypercove'
+    ? 'Enter the bare Hypercove model ID, without spaces or option suffixes.' : 'Enter the exact model ID, without spaces.';
   let parameters: Model['parameters'];
   let parameterError = '';
   try { parameters = parseParameters(draft.parameters, provider); }
@@ -289,6 +298,12 @@ export function AIConnection({ connection, disabled, showHelp = false, allowRemo
         <ol>{help.steps.map((step, index) => <li key={index}>{step}</li>)}</ol>
       </> : <p>Get a key from the provider you selected and enter its documented Chat Completions base URL. The endpoint must allow browser requests with Authorization and Content-Type headers.</p>}
     </details>
+    {provider === 'hypercove' && <label>Hypercove model preset<select name="hypercove-preset"
+      value={hypercovePresets.some(preset => preset.id === draft.model) ? draft.model : ''}
+      onChange={event => update({ model: event.target.value })}>
+      <option value="" disabled>Other model ID</option>
+      {hypercovePresets.map(preset => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
+    </select></label>}
     <label>Model ID<input name="model-id" aria-describedby={helpId} autoComplete="off" spellCheck={false} autoCapitalize="none"
       aria-invalid={Boolean(connection.modelError)} value={draft.model} onChange={event => update({ model: event.target.value })} /></label>
     <small id={helpId} className={connection.modelError ? 'warning' : 'muted'}>{connection.modelError ||
@@ -311,6 +326,7 @@ export function AIConnection({ connection, disabled, showHelp = false, allowRemo
         placeholder="{}" aria-invalid={Boolean(connection.parameterError)} aria-describedby={`${helpId}-parameters`}
         value={draft.parameters} onChange={event => update({ parameters: event.target.value })} /></label>
       <small id={`${helpId}-parameters`} className="muted">Leave empty for defaults. Your provider and model determine which parameters work. {reasoningRecommendation}</small>
+      {provider === 'hypercove' && <small className="muted">Hypercove defaults to reasoning off. Use reasoning_effort with none, low, medium or high. Pro uses its highest effort whenever reasoning is on.</small>}
       <label>Maximum parallel analysis requests<input name="parallel-analysis" type="number" min={1} max={maxParallelAnalysis} step={1}
         placeholder={String(defaultParallelAnalysis)} value={draft.parallelAnalysis} aria-describedby={`${helpId}-parallel`}
         onChange={event => update({ parallelAnalysis: event.target.value })} /></label>

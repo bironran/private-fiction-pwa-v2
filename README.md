@@ -80,7 +80,7 @@ Keep the vault passphrase and a separate backup. In **Settings → Drive & data*
 
 ## AI providers
 
-Venice is the initial selection. Settings and the Guide also offer OpenRouter, Hugging Face, NanoGPT and Custom (OpenAI-compatible). The NanoGPT preset suggests `z-ai/glm-5.3`. The same model handles Narrative, Coauthor, situation checks, automatic Memory and Background analysis.
+Venice is the initial selection. Settings and the Guide also offer OpenRouter, Hugging Face, NanoGPT, Hypercove and Custom (OpenAI-compatible). The NanoGPT preset suggests `z-ai/glm-5.3`. Hypercove offers Flash 3.5 and Pro 3.5, with Flash suggested when you select the provider. Get a key from the [Hypercove API dashboard](https://deepshi.ai/api-integration). Both presets default to reasoning off. Pro uses its highest effort whenever reasoning is enabled. The same model handles Narrative, Coauthor, situation checks, automatic Memory and Background analysis.
 
 After an eligible generated reply is saved, a separate request runs alongside Coauthor. It checks for a significant situation change and independently considers up to three waiting ideas at a time. Delayed Memory can also find an earlier change. Review or adjust dividers in Coauthor.
 
@@ -125,7 +125,7 @@ See [current engineering status](docs/WORK-STATE.md) for coverage and validation
 
 ### Live model checks
 
-Run live model checks manually and only on explicit request. The ordinary unit and browser suites run without provider access. For a requested check, use a local ignored key file such as `venice.env` or `nanogpt.env`, with the matching provider key on one line. Keep the key out of commits, request captures and terminal output. Use Venice `google-gemma-4-31b-it` with reasoning Off unless the request specifies another configuration.
+Run live model checks manually and only on explicit request. The ordinary unit and browser suites run without provider access. For a requested check, use a local ignored key file such as `venice.env`, `hypercove.env` or `nanogpt.env`, with the matching provider key on one line. Keep the key out of commits, request captures and terminal output. Use Venice `google-gemma-4-31b-it` with reasoning Off unless the request specifies another configuration.
 
 Use synthetic story material and the existing app request path. For a prompt comparison, hold the story, settings and provider configuration constant. Review complete replies and ideas in context, then verify what the app admitted. Record the request count and token usage against the authorized budget.
 

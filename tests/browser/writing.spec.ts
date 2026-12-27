@@ -1369,7 +1369,7 @@ test('NanoGPT uses its preset for Test, streamed Narrative, Coauthor and admitte
   await page.getByLabel('App menu').click();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   const settings = page.getByRole('dialog', { name: 'Settings' });
-  await expect(settings.getByLabel('Provider', { exact: true }).locator('option')).toHaveCount(5);
+  await expect(settings.getByLabel('Provider', { exact: true }).locator('option')).toHaveCount(6);
   await settings.getByLabel('Provider', { exact: true }).selectOption('nanogpt');
   await expect(settings.getByLabel('Model ID')).toHaveValue('z-ai/glm-5.3');
   await expect(settings.getByLabel('API base URL')).toHaveValue('https://api.nano-gpt.com/api/v1');

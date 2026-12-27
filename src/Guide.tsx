@@ -210,7 +210,7 @@ export function Guide({ entry, session, close }: { entry: GuideEntry; session: S
           <Topic key={page} icon={icon} onClick={() => go(page)}>{label}</Topic>)}</div>
       </>} />}
       {page === 'ai' && <>
-        <p>Connect one AI provider to enable assisted writing and brainstorming. Use your own provider account.</p>
+        <p>Connect one AI provider from your own account. Choose Venice, OpenRouter, Hugging Face, NanoGPT, Hypercove or a Custom endpoint.</p>
         {!canEdit && <p className="muted">Open the editable tab to change or test the connection.</p>}
         <form id={formId} onSubmit={event => { event.preventDefault(); void saveAI(); }}>
           <AIConnection connection={connection} showHelp disabled={!canEdit || saving} />

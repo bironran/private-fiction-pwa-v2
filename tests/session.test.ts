@@ -4541,3 +4541,50 @@ test('a pending Brief stops affecting the starter and ordinary craft after rejec
     expect(JSON.parse(packets.at(-1)![1].content)).not.toHaveProperty('backgroundBriefCandidate');
   } finally { await session.lock(); local.db.close(); }
 });
+
+test('Hypercove retains its selected key through reopen and counts a streamed attempt with a separate cost tail once', async () => {
+  const model = { provider: 'hypercove', id: 'hypercove-pro-3.5', parameters: { reasoning_effort: 'low' } } as const;
+  const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+    const body = JSON.parse(init!.body as string);
+    if (!body.stream) return Response.json({ choices: [{ message: { content: emptyPost }, finish_reason: 'stop' }] });
+    const events = [
+      { choices: [{ delta: { role: 'assistant', reasoning_content: 'private reasoning canary' } }] },
+      { choices: [{ delta: { content: 'The caretaker turned the handle.' }, finish_reason: 'stop' }] },
+      { choices: [], usage: { prompt_tokens: 40, completion_tokens: 9, prompt_tokens_details: { cached_tokens: 4 } } },
+      { choices: [], usage: { cost: { total_cost: 0.0004 } } },
+    ];
+    return new Response(events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('') + 'data: [DONE]\n\n',
+      { headers: { 'Content-Type': 'text/event-stream' } });
+  });
+  const complete = createCompletion(fetcher);
+  const { session, local } = await story(complete);
+  const original = session.snapshot.globals.settings;
+  try {
+    await session.settings({ ...original, model, keys: { venice: 'separate-venice-key' } });
+    session.draft('story', 'The caretaker reached the greenhouse.');
+    await session.sendNarrative();
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(session.snapshot.source!.turns).toHaveLength(0);
+    const earlierAttempts = session.diagnostics.usage().narrative?.attempts ?? 0;
+    const latest = session.snapshot.globals.settings;
+    await session.settings({ ...latest, keys: { ...latest.keys, hypercove: 'separate-hypercove-key' } });
+    await session.sendNarrative();
+    expect(session.snapshot.source!.turns.at(-1)?.prose).toBe('The caretaker turned the handle.');
+    const trace = session.diagnostics.list().find(item => item.task === 'narrative' && item.usage)!;
+    expect(trace.usage).toEqual({ input: 40, output: 9, cachedInput: 4, costUsd: 0.0004 });
+    expect(session.diagnostics.usage().narrative).toMatchObject({ attempts: earlierAttempts + 1 });
+    expect(session.diagnostics.copy(trace.chain, true)).not.toMatch(/reasoning canary|separate-.*-key/);
+    for (const [url, init] of fetcher.mock.calls) {
+      expect(url).toBe('https://api.deepshi.ai/v1/chat/completions');
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer separate-hypercove-key');
+      expect(JSON.parse(init!.body as string)).toMatchObject({ model: model.id, reasoning_effort: 'low' });
+    }
+    await session.lock();
+    const reopened = await Repository.unlock(local, 'synthetic writing test');
+    expect((await reopened.globals()).settings).toMatchObject({
+      model, keys: { hypercove: 'separate-hypercove-key', venice: 'separate-venice-key' },
+    });
+    const reopenedSession = new Session(reopened, await reopened.globals(), await reopened.read<Activity>(activityKey), complete);
+    await reopenedSession.lock();
+  } finally { await session.lock(); local.db.close(); }
+});

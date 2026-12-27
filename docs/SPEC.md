@@ -72,7 +72,7 @@ No separate OOC product, OOC history or accompanying-OOC mode. No Director panel
 
 ### What remains
 
-Story editing, regeneration, rollback, direct Memory/Ideas editing, reusable starting projects, the three original providers plus NanoGPT and Custom, idle lock, optional Drive sync, export/import and action-linked diagnostics. Successful v1 creative behavior is the baseline; v2 is not an excuse to restart prompt optimization.
+Story editing, regeneration, rollback, direct Memory/Ideas editing, reusable starting projects, the three original providers plus NanoGPT, Hypercove and Custom, idle lock, optional Drive sync, export/import and action-linked diagnostics. Successful v1 creative behavior is the baseline; v2 is not an excuse to restart prompt optimization.
 
 > Scope boundary: this is a single-author, multi-device writing app—not a real-time multiplayer editor, campaign simulator, generic agent platform or universal document database. Offline reading and editing remain useful without AI or Drive.
 
@@ -577,9 +577,11 @@ Profile overlap compares both the prose and conversational renderers. Where prof
 
 ### Provider support
 
-Offer Venice, OpenRouter, Hugging Face, NanoGPT and Custom (OpenAI-compatible). Venice is the initial choice. The four named providers have fixed HTTPS base URLs and editable suggested model IDs. NanoGPT starts with `z-ai/glm-5.3` at `https://api.nano-gpt.com/api/v1`. Custom starts with an empty model ID and uses an author-entered HTTPS base URL. The internal resolver uses the selected configuration for Narrative, Coauthor, Memory and Background analysis. The UI exposes one configuration with no per-task overrides, dynamic catalog or silent substitution.
+Offer Venice, OpenRouter, Hugging Face, NanoGPT, Hypercove and Custom (OpenAI-compatible). Venice is the initial choice. The named providers have fixed HTTPS base URLs and editable suggested model IDs. NanoGPT starts with `z-ai/glm-5.3` at `https://api.nano-gpt.com/api/v1`. Hypercove uses `https://api.deepshi.ai/v1` with selectable `hypercove-flash-3.5` (suggested) and `hypercove-pro-3.5` presets. Custom starts with an empty model ID and uses an author-entered HTTPS base URL. The internal resolver uses the selected configuration for Narrative, Coauthor, Memory and Background analysis. The UI exposes one configuration with no per-task overrides, dynamic catalog or silent substitution.
 
 The shared connection form shows the API base URL, model, key and optional, initially collapsed advanced JSON editor. Named provider URLs are read-only. Empty advanced parameters preserve the default provider body. The editor accepts finite sampling values for temperature, top_p, top_k, min_p, frequency_penalty, presence_penalty, repetition_penalty and seed, plus a single supported reasoning dialect. App-owned fields such as messages, budgets, streaming, tools and provider routing stay protected. Provider and model determine support. Explicit reasoning settings override conflicting built-in reasoning defaults while preserving existing routing, privacy and search settings. Private Fiction recommends disabling reasoning/thinking or setting it to Low for best narrative results. Higher reasoning settings may increase latency, consume output tokens and produce less natural creative writing. Results vary by model.
+
+Hypercove uses the app’s own system prompt and defaults to reasoning off. The advanced editor allows `reasoning_effort` with `none`, `low`, `medium` or `high`. Pro uses its highest effort with reasoning enabled. The adapter validates Hypercove’s documented sampling controls. Both exact presets use the published 1M context window with the existing budget margin. Narrative streams visible text. Test and structured tasks use nonstreaming completions. Diagnostics include reported USD charges from `usage.cost.total_cost`.
 
 Each operation captures its model and parameters through retries and Background subcalls. The device applies **Maximum parallel analysis requests** to independent Background Brief and source preparation requests. It defaults to four and accepts integers from one through eight. Requests that depend on earlier findings wait for them, the Brief progress dialog shows which readings are active, and source preparation saves its checkpoints in order of completion. Action Diagnostics show each request’s reported charge and currency when available. The deliberate Test uses the same validated body builder with a short synthetic prompt and a 128-token nonstreaming JSON check. The Test measures connectivity and JSON response only. Explicitly saving valid settings can proceed offline. A new provider selection starts with its suggested ID and empty advanced options. Editing a model ID within a provider keeps the displayed options.
 
@@ -1177,7 +1179,7 @@ One connection, one model, and a small set of partnership controls.
 
 ![D07: Settings](design/screens/D07.png)
 
-- The Settings mockup predates the NanoGPT and Custom options. Its model label is illustrative.
+- The Settings mockup predates the NanoGPT, Hypercove and Custom options. Its model label is illustrative.
 - POV and agency share an editor but retain distinct meanings. Prose preferences link to the foundation.
 - Personality exposes one active description and sample starting text. Provider keys sync encrypted; Drive login stays per device. Light/Dark/System, privacy/lock, Drive/data and diagnostics remain reachable.
 - Review: whether the single description and sample starting text are sufficient; no personality-management matrix.

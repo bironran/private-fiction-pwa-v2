@@ -1,5 +1,5 @@
 import type { Model, Settings, Task } from './domain';
-import { normalizeCustomUrl, providers, validApiKey, validatedModel } from './providerConfig';
+import { hypercovePresets, normalizeCustomUrl, providers, validApiKey, validatedModel } from './providerConfig';
 import type { Prompt } from './prompts';
 
 type Responsibility = 'narrative' | 'coauthor' | 'memory';
@@ -17,8 +17,9 @@ export const fallbackBackgroundInputBudget = 24_000;
 
 export function backgroundInputBudget(model: Model, task: Task) {
   // Published service windows for these exact IDs. Arbitrary models and routed Hugging Face deployments use the app fallback.
-  const window = model.id === providers[model.provider].model
-    ? (model.provider === 'venice' ? 256_000 : model.provider === 'openrouter' ? 262_144 : undefined) : undefined;
+  const window = model.provider === 'hypercove' && hypercovePresets.some(preset => preset.id === model.id) ? 1_000_000
+    : model.id === providers[model.provider].model
+      ? (model.provider === 'venice' ? 256_000 : model.provider === 'openrouter' ? 262_144 : undefined) : undefined;
   return window ? Math.floor(window * 0.9) - completionAllowance(task) : fallbackBackgroundInputBudget;
 }
 
@@ -45,6 +46,8 @@ function completionBody(model: Model, messages: Prompt, stream: boolean, maxToke
     } : model.provider === 'openrouter' ? {
       reasoning: { ...(reasoning?.effort ? { effort: reasoning.effort } : { enabled }), exclude: true },
       provider: { allow_fallbacks: false },
+    } : model.provider === 'hypercove' ? {
+      include_deepshi_system_prompt: false, reasoning_effort: parameters.reasoning_effort ?? 'none',
     } : reasoning ? { reasoning } : {}),
   };
 }
@@ -97,6 +100,7 @@ async function requestCompletion(fetcher: typeof fetch, model: Model, key: strin
 
 function providerHttpStatus(status: number, model: Model) {
   if (status === 401 || status === 403) return `Provider returned HTTP ${status}. The provider rejected this key or denied access. Check the key and permissions.`;
+  if (status === 402 && model.provider === 'hypercove') return 'Hypercove returned HTTP 402. Check your available API credits.';
   if (status === 404) return model.provider === 'custom'
     ? 'Provider returned HTTP 404. Check the endpoint URL, model ID and availability.'
     : 'Provider returned HTTP 404. Check the model ID and its availability.';
@@ -172,11 +176,13 @@ function reportedUsage(response: WireResponse, model: Model, capture?: (usage: U
   const { usage } = response;
   const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
   const input = count(usage?.prompt_tokens), output = count(usage?.completion_tokens);
-  const usd = response.cost?.usd ?? ((typeof usage?.currency === 'string' && usage.currency.toUpperCase() === 'USD') ||
+  const usd = model.provider === 'hypercove'
+    ? (usage?.cost as { total_cost?: unknown } | undefined)?.total_cost
+    : response.cost?.usd ?? ((typeof usage?.currency === 'string' && usage.currency.toUpperCase() === 'USD') ||
     (model.provider === 'openrouter' && usage?.currency == null) ? usage?.cost : undefined);
   const costUsd = typeof usd === 'number' && Number.isFinite(usd) && usd >= 0 ? usd : undefined;
   const currency = typeof usage?.currency === 'string' && /^[A-Z]{3}$/iu.test(usage.currency) ? usage.currency.toUpperCase() : undefined;
-  const cost = currency && currency !== 'USD' && typeof usage?.cost === 'number' && Number.isFinite(usage.cost) && usage.cost >= 0
+  const cost = model.provider !== 'hypercove' && currency && currency !== 'USD' && typeof usage?.cost === 'number' && Number.isFinite(usage.cost) && usage.cost >= 0
     ? { amount: usage.cost, currency } : undefined;
   const cached = count(usage?.prompt_tokens_details?.cached_tokens);
   const cachedInput = cached !== undefined && input !== undefined && cached <= input ? cached : undefined;

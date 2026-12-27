@@ -40,6 +40,9 @@ const origin = env.beta ? undefined : canonicalOrigin(process.env.PF_SITE_ORIGIN
 
 export default defineConfig(({ command }) => ({
   base,
+  server: {
+    fs: { deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', 'venice.env', 'hypercove.env', 'nanogpt.env'] },
+  },
   define: { __BETA_BUILD__: JSON.stringify(env.beta), __APP_BUILT_AT__: JSON.stringify(command === 'build' ? builtAt : null) },
   build: {
     chunkSizeWarningLimit: 800,

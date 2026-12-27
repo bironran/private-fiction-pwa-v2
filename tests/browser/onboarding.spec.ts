@@ -691,3 +691,70 @@ test('Custom consent binds the exact destination through Test, save, reopen and 
   expect(calls.some(item => item.body.stream === false && item.body.max_tokens === 8192)).toBe(true);
   await expect(page.getByText('fixture hidden', { exact: true })).toHaveCount(0);
 });
+
+for (const width of [390, 1280]) {
+  for (const theme of ['light', 'dark'] as const) {
+    test(`Hypercove is selectable in Guide and Settings at ${width}px in ${theme}`, async ({ page, context }) => {
+      const endpoint = 'https://api.deepshi.ai/v1/chat/completions';
+      const calls: { model: string; authorization?: string }[] = [];
+      await context.route(/https?:\/\/(?!127\.0\.0\.1:4197)/, async route => {
+        const req = route.request();
+        if (req.url() !== endpoint) return route.abort();
+        const body = req.postDataJSON();
+        calls.push({ model: body.model, authorization: req.headers().authorization });
+        expect(body).toMatchObject({ messages: testPrompt, max_tokens: 128, stream: false, reasoning_effort: 'none', include_deepshi_system_prompt: false });
+        await route.fulfill({ json: { ...success, usage: { cost: { total_cost: 0 } } } });
+      });
+      await page.setViewportSize({ width, height: 800 });
+      await page.emulateMedia({ colorScheme: theme });
+      await createVault(page);
+      await press(page, 'Get started');
+      const provider = page.getByLabel('Provider', { exact: true });
+      const model = page.getByRole('textbox', { name: 'Model ID', exact: true });
+      const preset = page.locator('select[name="hypercove-preset"]');
+      const key = page.getByLabel('API key', { exact: true });
+      await press(page, theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme');
+      await press(page, `Switch to ${theme} theme`);
+      await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+      await expect(provider).toHaveValue('venice');
+      await provider.selectOption('hypercove');
+      await expect(preset).toBeVisible();
+      await expect(preset.locator('option:not([disabled])')).toHaveText(['Hypercove Flash 3.5', 'Hypercove Pro 3.5']);
+      await expect(model).toHaveValue('hypercove-flash-3.5');
+      await expect(page.getByLabel('API base URL')).not.toBeEditable();
+      await expect(page.getByRole('link', { name: 'Open the Hypercove API dashboard' })).toHaveAttribute('href', 'https://deepshi.ai/api-integration');
+      await preset.focus();
+      await preset.press('ArrowDown');
+      await expect(model).toHaveValue('hypercove-pro-3.5');
+      await key.fill('fixture-hypercove-key');
+      await expect(key).toHaveAttribute('type', 'password');
+      await press(page, 'Test');
+      await expect(status(page)).toHaveText('Connection and JSON response verified.');
+      await context.setOffline(true);
+      await press(page, 'Save & continue');
+      await press(page, 'Skip');
+      await gettingStarted(page).getByRole('button', { name: 'Close dialog' }).click();
+      await context.setOffline(false);
+      await page.reload();
+      await unlockVault(page);
+      await openMenu(page, 'Settings');
+      await expect(provider).toHaveValue('hypercove');
+      await expect(model).toHaveValue('hypercove-pro-3.5');
+      await expect(key).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /Configured · Replace/ })).toBeVisible();
+      await preset.selectOption('hypercove-flash-3.5');
+      await model.fill('another-bare-id');
+      await expect(preset).toHaveValue('');
+      await preset.selectOption('hypercove-flash-3.5');
+      await press(page, 'Test');
+      await expect(status(page)).toHaveText('Connection and JSON response verified.');
+      expect(calls).toEqual([
+        { model: 'hypercove-pro-3.5', authorization: 'Bearer fixture-hypercove-key' },
+        { model: 'hypercove-flash-3.5', authorization: 'Bearer fixture-hypercove-key' },
+      ]);
+      await provider.selectOption('venice');
+      await expect(key).toHaveValue('');
+      await expect(page.getByRole('button', { name: 'Test', exact: true })).toBeDisabled();
+    });
+  }
+}

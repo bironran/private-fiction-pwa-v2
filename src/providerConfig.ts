@@ -5,8 +5,13 @@ export const providers = {
   openrouter: { label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'google/gemma-4-31b-it' },
   huggingface: { label: 'Hugging Face', baseUrl: 'https://router.huggingface.co/v1', model: 'google/gemma-4-31B-it' },
   nanogpt: { label: 'NanoGPT', baseUrl: 'https://api.nano-gpt.com/api/v1', model: 'z-ai/glm-5.3' },
+  hypercove: { label: 'Hypercove', baseUrl: 'https://api.deepshi.ai/v1', model: 'hypercove-flash-3.5' },
   custom: { label: 'Custom (OpenAI-compatible)', baseUrl: '', model: '' },
 } as const;
+export const hypercovePresets = [
+  { id: providers.hypercove.model, label: 'Hypercove Flash 3.5' },
+  { id: 'hypercove-pro-3.5', label: 'Hypercove Pro 3.5' },
+] as const;
 export type Provider = keyof typeof providers;
 export const providerIds = Object.keys(providers) as Provider[];
 export const isProvider = (value: unknown): value is Provider => typeof value === 'string' && Object.hasOwn(providers, value);
@@ -50,8 +55,9 @@ export function customAddress(custom?: CustomConnection) {
 export const validBinding = (value: unknown): value is string =>
   typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
 
-export const validModelId = (value: unknown): value is string =>
-  typeof value === 'string' && value.length > 0 && value.length <= 512 && !/[\s\u0000-\u001f\u007f]/u.test(value);
+export const validModelId = (value: unknown, provider?: Provider): value is string =>
+  typeof value === 'string' && value.length > 0 && value.length <= 512 && !/[\s\u0000-\u001f\u007f]/u.test(value) &&
+  (provider !== 'hypercove' || !/[:=]/u.test(value));
 
 export const validApiKey = (value: unknown): value is string =>
   typeof value === 'string' && /^[\x21-\x7e]+$/.test(value);
@@ -68,6 +74,10 @@ export function providerSecrets(settings: Settings) {
 
 const sampling = ['temperature', 'top_p', 'top_k', 'min_p', 'frequency_penalty', 'presence_penalty', 'repetition_penalty', 'seed'] as const;
 const efforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+const hypercoveEfforts = ['none', 'low', 'medium', 'high'];
+const hypercoveSamplingRanges: Partial<Record<typeof sampling[number], readonly [number, number]>> = {
+  temperature: [0, 2], top_p: [0, 1], frequency_penalty: [-2, 2], presence_penalty: [-2, 2],
+};
 type Effort = typeof efforts[number];
 type Reasoning = { enabled?: boolean; effort?: Effort };
 export type GenerationParameters = Partial<Record<typeof sampling[number], number>> & {
@@ -105,6 +115,11 @@ export function validateParameters(value: unknown, provider: Provider): Generati
       result.thinking = { type: option.type };
     } else if (sampling.includes(field as typeof sampling[number])) {
       if (typeof option !== 'number' || !Number.isFinite(option)) throw new Error(`${field} must be a finite number.`);
+      if (provider === 'hypercove' && field !== 'seed') {
+        const range = hypercoveSamplingRanges[field as keyof typeof hypercoveSamplingRanges];
+        if (!range) throw new Error(`Hypercove does not support ${field}.`);
+        if (option < range[0] || option > range[1]) throw new Error(`${field} must be between ${range[0]} and ${range[1]} for Hypercove.`);
+      }
       if (['min_p', 'top_p'].includes(field) && (option < 0 || option > 1)) throw new Error(`${field} must be between 0 and 1.`);
       if (field === 'temperature' && option < 0) throw new Error('temperature must be nonnegative.');
       if (['seed', 'top_k'].includes(field) && !Number.isSafeInteger(option)) throw new Error(`${field} must be an integer.`);
@@ -120,6 +135,12 @@ export function validateParameters(value: unknown, provider: Provider): Generati
   if (provider === 'venice' && thinking) throw new Error('For Venice use reasoning.enabled, reasoning.effort or reasoning_effort.');
   if (provider === 'openrouter' && (thinking || topLevel)) throw new Error('For OpenRouter use reasoning.enabled or reasoning.effort.');
   if (provider === 'nanogpt' && (thinking || reasoning?.enabled !== undefined)) throw new Error('For NanoGPT use reasoning_effort or reasoning.effort.');
+  if (provider === 'hypercove') {
+    if (thinking || reasoning || (topLevel && !hypercoveEfforts.includes(topLevel))) {
+      throw new Error('For Hypercove use reasoning_effort set to none, low, medium or high.');
+    }
+    if (result.temperature !== undefined && result.top_p !== undefined) throw new Error('For Hypercove use temperature or top_p.');
+  }
   return result;
 }
 
@@ -152,7 +173,7 @@ export const reasoningRecommendation = 'Private Fiction recommends disabling rea
 export const customAuthorizationStorageKey = (database: string, vault: string) => `${database}/custom-ai/${vault}`;
 
 export function validatedModel(model: Model): Model {
-  if (!isProvider(model?.provider) || !validModelId(model.id)) throw new Error('Choose a provider and enter a valid model ID in Settings.');
+  if (!isProvider(model?.provider) || !validModelId(model.id, model.provider)) throw new Error('Choose a provider and enter a valid model ID in Settings.');
   const parameters = validateParameters(model.parameters, model.provider);
   return { provider: model.provider, id: model.id, ...(Object.keys(parameters).length && { parameters }),
     ...(validParallelAnalysis(model.parallelAnalysis) && { parallelAnalysis: model.parallelAnalysis }) };

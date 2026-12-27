@@ -1,8 +1,8 @@
 import { expect, test, vi } from 'vitest';
 import { Diagnostics, formatDiagnosticRequest } from '../src/diagnostics';
-import { createCompletion, MissingAIConnection, resolveModel, testAIConnection, wire } from '../src/provider';
+import { backgroundInputBudget, createCompletion, fallbackBackgroundInputBudget, MissingAIConnection, resolveModel, testAIConnection, wire } from '../src/provider';
 import { initialGlobals, type Model } from '../src/domain';
-import { normalizeCustomUrl, parallelAnalysisLimit, parseParameters, providerIds, providers } from '../src/providerConfig';
+import { hypercovePresets, normalizeCustomUrl, parallelAnalysisLimit, parseParameters, providerIds, providers } from '../src/providerConfig';
 
 test.each([
   ['venice', 'https://api.venice.ai/api/v1/chat/completions'],
@@ -237,4 +237,91 @@ test('diagnostics redact JSON-escaped fragments of credentials even in a malform
   const diagnostics = new Diagnostics();
   const escaped = String.raw`old-cu\u0073tom-ke\u0079`;
   expect(diagnostics.clean(`{"reply":"${escaped}"`, ['old-custom-key'])).toBe('{"reply":"[redacted]"');
+});
+
+test.each(hypercovePresets)('$label uses the native endpoint and accounting for Test, structured and streaming requests', async ({ id }) => {
+  const model: Model = { provider: 'hypercove', id };
+  const onUsage = vi.fn();
+  const response = vi.fn();
+  const onText = vi.fn();
+  const signal = new AbortController().signal;
+  const key = 'synthetic-hypercove-key';
+  const fetcher = vi.fn<typeof fetch>(async () => new Response(null, { status: 402 }));
+  const json = (content: string, cost: unknown) => Response.json({
+    ...testEnvelope(content), usage: { prompt_tokens: 12, completion_tokens: 4,
+      prompt_tokens_details: { cached_tokens: 3 }, cost },
+  });
+  fetcher.mockResolvedValueOnce(json('{"status":"ok"}', { total_cost: 0 }));
+  fetcher.mockResolvedValueOnce(json('{"reply":"Consider the buttons."}', { total_cost: '0.02' }));
+  const chunk = (value: unknown) => 'data: ' + JSON.stringify(value) + '\r\n\r\n';
+  const stream = [
+    chunk({ choices: [{ delta: { role: 'assistant', reasoning_content: 'hidden first' } }] }),
+    chunk({ choices: [{ delta: { content: '<think>hidden second</think>She waited.' }, finish_reason: 'stop' }] }),
+    chunk({ choices: [], usage: { prompt_tokens: 24, completion_tokens: 6, prompt_tokens_details: { cached_tokens: 6 } } }),
+    chunk({ choices: [], usage: { cost: { total_cost: 0.001 } } }),
+    'data: [DONE]\n\n',
+  ].join('');
+  fetcher.mockResolvedValueOnce(new Response(new ReadableStream({
+    start(controller) {
+      for (const piece of [stream.slice(0, 9), stream.slice(9, 112), stream.slice(112)]) controller.enqueue(new TextEncoder().encode(piece));
+      controller.close();
+    },
+  }), { headers: { 'Content-Type': 'text/event-stream' } }));
+  expect(await testAIConnection(model, key, signal, fetcher, undefined,
+    { begin() {}, usage: onUsage, response, result() {} })).toMatch(/verified/);
+  const complete = createCompletion(fetcher);
+  const messages = [{ role: 'user' as const, content: 'Two spare buttons.' }];
+  const options = { model, key, signal, messages, onUsage, onText };
+  await expect(complete({ ...options, task: 'discuss' })).resolves.toBe('{"reply":"Consider the buttons."}');
+  await expect(complete({ ...options, task: 'narrative' })).resolves.toBe('She waited.');
+  await expect(complete({ ...options, task: 'discuss' })).rejects.toThrow(/402.*credits/);
+  expect(response.mock.calls).toEqual([['{"status":"ok"}']]);
+  expect(onText.mock.calls).toEqual([['{"reply":"Consider the buttons."}'], ['She waited.']]);
+  expect(onUsage.mock.calls).toEqual([
+    [{ input: 12, output: 4, cachedInput: 3, costUsd: 0 }],
+    [{ input: 12, output: 4, cachedInput: 3 }],
+    [{ input: 24, output: 6, cachedInput: 6 }],
+    [{ costUsd: 0.001 }],
+  ]);
+  for (const [index, [url, init]] of fetcher.mock.calls.entries()) {
+    expect(url).toBe('https://api.deepshi.ai/v1/chat/completions');
+    expect(init).toMatchObject({ method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+      credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer' });
+    const body = JSON.parse(init!.body as string);
+    expect(body).toEqual({ model: id, messages: index ? messages : [{ role: 'user', content: 'This is a connection test.\nReturn only this JSON object:\n{"status":"ok"}' }],
+      stream: index === 2, max_tokens: index ? 8192 : 128, include_deepshi_system_prompt: false, reasoning_effort: 'none' });
+  }
+  expect(backgroundInputBudget(model, 'narrative')).toBe(900_000 - 8192);
+  expect(backgroundInputBudget({ ...model, id: id + '-unknown' }, 'narrative')).toBe(fallbackBackgroundInputBudget);
+  expect(backgroundInputBudget({ ...model, provider: 'venice' }, 'narrative')).toBe(fallbackBackgroundInputBudget);
+});
+
+test('Hypercove accepts supported sampling and effort only and protects provider controls', () => {
+  const provider = 'hypercove';
+  const id = providers.hypercove.model;
+  for (const reasoning_effort of ['none', 'low', 'medium', 'high']) {
+    const supported = { reasoning_effort, temperature: 2, frequency_penalty: -2, presence_penalty: 2, seed: 0 };
+    expect(wire({ provider, id, parameters: parseParameters(JSON.stringify(supported), provider) }, 'memory', []))
+      .toMatchObject(supported);
+  }
+  for (const options of [
+    { temperature: 2.1 }, { temperature: -1 }, { top_p: 1.1 }, { temperature: 0, top_p: 1 },
+    { frequency_penalty: -2.1 }, { presence_penalty: 3 }, { seed: 2.5 }, { top_k: 2 }, { min_p: 0.1 },
+    { repetition_penalty: 1 }, { reasoning_effort: 'max' }, { reasoning: { enabled: false } },
+    { thinking: { type: 'disabled' } }, { include_deepshi_system_prompt: true }, { messages: [] },
+    { stream: true }, { max_tokens: 50 }, { provider: {} },
+  ]) expect(() => parseParameters(JSON.stringify(options), provider)).toThrow();
+  expect(() => wire({ provider, id: id + ':include_deepshi_system_prompt=true' }, 'post', [])).toThrow(/valid model ID/);
+});
+
+test.each(['length', 'disconnected', 'cancelled'] as const)('Hypercove keeps visible partial text when a stream is %s', async reason => {
+  const controller = new AbortController();
+  const onText = vi.fn(() => { if (reason === 'cancelled') controller.abort(); });
+  const model = { provider: 'hypercove', id: providers.hypercove.model } as const;
+  const partial = { choices: [{ delta: { content: 'She waited', reasoning_content: 'hidden' },
+    ...(reason === 'length' && { finish_reason: 'length' }) }] };
+  const body = 'data: ' + JSON.stringify(partial) + '\n\n' + (reason === 'length' ? 'data: [DONE]\n\n' : '');
+  const complete = createCompletion(async () => new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }));
+  await expect(complete({ model, task: 'narrative', key: 'synthetic-key', messages: [], signal: controller.signal, onText })).rejects.toThrow();
+  expect(onText.mock.calls).toEqual([['She waited']]);
 });
