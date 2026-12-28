@@ -4,7 +4,7 @@ import { effectiveNarrativeStyle, featuredNarrativeProfiles, narrativeProfiles, 
   narrativeTechniqueGroups, normalizeNarrativeStyle, supportsNarrativeStyle, type NarrativeStyle } from './narrativeStyle';
 import type { Session } from './session';
 import { Dialog } from './ui';
-import { narrativeStyleVersion } from './writingPrompts';
+import { narrativeStyleVersion, selectiveCraft } from './writingPrompts';
 import { compareStyleGuidance, conversationCraft } from './conversationCraft';
 
 type TechniqueChoice = 'auto' | 'suggest' | 'omit';
@@ -21,7 +21,8 @@ export function NarrativeStyleDialog({ session, source, close, settings, saved }
   const dirty = !same(baseline, draft);
   const active = session.systemPromptVersion === narrativeStyleVersion;
   const { techniques } = effectiveNarrativeStyle(draft);
-  const guidance = narrativeStyleGuidance(draft);
+  const selective = source.kind === 'story' && session.snapshot.globals.settings.model?.narrativeGuidance === 'selective';
+  const guidance = selective ? [selectiveCraft, draft && narrativeStyleGuidance(draft)].filter(Boolean).join(' ') : narrativeStyleGuidance(draft);
 
   const leave = (destination: 'close' | 'settings' = 'close') => {
     if (saving) return;
@@ -82,7 +83,8 @@ export function NarrativeStyleDialog({ session, source, close, settings, saved }
     <Dialog title="Narrative style" className="writing-instructions-dialog" close={() => leave()}>
       <form onSubmit={event => void save(event)}>
         <div className="writing-instructions-content">
-          <p>Natural gives the place, the people and what they notice room in the prose. Choose extra styles you enjoy. The narrator can draw on them as the scene unfolds.</p>
+          {selective ? <p>Selective leaves the length and rhythm of a reply open. Saved profiles and techniques add your prose preferences.</p>
+            : <p>Natural gives the place, the people and what they notice room in the prose. Choose extra styles you enjoy. The narrator can draw on them as the scene unfolds.</p>}
           <p className="muted">{active ? 'The saved prompt version is v2.3 (Beta).' : <>
             Style applies with v2.3 (Beta). Save that prompt version in Settings to use it.{' '}
             <button type="button" className="preparation-link" onClick={() => leave('settings')}>System prompt settings</button>

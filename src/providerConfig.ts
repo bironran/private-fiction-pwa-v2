@@ -228,5 +228,6 @@ export function validatedModel(model: Model): Model {
   if (!isProvider(model?.provider) || !validModelId(model.id, model.provider)) throw new Error('Choose a provider and enter a valid model ID in Settings.');
   const parameters = validateParameters(model.parameters, model.provider, model.id);
   return { provider: model.provider, id: model.id, ...(Object.keys(parameters).length && { parameters }),
-    ...(validParallelAnalysis(model.parallelAnalysis) && { parallelAnalysis: model.parallelAnalysis }) };
+    ...(validParallelAnalysis(model.parallelAnalysis) && { parallelAnalysis: model.parallelAnalysis }),
+    ...((model.narrativeGuidance === 'selective' || model.narrativeGuidance === 'guided') && { narrativeGuidance: model.narrativeGuidance }) };
 }
