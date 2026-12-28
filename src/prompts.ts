@@ -12,7 +12,7 @@ import { adaptedStory } from './sourceAdaptation';
 import { fallbackBackgroundInputBudget, wire } from './provider';
 import { anchorText, ideaScopes, latest, memoryForPrompt, same, summaryUsesBackground, type Derived, type Drafts, type Idea, type Message, type Model, type Partnership, type Source, type Task } from './domain';
 import { scopeNames, thresholdWording, type PostGate } from './participation';
-import { betaCharacterCreation, betaCharacterPortrayal, narrativeStyleVersion, resolveSystemPromptVersion, savedWritingInstructions, usesCharacterGuidance, type SystemPromptVersion } from './writingPrompts';
+import { betaCharacterCreation, betaCharacterPortrayal, narrativeStyleVersion, selectiveCraft, resolveSystemPromptVersion, savedWritingInstructions, usesCharacterGuidance, type SystemPromptVersion } from './writingPrompts';
 import { fixedVoiceHandoff, narrativeStyleGuidance } from './narrativeStyle';
 
 export type Prompt = { role: 'system' | 'user'; content: string }[];
@@ -266,6 +266,7 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
     systemPromptVersion?: SystemPromptVersion; model?: Model; planningSource?: Source; validatedSetupDirections?: boolean; summaryRange?: ReviewRange; sensorySketch?: boolean }): Packet {
   if (task === 'situation-marker') return situationMarkerPacket(source, derived, source.turns.at(-1), context?.backgroundBudget).packet;
   const version = resolveSystemPromptVersion(context?.systemPromptVersion);
+  const selectiveNarrative = task === 'narrative' && version === narrativeStyleVersion && context?.model?.narrativeGuidance === 'selective';
   const generator = task === 'brainstorm' && source.kind === 'project';
   const sensory = task === 'brainstorm' && context?.sensorySketch;
   const action = generator && !sensory ? actionFor(source, current) : undefined;
@@ -382,9 +383,13 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
   if (task === 'narrative') {
     const revision = context?.revision;
     const fixedWrite = partner.voice === 'alternating-fixed' && partner.fixedViewpoint && input?.mode === 'write' && input.input.trim();
-    const style = version === narrativeStyleVersion
-      ? narrativeStyleGuidance(source.narrativeStyle) + (fixedWrite ? ' ' + fixedVoiceHandoff : '') : undefined;
-    system = `You are the narrative engine for private interactive fiction. Preserve player agency and follow the narrativeAgreement and captured authorViewpoint for this request. ${agreementContext} ${storyContext} ${activeIdeaContext} nextReply contains explicitly accepted directions applicable to this narrative. currentAuthorContribution is the captured input under mode (write or instruct as above). continue means carry on without new literal input, under the same agreement. currentDiscussion is the linked author message outside fiction. Follow its applicable scoped direction without treating speculation as canon. recentCreativeDiscussion is retained writing conversation for creative context. ${discussionContext} ${provenance} ${narrativeCraft(version, Boolean(instructions), style)}`;
+    const handoff = fixedWrite && fixedVoiceHandoff;
+    const craft = selectiveNarrative
+      ? [instructions && writingInstructionsRule, selectiveCraft, source.narrativeStyle && narrativeStyleGuidance(source.narrativeStyle),
+          handoff, narrativeOnly].filter(Boolean).join(' ')
+      : narrativeCraft(version, Boolean(instructions), version === narrativeStyleVersion
+          ? narrativeStyleGuidance(source.narrativeStyle) + (handoff ? ' ' + handoff : '') : undefined);
+    system = `You are the narrative engine for private interactive fiction. Preserve player agency and follow the narrativeAgreement and captured authorViewpoint for this request. ${agreementContext} ${storyContext} ${activeIdeaContext} nextReply contains explicitly accepted directions applicable to this narrative. currentAuthorContribution is the captured input under mode (write or instruct as above). continue means carry on without new literal input, under the same agreement. currentDiscussion is the linked author message outside fiction. Follow its applicable scoped direction without treating speculation as canon. recentCreativeDiscussion is retained writing conversation for creative context. ${discussionContext} ${provenance} ${craft}`;
     if (revision) system += ' Replace the latest reply for the original author contribution. An empty contribution means Continue under the captured original mode. The retained story ends at the supplied prefix. revision.instructions is the author’s editorial direction for this request only, outside the fiction. Follow it over conflicting older one-turn suggestions within the narrative agreement, original contribution and accepted facts. Return the complete replacement as plain narrative, without comments, a diff or a recap.';
     if (revision?.action === 'edit') system += ` Edit revision.previousReply. “The first sentence” and similar references point to that draft unless the author names another passage. Copy wording marked for exact preservation verbatim. Make the requested change, adjust its consequences and keep unaffected passages intact. The draft establishes no events or character knowledge. With empty instructions, improve clarity, voice, pacing, dialogue, continuity or agency where useful. Let a good beat stand. ${revisionPriority} Return the full revised reply.`;
     if (revision?.action === 'retry') system += ' Write a fresh alternative from the same prefix and original contribution, following any editorial instructions. The previous reply is absent. Avoid assuming its events or wording. With empty instructions make a natural fresh attempt without forcing escalation or a different plot.';
@@ -554,7 +559,7 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
     };
     if (creative) {
       const material = creativeBackground(task, source, system, fields, briefCandidate, budget - margin, true,
-        !sensory && !setup && !attachment, { size: (rules, fields) => size(rules + planningRules, fields), select });
+        !sensory && !setup && !attachment, { size: (rules, fields) => size(rules + planningRules, fields), select, selectiveNarrative });
       system = material.system;
       fields = material.data;
       background = material.background;

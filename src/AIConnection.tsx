@@ -3,6 +3,10 @@ import { id, type Model, type Provider, type Settings } from './domain';
 import { customAddress, defaultParallelAnalysis, hypercovePrivacyCatalog, hypercovePrivacyGroups, isProvider, maxParallelAnalysis, normalizeCustomUrl,
   parseParameters, providerIds, providerKey, providers, reasoningRecommendation, recommendedModel, recommendedModels,
   validApiKey, validBinding, validModelId, validParallelAnalysis } from './providerConfig';
+import { guidanceDescriptions, guidanceLabels, modelGuidance, type NarrativeGuidance } from './modelGuidance';
+import { catalogDate } from './modelGuidanceCatalog';
+import { defaultSystemPromptVersion, narrativeStyleVersion, resolveSystemPromptVersion, systemPromptLabel,
+  systemPromptVersions, usesCharacterGuidance, type SystemPromptVersion } from './writingPrompts';
 import { Icon } from './Icon';
 import { Dialog } from './ui';
 import type { Session } from './session';
@@ -62,6 +66,8 @@ export function useAIConnection(session: Session) {
   const current = session.snapshot.globals.settings;
   const [baseline, setBaseline] = useState(current);
   const [provider, setProvider] = useState(initialProvider(current));
+  const [promptVersion, setPromptVersion] = useState(current.systemPromptVersion);
+  const [guidance, setGuidance] = useState(current.model?.narrativeGuidance);
   const [drafts, setDrafts] = useState<Partial<Record<Provider, ProviderDraft>>>({});
   const [result, setResult] = useState('');
   const [testing, setTesting] = useState(false);
@@ -116,6 +122,10 @@ export function useAIConnection(session: Session) {
   const replacement = draft.replacement?.trim();
   const key = draft.remove ? '' : replacement || configuredKey;
   const modelId = draft.model.trim();
+  const advice = modelGuidance(provider, modelId);
+  // Existing v2.3 writers without an explicit choice already use Guided.
+  const selectedGuidance = guidance === 'selective' || guidance === 'guided' ? guidance
+    : baseline.systemPromptVersion === narrativeStyleVersion ? 'guided' : advice.recommended;
   const modelError = validModelId(modelId, provider) ? '' : provider === 'hypercove'
     ? 'Enter the bare Hypercove model ID, without spaces or option suffixes.' : 'Enter the exact model ID, without spaces.';
   let parameters: Model['parameters'];
@@ -127,7 +137,9 @@ export function useAIConnection(session: Session) {
     parameterError ||= `Enter a whole number from 1 to ${maxParallelAnalysis} for parallel analysis requests.`;
   }
   const model: Model = { provider, id: modelId, ...(parameters && Object.keys(parameters).length > 0 && { parameters }),
-    ...(parallelAnalysis !== undefined && { parallelAnalysis }) };
+    ...(parallelAnalysis !== undefined && { parallelAnalysis }),
+    ...((guidance !== undefined || (promptVersion === narrativeStyleVersion && selectedGuidance === 'selective')) &&
+      { narrativeGuidance: selectedGuidance }) };
   const keyError = key && !validApiKey(key) ? 'Enter a valid API key without internal spaces or control characters.'
     : custom && address && !key && !draft.remove && !matchesSaved ? 'Enter a new API key for this endpoint.' : '';
   const validConfig = !urlError && !modelError && !parameterError && !keyError;
@@ -149,19 +161,33 @@ export function useAIConnection(session: Session) {
         next = { ...next, replacement: undefined, remove: false };
       }
     }
+    if (next.model !== undefined && next.model.trim() !== modelId) {
+      setGuidance(modelGuidance(provider, next.model).recommended);
+    }
     setDrafts({ ...drafts, [provider]: { ...draft, ...next } });
+  }
+
+  function select(next: Provider) {
+    if (next === provider) return;
+    leave();
+    const modelId = drafts[next]?.model ??
+      (next === baseline.model?.provider && typeof baseline.model.id === 'string' ? baseline.model.id : providers[next].model);
+    setGuidance(modelGuidance(next, modelId).recommended);
+    setProvider(next);
   }
 
   function reset() {
     leave();
     const saved = session.snapshot.globals.settings;
     setBaseline(saved);
+    setPromptVersion(saved.systemPromptVersion);
+    setGuidance(saved.model?.narrativeGuidance);
     setProvider(initialProvider(saved));
     setDrafts({});
   }
 
   function apply(settings: Settings): Settings {
-    const next = { ...settings, model: validConfig ? model : baseline.model, keys: { ...baseline.keys }, custom: baseline.custom };
+    const next = { ...settings, systemPromptVersion: promptVersion, model: validConfig ? model : baseline.model, keys: { ...baseline.keys }, custom: baseline.custom };
     if (custom) {
       if (validConfig && address) {
         const original = customAddress(baseline.custom)?.endpoint === address.endpoint ? baseline.custom : undefined;
@@ -253,7 +279,7 @@ export function useAIConnection(session: Session) {
     endpoint, authorized, draftApproved: Boolean(endpoint && endpoint === draftApproved), consent,
     canRemove: Boolean(configuredKey || (custom && current.custom?.key && draft.baseUrl === current.custom.baseUrl)),
     authorizationError: custom ? session.customAuthorizationError : '',
-    select: (next: Provider) => { leave(); setProvider(next); },
+    select, promptVersion, setPromptVersion, advice, selectedGuidance, setGuidance,
     update, save, reset, stopTest, test, leave, requestConsent, confirmConsent, revoke, revokeSaved,
   };
 }
@@ -282,6 +308,8 @@ export function AIConnection({ connection, disabled, showHelp = false, allowRemo
   const custom = provider === 'custom';
   const help = !custom && providerHelp[provider];
   const helpId = useId();
+  const { promptVersion, selectedGuidance, advice } = connection;
+  const version = resolveSystemPromptVersion(promptVersion);
   const models = custom ? [] : recommendedModels[provider];
   const selected = recommendedModel(provider, draft.model);
   const modelOption = (model: typeof models[number]) => <option key={model.id} value={model.id}>{model.label}</option>;
@@ -318,6 +346,33 @@ export function AIConnection({ connection, disabled, showHelp = false, allowRemo
       aria-invalid={Boolean(connection.modelError)} value={draft.model} onChange={event => update({ model: event.target.value })} /></label>
     <small id={helpId} className={connection.modelError ? 'warning' : 'muted'}>{connection.modelError ||
       'Use the suggested model or enter another model ID. A newly selected provider starts with its suggested ID and empty options. Changing the ID within a provider keeps the visible options.'}</small>
+    {!connection.modelError && advice.warning &&
+      <small role="status" className="warning">{advice.warning} Catalog checked {catalogDate}.</small>}
+    <label>System prompt version
+      <span className="system-prompt-selection">
+        <select name="system-prompt-version" aria-label="System prompt version" aria-describedby={`${helpId}-version`}
+          value={promptVersion === undefined ? '' : version}
+          onChange={event => connection.setPromptVersion(event.target.value ? event.target.value as SystemPromptVersion : undefined)}>
+          <option value="">v{defaultSystemPromptVersion} (app default)</option>
+          {systemPromptVersions.map(value => <option key={value} value={value}>{systemPromptLabel(value)}</option>)}
+        </select>
+        {usesCharacterGuidance(version) && <small className="prompt-beta-badge">Beta</small>}
+      </span>
+    </label>
+    <small className="muted" id={`${helpId}-version`}>Applies to all stories and generators. v2.2 adds character guidance. v2.3 adds Narrative style and a choice of writing guidance.</small>
+    <label>Narrative guidance
+      <select name="narrative-guidance" aria-label="Narrative guidance" aria-describedby={`${helpId}-guidance`}
+        value={selectedGuidance} onChange={event => connection.setGuidance(event.target.value as NarrativeGuidance)}>
+        {(['guided', 'selective'] as const).map(value => <option key={value} value={value}>
+          {guidanceLabels[value]}{value === advice.recommended ? (advice.warning || advice.basis === 'unknown' ? ' (starting point)' : ' (recommended)') : ''}
+        </option>)}
+      </select>
+    </label>
+    <small className="muted" id={`${helpId}-guidance`}>
+      {version !== narrativeStyleVersion && <strong>Inactive with v{version}. Choose v2.3 (Beta) above to use this guidance. </strong>}
+      {guidanceDescriptions[selectedGuidance]}{' '}{!connection.modelError && !advice.warning && advice.note}
+      {' '}Changing provider or Model ID resets this choice.
+    </small>
     {selected?.privacy && <small id={`${helpId}-privacy`} className="muted">
       Hypercove lists {selected.label} as {selected.privacy}.{' '}
       <a href={hypercovePrivacyCatalog.url} target="_blank" rel="noopener noreferrer">Provider catalog</a>

@@ -28,7 +28,7 @@ import { SyncDiagnosticsPanel } from './SyncDiagnosticsPanel';
 import { WritingInstructionsDialog } from './WritingInstructionsDialog';
 import { NarrativeStyleDialog } from './NarrativeStyleDialog';
 import { narrativeStyleLabel } from './narrativeStyle';
-import { defaultSystemPromptVersion, resolveSystemPromptVersion, savedWritingInstructions, systemPromptLabel, systemPromptVersions, usesCharacterGuidance, type SystemPromptVersion } from './writingPrompts';
+import { savedWritingInstructions } from './writingPrompts';
 
 type Props = { panel: Panel; open: (panel: Panel) => void; drill: (panel: Panel) => void; close: () => void; materialSaved: (field: MaterialField) => void; session: Session; title?: string;
   currentWorkspace?: Workspace; previewWorkspace?: Workspace; lock: () => Promise<void>; switchWorkspace: (workspace: Workspace) => void; onCreated: (scope: string, after?: Panel) => void };
@@ -152,7 +152,7 @@ function SettingsPanel({ session, close, lock, open, panel, currentWorkspace }: 
   const [backup, setBackup] = useState(Boolean(savedBackup));
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
-  const canSave = connection.validConfig || connection.draft.remove || !same(settings, baseline);
+  const canSave = connection.validConfig || connection.draft.remove || connection.promptVersion !== baseline.systemPromptVersion || !same(settings, baseline);
   const entries = session.snapshot.globals.entries.filter(item => !item.deleted);
   async function exportLibrary(one?: string) {
     setExporting(true); setExportError('');
@@ -225,23 +225,11 @@ function SettingsPanel({ session, close, lock, open, panel, currentWorkspace }: 
           void session.setDeviceContinuity(undefined, event.target.checked)} /> Recover unsent drafts on this device</label>
         <p className="muted">Drafts are encrypted and stored only on this device. Recovery keeps drafts for up to 20 items. Turning it off clears those copies and keeps submitted retries.</p>
       </fieldset>
-      <section className="settings-section" id="settings-partnership"><h3>Writing partnership</h3>
-        <label className="settings-row"><span><strong>System prompt version</strong>
-          <small id="system-prompt-help">Applies to all stories and generators. v2.2 adds character guidance. v2.3 adds Natural and optional Narrative style profiles.</small></span>
-          <span className="system-prompt-selection">
-            <select name="system-prompt-version" aria-label="System prompt version" aria-describedby="system-prompt-help" disabled={session.readOnly || saving}
-              value={settings.systemPromptVersion === undefined ? '' : resolveSystemPromptVersion(settings.systemPromptVersion)}
-              onChange={event => setSettings({ ...settings, systemPromptVersion: event.target.value ? event.target.value as SystemPromptVersion : undefined })}>
-              <option value="">v{defaultSystemPromptVersion} (app default)</option>
-              {systemPromptVersions.map(version => <option key={version} value={version}>{systemPromptLabel(version)}</option>)}
-            </select>
-            {usesCharacterGuidance(resolveSystemPromptVersion(settings.systemPromptVersion)) && <small className="prompt-beta-badge">Beta</small>}
-          </span>
-        </label>
-        {!source && <div className="settings-row"><span><strong>Coauthor personality</strong><small>Default for new stories and projects.</small></span>
-          <button type="button" className="outline" onClick={() => open({ kind: 'personality' })}>Edit Coauthor personality</button></div>}
-      </section>
-      {source && <section className="settings-section"><h3>{source.kind === 'story' ? 'This story’s partnership' : 'This generator’s partnership'}</h3>
+      {!source && <section className="settings-section" id="settings-partnership"><h3>Writing partnership</h3>
+        <div className="settings-row"><span><strong>Coauthor personality</strong><small>Default for new stories and projects.</small></span>
+          <button type="button" className="outline" onClick={() => open({ kind: 'personality' })}>Edit Coauthor personality</button></div>
+      </section>}
+      {source && <section className="settings-section" id="settings-partnership"><h3>{source.kind === 'story' ? 'This story’s partnership' : 'This generator’s partnership'}</h3>
         <div className="settings-row"><span><strong>POV &amp; character control</strong><small>Voice, tense and who writes each character.</small></span>
           <button type="button" className="outline" onClick={() => open({ kind: 'partnership' })}>Viewpoint &amp; agency · Review</button></div>
         <div className="settings-row"><span><strong>Coauthor personality</strong><small>{source.partnership.personality.definitions[source.partnership.personality.active]?.description}</small></span>

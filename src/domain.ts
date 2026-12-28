@@ -7,11 +7,12 @@ import { remapPosition, remapSceneMark, remapSceneSummary, remapPlannedScene, re
 import { backgroundBasis, remapBackground, remapBackgroundProposal, type BackgroundBrief, type BackgroundPart, type BackgroundProposal, type BriefBasis, type BriefSection } from './background';
 
 import { providers, type CustomConnection, type GenerationParameters, type Provider } from './providerConfig';
+import type { NarrativeGuidance } from './modelGuidance';
 import type { SystemPromptVersion } from './writingPrompts';
 import type { NarrativeStyle } from './narrativeStyle';
 
 export type { Provider } from './providerConfig';
-export type Model = { provider: Provider; id: string; parameters?: GenerationParameters; parallelAnalysis?: number };
+export type Model = { provider: Provider; id: string; parameters?: GenerationParameters; parallelAnalysis?: number; narrativeGuidance?: NarrativeGuidance };
 export type Task = 'narrative' | 'post' | 'situation-marker' | 'discuss' | 'brainstorm' | 'summary' | 'memory' | 'foundation' | 'background-analysis' | 'instruction-analysis';
 export type Workspace = 'writing' | 'brainstorm';
 export type Theme = 'system' | 'light' | 'dark';
