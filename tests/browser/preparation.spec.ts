@@ -590,7 +590,7 @@ for (const kind of ['generator', 'story'] as const) {
     await vault(page, true);
     await page.getByLabel('App menu').click();
     await button(page, 'Settings').click();
-    await page.getByRole('combobox', { name: 'System prompt version' }).selectOption('2.3');
+    await page.getByRole('combobox', { name: 'Writing prompt' }).selectOption('guided');
     await button(page, 'Save settings').click();
     await create(page, 'June mail', kind);
     const starter = button(page, 'What stands out?');
@@ -1160,10 +1160,10 @@ test('existing-story sketches stay local and exact reply wording can become the 
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     }
   }
-  for (const version of ['2.2', '2.3']) {
+  for (const prompt of ['standard', 'guided']) {
     await page.getByLabel('App menu').click();
     await button(page, 'Settings').click();
-    await page.getByRole('combobox', { name: 'System prompt version' }).selectOption(version);
+    await page.getByRole('combobox', { name: 'Writing prompt' }).selectOption(prompt);
     await button(page, 'Save settings').click();
     await expect(dialog(page, 'Settings')).toBeHidden();
     await expect(sketch).toBeVisible();
@@ -1171,7 +1171,7 @@ test('existing-story sketches stay local and exact reply wording can become the 
     await draft.press('Control+a');
     await draft.press('Backspace');
     await expect(draft).toHaveValue('');
-    await expect(button(page, 'What stands out?')).toHaveCount(version === '2.3' ? 1 : 0);
+    await expect(button(page, 'What stands out?')).toHaveCount(prompt === 'guided' ? 1 : 0);
     await expect(button(page, 'Summarize')).toBeVisible();
     await draft.fill('Keep this question.\n');
   }

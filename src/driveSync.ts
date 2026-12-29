@@ -45,7 +45,6 @@ function mergeGlobals(base: Globals | undefined, local: Globals, remote: Globals
       a.newStorySetupDismissedRevision, b.newStorySetupDismissedRevision),
     personality: pick('partnership defaults', prior?.personality, a.personality, b.personality)!,
     participation: pick('automatic Coauthor participation', prior?.participation, a.participation, b.participation),
-    systemPromptVersion: pick('system prompt version', prior?.systemPromptVersion, a.systemPromptVersion, b.systemPromptVersion),
     keys,
   };
   const entries = new Map(local.entries.map(entry => [entry.id, entry]));

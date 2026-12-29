@@ -68,7 +68,7 @@ type RolledBackPassages = { turns: Turn[]; prefix: string[]; released: string[];
 type DiscussionRollback = { scope: string; workspace: Workspace; reply: Message; removed: Message[] };
 type PreparationDispatch = { stage: string; kind: AdaptationStep['kind']; fits: (messages: Prompt) => boolean; reserve: (messages: Prompt) => Promise<void> };
 type Call = { started: number; traces: Trace[]; custom?: boolean; controller: AbortController; scope: string; name: Task; valid: () => boolean; anchor?: string; replyRetry?: boolean;
-  systemPromptVersion: SystemPromptVersion; adaptationDiscussion?: AdaptationDiscussion; briefDiscussion?: BriefCandidate; planningSource?: Source; validatedSetupDirections?: boolean; summaryRange?: ReviewRange };
+  settings: Settings; systemPromptVersion: SystemPromptVersion; adaptationDiscussion?: AdaptationDiscussion; briefDiscussion?: BriefCandidate; planningSource?: Source; validatedSetupDirections?: boolean; summaryRange?: ReviewRange };
 type NoteReviewRow = Note & { id: string; product: 'facts' | 'background' | 'ideas';
   identity: string; spans: DiscussionSpan[]; citations: Fact[]; target?: Fact; needsReview?: boolean };
 type DetailReviewSelection = {
@@ -556,8 +556,7 @@ export class Session {
     });
   }
 
-  private captureConnection(task: Task, requireKey = false): CapturedConnection {
-    const settings = this.state.globals.settings;
+  private captureConnection(task: Task, requireKey = false, settings = this.state.globals.settings): CapturedConnection {
     let model: Model;
     try { model = resolveModel(settings, task); } catch (error) {
       throw new MissingAIConnection(error instanceof Error ? error.message : 'Review the AI connection settings.');
@@ -1765,7 +1764,6 @@ export class Session {
           settings.newStorySetupDismissedRevision, current.newStorySetupDismissedRevision),
         personality: pick(baseline.personality, settings.personality, current.personality),
         participation: pick(baseline.participation, settings.participation, current.participation),
-        systemPromptVersion: pick(baseline.systemPromptVersion, settings.systemPromptVersion, current.systemPromptVersion),
       } };
     }, undefined, showFailure && (error => {
       const message = error instanceof Error && error.name === 'QuotaExceededError'
@@ -3097,10 +3095,13 @@ export class Session {
       omitted: [], request, response: '' };
   }
 
-  private start(name: Task, scope: string, sourceCheck: () => boolean, anchor?: string, systemPromptVersion = this.systemPromptVersion): Call {
+  private start(name: Task, scope: string, sourceCheck: () => boolean, anchor?: string, version?: SystemPromptVersion,
+    settings = this.state.globals.settings): Call {
     this.cancel(name);
     const controller = new AbortController();
-    const call: Call = { started: performance.now(), traces: [], controller, scope, name, anchor, systemPromptVersion, valid: () => !this.closed && !controller.signal.aborted &&
+    const call: Call = { started: performance.now(), traces: [], controller, scope, name, anchor, settings,
+      custom: settings.model?.provider === 'custom', systemPromptVersion: version ?? resolveSystemPromptVersion(settings.systemPromptVersion),
+      valid: () => !this.closed && !controller.signal.aborted &&
       this.calls.get(name)?.controller === controller && this.state.source?.id === scope && sourceCheck() };
     this.calls.set(name, call);
     this.emit();
@@ -3162,7 +3163,7 @@ export class Session {
     participation?: { post?: PostGate; observation?: string; revision?: EditorialRequest; revisionTurn?: string }, background?: BackgroundPacket,
     captured?: CapturedConnection, preparation?: PreparationDispatch, onProviderDispatch?: () => void) {
     const task = call.name;
-    const { model, key, custom } = captured ?? this.captureConnection(task);
+    const { model, key, custom } = captured ?? this.captureConnection(task, false, call.settings);
     call.custom = Boolean(custom);
     const redact = (text: string) => this.diagnostics.redact(text, [...this.providerSecrets, key]);
     const context = { ...participation, model, backgroundBudget: backgroundInputBudget(model, task),
@@ -3592,8 +3593,8 @@ export class Session {
       if (!this.navigating && !this.closing && this.state.source?.id === scope && latest(this.state.source.turns)?.version === version) {
         const retainedSource = this.state.source;
         const retainedDerived = this.state.derived;
-        void this.post(turn, false, call.systemPromptVersion, proposalBasis(retainedSource, retainedDerived));
-        void this.markSituation(retainedSource, retainedDerived, turn, call.systemPromptVersion);
+        void this.post(turn, false, call.settings, proposalBasis(retainedSource, retainedDerived));
+        void this.markSituation(retainedSource, retainedDerived, turn, call.settings);
         this.schedule();
       }
     } catch (error) {
@@ -3625,7 +3626,7 @@ export class Session {
     }
   }
 
-  private async markSituation(source: Source, derived: Derived, turn: Turn, systemPromptVersion: SystemPromptVersion) {
+  private async markSituation(source: Source, derived: Derived, turn: Turn, settings: Settings) {
     const name = 'situation-marker';
     const index = source.turns.findIndex(item => item.version === turn.version);
     const previous = source.turns[index - 1];
@@ -3645,13 +3646,12 @@ export class Session {
     };
     const controller = new AbortController();
     let connection: CapturedConnection;
-    try { connection = this.captureConnection(name); }
+    try { connection = this.captureConnection(name, false, settings); }
     catch {
       info.skip = 'authority unavailable';
       localTrace('skipped');
       return;
     }
-    const settings = this.state.globals.settings;
     const valid = () => {
       const current = this.state.source;
       if (!current || source.id !== current.id || this.navigating || this.closing || this.closed || this.readOnly ||
@@ -3662,7 +3662,7 @@ export class Session {
       return at >= 0 && same(current.turns[at], turn) && same(current.turns[at - 1], previous);
     };
     const call: Call = { started, traces: [], controller, name, scope: source.id, anchor: turn.version,
-      custom: Boolean(connection.custom), valid, systemPromptVersion };
+      custom: Boolean(connection.custom), valid, settings, systemPromptVersion: resolveSystemPromptVersion(settings.systemPromptVersion) };
     this.markers.set(turn.version, call);
     let trace: Trace | undefined;
     try {
@@ -3813,7 +3813,7 @@ export class Session {
     }
   }
 
-  private async post(turn: Turn, explicit = false, version = this.systemPromptVersion, capturedBasis?: ReturnType<typeof proposalBasis>) {
+  private async post(turn: Turn, explicit = false, settings = this.state.globals.settings, capturedBasis?: ReturnType<typeof proposalBasis>) {
     const source = this.state.source;
     if (!source || this.navigating || this.closing) return;
     try { await this.settled(); } catch (error) { this.error(error, turn.operation ?? turn.version); return; }
@@ -3825,7 +3825,7 @@ export class Session {
     const current = this.state.source;
     const authority = this.postAuthorityRevision;
     const call = this.start('post', source.id, () => this.postAuthorityRevision === authority && latest(this.state.source?.turns ?? [])?.version === turn.version,
-      turn.version, version);
+      turn.version, undefined, settings);
     const key = turn.operation ?? turn.version;
     const author = byId(current.writing, turn.discussion ?? '');
     const gate = postGate(current, Date.now(), author);

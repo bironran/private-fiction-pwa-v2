@@ -3,7 +3,7 @@ import { same, type Source } from './domain';
 import { instructionTargets } from './instructionAnalysis';
 import type { Session } from './session';
 import { Dialog } from './ui';
-import { longWritingInstructions, savedWritingInstructions, systemPromptLabel } from './writingPrompts';
+import { longWritingInstructions, savedWritingInstructions, savedWritingPromptLabel } from './writingPrompts';
 
 type Review = Awaited<ReturnType<Session['analyzeWritingInstructions']>>;
 
@@ -148,7 +148,7 @@ export function WritingInstructionsDialog({ session, source, close }: { session:
           <p className="muted" id="writing-instructions-help">Describe how you want the prose to read. For story facts use Foundation. For who writes whom use POV &amp; agency.</p>
           {longWritingInstructions(draft) && <p className="warning">Long instructions leave less room for story context. You can shorten them or keep them as written.</p>}
           <p className="muted">Uses your selected AI to review this draft, your writing settings and Foundation. Nothing changes automatically.</p>
-          <p className="muted">Reviewing saved {systemPromptLabel(session.systemPromptVersion)}. {preview && coverage(preview)}</p>
+          <p className="muted">Writing prompt is {savedWritingPromptLabel(session.snapshot.globals.settings)}. {preview && coverage(preview)}</p>
           <div className="actions">
             <button type="button" className="outline" disabled={Boolean(analysisIssue) || analyzing || saving} onClick={() => void analyze()}>Analyze instructions</button>
             {analyzing && <button type="button" onClick={() => { stopReview(); setStatus('Review cancelled.'); }}>Cancel analysis</button>}

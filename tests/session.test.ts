@@ -14,6 +14,7 @@ import type { Prompt } from '../src/prompts';
 import type { ValidationIssue } from '../src/responseJson';
 import { copyPortableStory, decodeTransfer, encodeBackup, encodeLibrary, encodeTransfer } from '../src/transfer';
 import { newBackgroundPart, requestTokens } from '../src/background';
+import { effectiveWritingPrompt, selectiveCraft, type SystemPromptVersion } from '../src/writingPrompts';
 
 vi.mock(import('../src/crypto'), async importOriginal => {
   const crypto = await importOriginal();
@@ -1691,7 +1692,7 @@ test('Custom approval storage failure denies use and reports failed revocation',
   } finally { vi.unstubAllGlobals(); }
 });
 
-test('system prompt preference merges separately and preserves explicit rollback across unlock', async () => {
+test('stale settings drafts cannot combine one writer’s model and another writer’s prompt', async () => {
   const { local, repo, session } = await story(async () => '');
   try {
     const initial = session.snapshot.globals.settings;
@@ -1699,13 +1700,15 @@ test('system prompt preference merges separately and preserves explicit rollback
     await session.settings({ ...initial, theme: 'dark' }, initial);
     expect((await repo.globals()).settings.systemPromptVersion).toBeUndefined();
     const baseline = session.snapshot.globals.settings;
-    await session.settings({ ...baseline, systemPromptVersion: '2.2' }, baseline);
+    await session.settings({ ...baseline, systemPromptVersion: '2.3', followWritingPromptRecommendation: true,
+      model: { provider: 'venice', id: 'mistral-5-flash', narrativeGuidance: 'selective' } }, baseline);
     await session.settings({ ...baseline, idleMinutes: 5 }, baseline);
-    expect((await repo.globals()).settings).toMatchObject({ systemPromptVersion: '2.2', theme: 'dark', idleMinutes: 5 });
+    expect((await repo.globals()).settings).toMatchObject({ systemPromptVersion: '2.3', followWritingPromptRecommendation: true,
+      theme: 'dark', idleMinutes: 5, model: { id: 'mistral-5-flash', narrativeGuidance: 'selective' } });
     const stale = vi.fn();
-    expect(await session.settings({ ...baseline, systemPromptVersion: '2.1' }, baseline, stale)).toBe(false);
+    expect(await session.settings({ ...baseline, model: { ...baseline.model, id: 'other-model' } }, baseline, stale)).toBe(false);
     expect(stale).toHaveBeenCalledWith(expect.stringContaining('settings changed'));
-    await session.settings({ ...session.snapshot.globals.settings, systemPromptVersion: '2.1' });
+    await session.settings({ ...session.snapshot.globals.settings, systemPromptVersion: '2.1', followWritingPromptRecommendation: undefined });
     await session.lock();
     const reopened = await Repository.unlock(local, 'synthetic writing test');
     expect((await reopened.globals()).settings.systemPromptVersion).toBe('2.1');
@@ -1714,6 +1717,63 @@ test('system prompt preference merges separately and preserves explicit rollback
     if (!session.lockSignal.aborted) await session.lock();
     local.db.close();
   }
+});
+
+test.each([
+  [undefined, undefined, 'standard'], ['2.1', undefined, 'standard'], ['2.2', undefined, 'previous'],
+  ['2.3', undefined, 'guided'], ['2.3', 'guided', 'guided'], ['2.3', 'selective', 'selective'],
+  ['2.3', 'future-guidance', 'guided'], ['future-version', 'selective', 'standard'],
+] as const)('saved prompt %s and guidance %s survive an unrelated save and encrypted reopen', async (version, guidance, effective) => {
+  const { local, session } = await story(async () => { throw new Error('No dispatch expected'); });
+  try {
+    const initial = session.snapshot.globals.settings;
+    await session.settings({ ...initial, systemPromptVersion: version as SystemPromptVersion | undefined,
+      model: { provider: 'venice', id: 'mistral-5-flash', narrativeGuidance: guidance as typeof initial.model.narrativeGuidance } });
+    const before = session.snapshot.globals.settings;
+    expect(await session.settings({ ...before, theme: 'dark' }, before)).toBe(true);
+    await session.lock();
+    const reopened = await Repository.unlock(local, 'synthetic writing test');
+    const saved = (await reopened.globals()).settings;
+    expect(saved).toEqual({ ...before, theme: 'dark' });
+    expect(effectiveWritingPrompt(saved)).toBe(effective);
+    expect(saved.followWritingPromptRecommendation).toBeUndefined();
+    reopened.clear();
+  } finally {
+    if (!session.lockSignal.aborted) await session.lock();
+    local.db.close();
+  }
+});
+
+test('in-flight Write and its linked Post use the same captured selection through a settings save', async () => {
+  const recorded: { task: Task; model: string; prompt: Prompt }[] = [];
+  let release!: () => void;
+  let started!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  const entered = new Promise<void>(resolve => { started = resolve; });
+  const { local, session } = await story(async ({ task, model, messages }) => {
+    recorded.push({ task, model: model.id, prompt: messages });
+    if (task === 'narrative') { started(); await wait; return 'The clock strikes midnight.'; }
+    return emptyPost;
+  }, true);
+  try {
+    const before = session.snapshot.globals.settings;
+    await session.settings({ ...before, systemPromptVersion: '2.3',
+      model: { provider: 'venice', id: 'mistral-5-flash', narrativeGuidance: 'selective' } });
+    session.draft('story', 'I listen at the window.');
+    const estimate = session.requestEstimate();
+    const writing = session.sendNarrative();
+    await entered;
+    const save = session.settings(before);
+    release();
+    await writing;
+    expect(await save).toBe(true);
+    await vi.waitFor(() => expect(recorded.some(({ task }) => task === 'post')).toBe(true));
+    expect(recorded.filter(({ task }) => task === 'narrative' || task === 'post').map(({ model }) => model))
+      .toEqual(['mistral-5-flash', 'mistral-5-flash']);
+    expect(recorded[0].prompt[0].content).toContain(selectiveCraft);
+    expect(estimate?.estimatedTokens).toBe(requestTokens(JSON.stringify(wire({ provider: 'venice', id: 'mistral-5-flash' }, 'narrative', recorded[0].prompt))));
+    expect(effectiveWritingPrompt(session.snapshot.globals.settings)).toBe('standard');
+  } finally { release(); await session.lock(); local.db.close(); }
 });
 
 test('writing instructions use guarded source publication, survive copies and encrypted backup, and can clear on disk', async () => {

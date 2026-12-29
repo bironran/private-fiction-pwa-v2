@@ -152,7 +152,7 @@ function SettingsPanel({ session, close, lock, open, panel, currentWorkspace }: 
   const [backup, setBackup] = useState(Boolean(savedBackup));
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
-  const canSave = connection.validConfig || connection.draft.remove || connection.promptVersion !== baseline.systemPromptVersion || !same(settings, baseline);
+  const canSave = connection.validConfig || connection.draft.remove || !same(settings, baseline);
   const entries = session.snapshot.globals.entries.filter(item => !item.deleted);
   async function exportLibrary(one?: string) {
     setExporting(true); setExportError('');

@@ -342,7 +342,7 @@ test('desktop and phone profile restore selectively, keep both versions, and ope
   await page.getByRole('button', { name: 'Open library' }).click();
   await page.getByRole('button', { name: 'A lighthouse', exact: true }).click();
   let desktopSettings = await settings(page);
-  await desktopSettings.getByRole('combobox', { name: 'System prompt version' }).selectOption('2.2');
+  await desktopSettings.getByRole('combobox', { name: 'Writing prompt' }).selectOption('selective');
   await desktopSettings.getByRole('button', { name: /^Save (other )?settings$/ }).click();
   await expect(desktopSettings).toBeHidden();
   desktopSettings = await settings(page);
@@ -415,7 +415,7 @@ test('desktop and phone profile restore selectively, keep both versions, and ope
   await expect(phoneSynced).toBeVisible();
   expect(fixture.events.filter(event => event.method === 'POST' && event.slot?.startsWith('2.1/'))).toHaveLength(1);
   const phoneWriting = await settings(phone);
-  await expect(phoneWriting.getByRole('combobox', { name: 'System prompt version' })).toHaveValue('2.2');
+  await expect(phoneWriting.getByRole('combobox', { name: 'Writing prompt' })).toHaveValue('selective');
   const phoneInstructions = await writingInstructions(phone, phoneWriting);
   await expect(phoneInstructions.getByRole('textbox')).toHaveValue('Keep the description spare near the sea.');
   await phoneInstructions.getByRole('textbox').fill('Let the keeper answer in short fragments.');

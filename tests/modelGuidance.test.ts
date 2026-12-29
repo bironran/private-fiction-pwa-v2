@@ -2,12 +2,12 @@ import { expect, test } from 'vitest';
 import { newBackgroundPart, requestTokens } from '../src/background';
 import { emptyDerived, emptyDrafts, initialGlobals, newSource, type Model } from '../src/domain';
 import { guidanceByProvider } from '../src/modelGuidanceCatalog';
-import { modelGuidance } from '../src/modelGuidance';
+import { modelGuidance, warnings } from '../src/modelGuidance';
 import { recommendedModels, validModelId, type Provider } from '../src/providerConfig';
 import { packet } from '../src/prompts';
 import { resolveModel, wire } from '../src/provider';
 import { previewRequest } from '../src/requestPreview';
-import { selectiveCraft } from '../src/writingPrompts';
+import { selectiveCraft, writingPromptFields } from '../src/writingPrompts';
 
 test('guidance looks up the provider and trimmed ID exactly and never expands the model menu', () => {
   for (const provider of Object.keys(recommendedModels) as Exclude<Provider, 'custom'>[]) {
@@ -17,17 +17,37 @@ test('guidance looks up the provider and trimmed ID exactly and never expands th
     expect(ids.length).toBeGreaterThan(choices.length);
     expect(ids.every(id => validModelId(id, provider) && modelGuidance(provider, id).basis !== 'unknown')).toBe(true);
   }
-  expect(modelGuidance('hypercove', ' mistral-5-flash ')).toMatchObject({ recommended: 'selective', basis: 'trialS' });
-  expect(modelGuidance('venice', 'mistral-5-flash').basis).toBe('transferS');
+  expect(modelGuidance('hypercove', ' mistral-5-flash ')).toMatchObject({ recommended: 'guided', basis: 'trialS', note: expect.stringContaining('automatic Memory') });
+  expect(modelGuidance('venice', 'mistral-5-flash')).toMatchObject({ recommended: 'selective', basis: 'transferS' });
   expect(modelGuidance('huggingface', 'google/gemma-4-31B-it').basis).toBe('transferC');
-  expect(modelGuidance('hypercove', 'kimi-k3.2-flash').recommended).toBe('guided');
+  expect(modelGuidance('hypercove', 'kimi-k3.2-flash')).toMatchObject({ recommended: 'standard', note: expect.stringContaining('mixed results') });
+  expect(modelGuidance('venice', 'google-gemma-4-31b-it')).toMatchObject({ recommended: 'standard', note: expect.stringContaining('longer scenes') });
   expect(modelGuidance('hypercove', 'gemma-4-31b-it').warning).toMatch(/longer roleplay/);
   expect(modelGuidance('venice', 'google-gemma-4-31b-it').warning).toBeUndefined();
   expect(modelGuidance('openrouter', 'meta-llama/llama-guard-4-12b').warning).toMatch(/narrow task/);
-  for (const name of ['MISTRAL-5-FLASH', 'mistral-5-flash:other', 'unknown', '__proto__', 'constructor']) {
-    expect(modelGuidance('hypercove', name)).toMatchObject({ recommended: 'guided', basis: 'unknown', warning: undefined });
+  for (const name of ['MISTRAL-5-FLASH', 'mistral-5-flash:other', 'unknown', '__proto__', 'constructor', 'toString']) {
+    expect(modelGuidance('hypercove', name)).toMatchObject({ recommended: 'standard', basis: 'unknown', warning: undefined });
   }
-  expect(modelGuidance('custom', 'mistral-5-flash').basis).toBe('unknown');
+  for (const provider of ['custom', 'Hypercove', '__proto__', 'constructor']) {
+    expect(modelGuidance(provider as Provider, 'mistral-5-flash')).toMatchObject({ recommended: 'standard', basis: 'unknown' });
+  }
+});
+
+test('the snapshot resolves every recorded route and retains every advisory warning', () => {
+  const totals = { standard: 0, guided: 0, selective: 0, warnings: 0 };
+  for (const provider of Object.keys(guidanceByProvider) as (keyof typeof guidanceByProvider)[]) {
+    for (const [id, [basis, issue]] of Object.entries(guidanceByProvider[provider])) {
+      const expected = (provider === 'venice' && id === 'google-gemma-4-31b-it') || (provider === 'hypercove' && id === 'kimi-k3.2-flash')
+        ? 'standard' : provider === 'hypercove' && id === 'mistral-5-flash' ? 'guided'
+          : ['trialS', 'transferS', 'fictionS'].includes(basis) ? 'selective' : 'guided';
+      const advice = modelGuidance(provider, id);
+      expect(advice, provider + '/' + id).toMatchObject({ recommended: expected, basis, warning: issue ? warnings[issue as keyof typeof warnings] : undefined });
+      totals[advice.recommended]++;
+      if (advice.warning) totals.warnings++;
+    }
+  }
+  expect(totals).toEqual({ standard: 2, guided: 1387, selective: 72, warnings: 276 });
+  expect(modelGuidance('hypercove', 'hypercove-flash-3.5').recommended).toBe('guided');
 });
 
 const plain: Model = {provider:'hypercove',id:'mistral-5-flash'};
@@ -79,4 +99,26 @@ test('Selective preserves author preferences, viewpoint and revision authority',
     expect(JSON.parse(user.content).writingInstructions).toBe(story.writingInstructions);
     if (revision) expect(rules.content).toContain('Replace the latest reply');
   }
+});
+
+test.each([
+  ['standard', '2.1', undefined], ['guided', '2.3', undefined], ['selective', '2.3', 'selective'],
+] as const)('%s preserves its prior request and estimate with saved story style and instructions', (choice, version, guidance) => {
+  const story = { ...source, narrativeStyle: { profiles: ['dialogue' as const] }, writingInstructions: 'Use clipped sentences.' };
+  const fields = writingPromptFields(choice);
+  const model = { ...plain, narrativeGuidance: fields.narrativeGuidance };
+  const before = { model: { ...plain, narrativeGuidance: guidance }, systemPromptVersion: version };
+  const after = { model, systemPromptVersion: fields.systemPromptVersion };
+  for (const task of ['narrative', 'discuss', 'brainstorm'] as const) {
+    const revisions = task === 'narrative' ? [undefined, { action: 'edit' as const, instructions: 'Shorten.', previousReply: 'The clock rang.' },
+      { action: 'retry' as const, instructions: 'Wait.' }] : [undefined];
+    for (const revision of revisions) {
+      const build = (context: typeof after) => wire(context.model, task,
+        packet(task, story, derived, input, undefined, undefined, { ...context, revision }).messages);
+      expect(build(after)).toEqual(build(before));
+    }
+  }
+  const estimate = (choiceSettings: typeof after) => previewRequest({ source: story, derived, settings: { ...settings, ...choiceSettings },
+    drafts: { ...emptyDrafts(), story: input.input, mode: 'write' }, viewpoint: '' });
+  expect(estimate(after)).toEqual(estimate(before));
 });

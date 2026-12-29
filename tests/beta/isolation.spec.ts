@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
-import { id, newSource, type Derived } from '../../src/domain';
+import { id, newSource, type Derived, type Settings } from '../../src/domain';
 import { DriveFiles } from '../../src/driveFiles';
 import { DriveSync } from '../../src/driveSync';
 import { draftKey, LocalDatabase, Repository } from '../../src/repository';
@@ -28,12 +28,12 @@ const restore = (_key: string, value: { fixtureBytes?: number[]; fixtureBuffer?:
   value?.fixtureBytes ? Uint8Array.from(value.fixtureBytes)
     : value?.fixtureBuffer ? Uint8Array.from(value.fixtureBuffer).buffer : value;
 
-async function fixture(name: string, password: string, title: string, drive?: DriveFixture, uncachedTitle?: string) {
+async function fixture(name: string, password: string, title: string, drive?: DriveFixture, uncachedTitle?: string, selection?: Partial<Settings>) {
   const local = await LocalDatabase.open(id());
   const repo = await Repository.create(local, password);
   const globals = await repo.globals();
   globals.settings = { ...globals.settings, theme: name === main ? 'dark' : 'light', keys: { venice: title + '-key' },
-    ...(name === main && { custom: { baseUrl: 'https://custom-provider.invalid/v1', binding: id(), key: 'synthetic-custom-main-key' } }) };
+    ...(name === main && { custom: { baseUrl: 'https://custom-provider.invalid/v1', binding: id(), key: 'synthetic-custom-main-key' } }), ...selection };
   const story = newSource(title, 'story', globals.settings);
   story.foundation = 'The ferry rings at sunrise.';
   const part = { id: id(), revision: id(), title: 'Harbor notes', text: 'The ferry runs at dawn.', origin: 'paste' as const };
@@ -201,8 +201,10 @@ async function expectImportedFoundation(page: Page) {
 test('retained root and beta run independently, respect copy compatibility, and reopen offline', async ({ context, page }) => {
   const drive = new DriveFixture([stableNamespace, betaNamespace]);
   await routeDrive(context, drive);
-  const stableFixture = await fixture(main, mainPassword, 'Original main', drive);
-  const betaFixture = await fixture(beta, betaPassword, 'Original beta');
+  const stableFixture = await fixture(main, mainPassword, 'Original main', drive, undefined, { systemPromptVersion: '2.2' });
+  const betaSelection = { model: { provider: 'venice', id: 'mistral-5-flash', narrativeGuidance: 'selective' },
+    systemPromptVersion: '2.3', followWritingPromptRecommendation: true } as const;
+  const betaFixture = await fixture(beta, betaPassword, 'Original beta', undefined, undefined, betaSelection);
   const beforeDrive = structuredClone([...drive.files]);
   const identityResponse = await page.goto('/build-identity.json');
   const legacyRoot = !(await identityResponse!.json()).channel;
@@ -298,7 +300,7 @@ test('retained root and beta run independently, respect copy compatibility, and 
   const copied = await readVault(await records(page, beta), betaPassword);
   expect(copied.vault).not.toBe(betaFixture.vault);
   expect(copied.vault).not.toBe(stableFixture.vault);
-  expect(copied.globals.settings).toMatchObject({ theme: 'dark', keys: { venice: 'Original main-key' } });
+  expect(copied.globals.settings).toMatchObject({ ...betaSelection, theme: 'dark', keys: { venice: 'Original main-key' } });
   const stableSettings = (await readVault(stableBefore, mainPassword)).globals.settings;
   expect(copied.globals.settings.custom).toEqual(stableSettings.custom);
   expect(copied.sync).toBeUndefined();
@@ -342,6 +344,7 @@ test('retained root and beta run independently, respect copy compatibility, and 
   await expect(ideaEditor).toBeHidden();
   expect((await readVault(await records(page, beta), betaPassword)).story.ideas[0].conditionDecision).toMatchObject({ mode: 'auto' });
   const driveSettings = await settings(page);
+  await expect(driveSettings.getByRole('combobox', { name: 'Writing prompt' })).toHaveAccessibleDescription('Using Selective for this model.');
   await driveSettings.getByRole('button', { name: 'Edit narrative style' }).click();
   const style = page.getByRole('dialog', { name: 'Narrative style' });
   await style.getByRole('checkbox', { name: /^Drama/ }).check();

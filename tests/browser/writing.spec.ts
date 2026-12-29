@@ -567,7 +567,7 @@ test('a generator can review foundation and opening changes and save an independ
   await setup(page, 'Scratch story');
   await page.getByLabel('App menu').click();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  await page.getByRole('combobox', { name: 'System prompt version' }).selectOption('2.3');
+  await page.getByRole('combobox', { name: 'Writing prompt' }).selectOption('guided');
   await page.getByRole('button', { name: 'Save settings', exact: true }).click();
   await page.getByRole('button', { name: 'Library', exact: true }).click();
   await page.getByRole('button', { name: 'New story generator', exact: true }).click();
@@ -665,7 +665,7 @@ test('desktop writes, accepts, combines, recovers and reopens encrypted', async 
   await setup(page, 'The salt map');
   await page.getByLabel('App menu').click();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  await page.getByRole('combobox', { name: 'System prompt version' }).selectOption('2.3');
+  await page.getByRole('combobox', { name: 'Writing prompt' }).selectOption('guided');
   await page.getByRole('button', { name: 'Save settings', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Settings' })).toBeHidden();
   const story = page.getByLabel('Story draft');

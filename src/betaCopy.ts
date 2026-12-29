@@ -1,6 +1,6 @@
 import { environment, stableDatabase, storageContract } from './environment';
 import { id, initialGlobals, type Globals, type Settings } from './domain';
-import { customAddress } from './providerConfig';
+import { aiSelection, customAddress } from './providerConfig';
 import { derivedKey, LocalDatabase, MissingSavedRecord, Repository, sourceKey } from './repository';
 import { copyPortableStory, encodeBackup, type PortableStory } from './transfer';
 
@@ -10,8 +10,8 @@ export type CopyPreview = { sourceCount: number; destinationCount: number; skipp
 function betaSettings(main: Settings, beta?: Settings): Settings {
   const custom = main.custom?.key ? main.custom : beta?.custom ?? main.custom;
   const changedEndpoint = beta?.model.provider === 'custom' && customAddress(beta.custom)?.endpoint !== customAddress(custom)?.endpoint;
-  const model = changedEndpoint ? main.model : beta?.model ?? main.model;
-  return { ...main, model, keys: { ...beta?.keys, ...main.keys }, custom };
+  const selection = aiSelection(changedEndpoint ? main : beta ?? main);
+  return { ...main, ...selection, keys: { ...beta?.keys, ...main.keys }, custom };
 }
 
 async function withCopyLocks<T>(run: () => Promise<T>) {

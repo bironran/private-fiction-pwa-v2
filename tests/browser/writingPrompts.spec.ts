@@ -1,5 +1,8 @@
+import 'fake-indexeddb/auto';
 import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
+import { id, type Globals, type Settings } from '../../src/domain';
+import { LocalDatabase, Repository } from '../../src/repository';
 
 test.use({ serviceWorkers: 'block' });
 
@@ -17,7 +20,103 @@ async function settings(page: Page) {
 
 const editor = (page: Page) => page.getByRole('dialog', { name: 'Custom writing instructions', exact: true });
 const textarea = (page: Page) => editor(page).getByRole('textbox', { name: 'Custom writing instructions' });
-const version = (page: Page) => page.getByRole('combobox', { name: 'System prompt version' });
+const writingPrompt = (page: Page) => page.getByRole('combobox', { name: 'Writing prompt' });
+
+async function seedSettings(page: Page, fields: Partial<Settings>) {
+  const local = await LocalDatabase.open(id());
+  const repo = await Repository.create(local, password);
+  await repo.update('1', [{ apply: value => {
+    const globals = value as Globals;
+    return { ...globals, settings: { ...globals.settings, keys: { venice: key }, ...fields } };
+  } }]);
+  const dump = await new Promise<string>(resolve => {
+    const records = local.db.transaction('records').objectStore('records');
+    const keys = records.getAllKeys();
+    const values = records.getAll();
+    values.onsuccess = () => resolve(JSON.stringify(keys.result.map((key, index) => [key, values.result[index]]),
+      (_key, item) => item instanceof Uint8Array ? { bytes: [...item] } : item instanceof ArrayBuffer ? { buffer: [...new Uint8Array(item)] } : item));
+  });
+  repo.clear();
+  local.db.close();
+  await page.goto('/build-identity.json');
+  await page.evaluate(dump => new Promise<void>((resolve, reject) => {
+    const db = indexedDB.open('private-fiction-v2-local', 2);
+    db.onerror = () => reject(db.error);
+    db.onupgradeneeded = () => db.result.createObjectStore('records');
+    db.onsuccess = () => {
+      const tx = db.result.transaction('records', 'readwrite');
+      tx.oncomplete = () => { db.result.close(); resolve(); };
+      tx.onabort = () => reject(tx.error);
+      const records = tx.objectStore('records');
+      for (const [key, value] of JSON.parse(dump, (_key, item) => item?.bytes ? Uint8Array.from(item.bytes)
+        : item?.buffer ? Uint8Array.from(item.buffer).buffer : item)) records.put(value, key);
+    };
+  }), dump);
+  await page.goto('/');
+  await page.getByLabel('Vault passphrase', { exact: true }).fill(password);
+  await page.getByRole('button', { name: 'Unlock', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Library' })).toBeVisible();
+}
+
+test('a previous prompt survives ordinary Save and can only be replaced', async ({ page, context }) => {
+  await context.route(/^https?:\/\/(?!127\.0\.0\.1:4197\/)/, route => route.abort());
+  await seedSettings(page, { systemPromptVersion: '2.2' });
+  const panel = await settings(page);
+  const prompt = writingPrompt(page);
+  await expect(prompt).toHaveValue('previous');
+  await expect(prompt.locator('option:checked')).toHaveText('Previous prompt (saved)');
+  await expect(prompt.locator('option:checked')).toBeDisabled();
+  await expect(prompt).toHaveAccessibleDescription(/Using your previous prompt until you choose a replacement/);
+  await panel.getByLabel('Theme', { exact: true }).selectOption('dark');
+  await panel.getByRole('button', { name: 'Save settings' }).click();
+  await settings(page);
+  await expect(prompt).toHaveValue('previous');
+  await prompt.selectOption('standard');
+  await expect(prompt.locator('option')).toHaveCount(4);
+  await panel.getByRole('button', { name: 'Save settings' }).click();
+  await settings(page);
+  await expect(prompt).toHaveValue('standard');
+});
+
+test('a changed recommendation waits for explicit Save and cannot leak through invalid drafts or key removal', async ({ page, context }) => {
+  await context.route(/^https?:\/\/(?!127\.0\.0\.1:4197\/)/, route => route.abort());
+  await seedSettings(page, { model: { provider: 'venice', id: 'mistral-5-flash' }, systemPromptVersion: '2.3', followWritingPromptRecommendation: true });
+  const panel = await settings(page);
+  const prompt = writingPrompt(page);
+  const model = panel.getByLabel('Model ID', { exact: true });
+  const update = panel.getByRole('button', { name: 'Use updated suggestion' });
+  await expect(prompt).toHaveValue('recommended');
+  await expect(prompt).toHaveAccessibleDescription('Using Guided. Selective is suggested for this model.');
+  await model.fill(' mistral-5-flash ');
+  await panel.getByLabel('Theme', { exact: true }).selectOption('dark');
+  await panel.getByRole('button', { name: 'Save settings' }).click();
+  await settings(page);
+  await expect(update).toBeVisible();
+  await model.fill('invalid model id');
+  await panel.getByLabel('Theme', { exact: true }).selectOption('light');
+  await panel.getByRole('button', { name: 'Save other settings' }).click();
+  await settings(page);
+  await expect(model).toHaveValue('mistral-5-flash');
+  await expect(update).toBeVisible();
+  await model.fill('unknown-story-model');
+  await panel.getByRole('button', { name: 'Remove key on save' }).click();
+  await panel.getByRole('button', { name: 'Save settings' }).click();
+  await settings(page);
+  await expect(model).toHaveValue('mistral-5-flash');
+  await expect(update).toBeVisible();
+  await expect(panel.getByLabel('API key', { exact: true })).toHaveValue('');
+  await update.click();
+  await expect(prompt).toHaveAccessibleDescription('Using Selective for this model.');
+  await panel.getByRole('button', { name: 'Close dialog' }).click();
+  await settings(page);
+  await expect(update).toBeVisible();
+  await update.click();
+  await panel.getByRole('button', { name: 'Save settings' }).click();
+  await settings(page);
+  await expect(prompt).toHaveValue('recommended');
+  await expect(prompt).toHaveAccessibleDescription('Using Selective for this model.');
+  await expect(update).toHaveCount(0);
+});
 
 async function intercept(page: Page) {
   const requests: { task: string; rules: string; data: Record<string, unknown>; model: string }[] = [];
@@ -68,7 +167,7 @@ async function vault(page: Page, theme = 'light') {
   await page.getByRole('button', { name: 'Create vault', exact: true }).click();
   await page.getByRole('button', { name: 'Skip for now' }).click();
   const panel = await settings(page);
-  await expect(version(page)).toHaveValue('');
+  await expect(writingPrompt(page)).toHaveValue('standard');
   await panel.getByLabel('API key', { exact: true }).fill(key);
   await panel.getByLabel('Theme', { exact: true }).selectOption(theme);
   await panel.getByRole('button', { name: 'Save settings', exact: true }).click();
@@ -104,11 +203,10 @@ test('review is optional, uses committed settings, and saves only a story’s na
     nodes.map(node => [node.getBoundingClientRect().top, node.getBoundingClientRect().height]));
   const layout = await geometry();
   const panel = await settings(page);
-  await version(page).selectOption('2.2');
-  await expect(panel.locator('.prompt-beta-badge')).toHaveText('Beta');
+  await writingPrompt(page).selectOption('guided');
   await panel.getByLabel('Model ID', { exact: true }).fill('unsaved-test-model');
   await openEditor(page);
-  await expect(editor(page).getByText('Reviewing saved v2.1.', { exact: false })).toBeVisible();
+  await expect(editor(page).getByText('Writing prompt is Standard.', { exact: false })).toBeVisible();
   await textarea(page).fill(draft);
   expect(mock.requests).toHaveLength(0);
   await editor(page).getByRole('button', { name: 'Analyze instructions' }).click();
@@ -118,7 +216,7 @@ test('review is optional, uses committed settings, and saves only a story’s na
   await expect(editor(page).locator('img')).toHaveCount(0);
   expect(mock.requests).toHaveLength(1);
   expect(mock.requests[0].model).not.toBe('unsaved-test-model');
-  expect(mock.requests[0].data).toMatchObject({ draft, version: '2.1' });
+  expect(mock.requests[0].data).toMatchObject({ draft, writingPrompt: 'Standard' });
   await editor(page).screenshot({ path: testInfo.outputPath('instructions-desktop-light.png') });
   await editor(page).getByRole('button', { name: 'Use suggestion' }).click();
   await expect(textarea(page)).toHaveValue(suggestion);
@@ -129,7 +227,7 @@ test('review is optional, uses committed settings, and saves only a story’s na
   await editor(page).getByRole('button', { name: 'Save', exact: true }).click();
   await expect(editor(page)).toBeHidden();
   await expect(panel.getByRole('button', { name: 'Edit custom writing instructions' })).toBeFocused();
-  await expect(version(page)).toHaveValue('2.2');
+  await expect(writingPrompt(page)).toHaveValue('guided');
   await expect(panel.getByLabel('Model ID', { exact: true })).toHaveValue('unsaved-test-model');
   expect(await sourceWrites()).toBe(before + 1);
   await panel.getByRole('button', { name: 'Close dialog' }).click();
@@ -137,8 +235,8 @@ test('review is optional, uses committed settings, and saves only a story’s na
 
   await page.getByRole('button', { name: 'Open library' }).click();
   await settings(page);
-  await expect(version(page)).toHaveValue('');
-  await version(page).selectOption('2.2');
+  await expect(writingPrompt(page)).toHaveValue('standard');
+  await writingPrompt(page).selectOption('guided');
   await panel.getByRole('button', { name: 'Save settings', exact: true }).click();
   await expect(panel).toBeHidden();
   await page.reload();
@@ -146,7 +244,7 @@ test('review is optional, uses committed settings, and saves only a story’s na
   await page.getByRole('button', { name: 'Unlock', exact: true }).click();
   await page.getByRole('button', { name: title, exact: true }).click();
   await settings(page);
-  await expect(version(page)).toHaveValue('2.2');
+  await expect(writingPrompt(page)).toHaveValue('guided');
   await openEditor(page);
   await expect(textarea(page)).toHaveValue(draft);
   await editor(page).getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -309,11 +407,11 @@ for (const theme of ['light', 'dark'] as const) {
       nodes.map(node => { const { y, height } = node.getBoundingClientRect(); return [y, height]; }));
     const before = await geometry();
     const panel = await settings(page);
-    await version(page).selectOption('2.3');
+    await writingPrompt(page).selectOption('guided');
     const edit = panel.getByRole('button', { name: 'Edit narrative style' });
     await edit.click();
     const style = page.getByRole('dialog', { name: 'Narrative style', exact: true });
-    await expect(style.getByText('Style applies with v2.3', { exact: false })).toBeVisible();
+    await expect(style.getByText('Choose Guided or Selective in Settings', { exact: false })).toBeVisible();
     const drama = style.getByRole('checkbox', { name: 'Drama', exact: true });
     await drama.check();
     await style.getByRole('checkbox', { name: /^Dialogue/ }).check();
@@ -344,7 +442,7 @@ for (const theme of ['light', 'dark'] as const) {
     await style.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(style).toBeHidden();
     await expect(edit).toBeFocused();
-    await expect(version(page)).toHaveValue('2.3');
+    await expect(writingPrompt(page)).toHaveValue('guided');
     expect(mock.requests).toHaveLength(0);
     await panel.getByRole('button', { name: 'Save settings', exact: true }).click();
     await expect(panel).toBeHidden();
@@ -355,7 +453,17 @@ for (const theme of ['light', 'dark'] as const) {
     await page.getByRole('button', { name: 'Unlock', exact: true }).click();
     await expect(page.getByLabel('Story draft')).toBeVisible();
     const reopened = await settings(page);
-    await expect(version(page)).toHaveValue('2.3');
+    await expect(writingPrompt(page)).toHaveValue('guided');
+    await writingPrompt(page).selectOption('standard');
+    await reopened.getByRole('button', { name: 'Save settings' }).click();
+    await settings(page);
+    await reopened.getByRole('button', { name: 'Edit narrative style' }).click();
+    await expect(style.getByText('Choose Guided or Selective in Settings', { exact: false })).toBeVisible();
+    await expect(style.getByRole('checkbox', { name: /^Drama/ })).toBeChecked();
+    await style.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await writingPrompt(page).selectOption('guided');
+    await reopened.getByRole('button', { name: 'Save settings' }).click();
+    await settings(page);
     await reopened.getByRole('button', { name: 'Edit narrative style' }).click();
     await expect(style.getByRole('checkbox', { name: /^Drama/ })).toBeChecked();
     await style.getByRole('button', { name: 'Clear profiles' }).click();

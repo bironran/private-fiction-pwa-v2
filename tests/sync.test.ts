@@ -450,17 +450,45 @@ test('whole catalogs merge independent values, keep colliding settings and fence
   await b.update(stream, [{ apply: value => ({ ...value as typeof selected, turns: [...selected.turns, passage('Offline alternate')] }) }]);
   await Promise.all([left.flush(), right.flush()]);
   const conflict = await left.refresh('1');
-  expect(conflict.conflict?.settings).toEqual(['theme']);
+  expect(conflict.conflict?.settings).toEqual(['AI model, parameters and writing prompt', 'theme']);
   expect(await left.refresh('1', undefined, 'local')).toEqual({ changed: true });
   await left.flush();
   expect(await right.refresh('1')).toEqual({ changed: true });
   const merged = await b.globals();
-  expect(merged.settings).toMatchObject({ theme: 'dark', idleMinutes: 9, model: { id: 'test-model' }, systemPromptVersion: '2.2',
+  expect(merged.settings).toMatchObject({ theme: 'dark', idleMinutes: 9, model: { id: 'google-gemma-4-31b-it' }, systemPromptVersion: '2.2',
     participation: { conversation: 'quiet', ideas: 'selective' } });
   expect(merged.entries.find(entry => entry.id === selected.id)?.deleted).toBe(true);
   expect((await left.alternate(stream)).turns.at(-1)?.prose).toBe('Offline alternate');
   expect(server.events.some(event => event.method === 'DELETE' && event.slot === '1')).toBe(false);
   a.local.db.close(); b.local.db.close();
+});
+
+test.each(['local', 'remote'] as const)('choosing %s settings on two devices keeps the complete writing prompt together', async prefer => {
+  const { a, b, left, right } = await paired();
+  const local = { model: { provider: 'venice' as const, id: 'mistral-5-flash', narrativeGuidance: 'selective' as const },
+    systemPromptVersion: '2.3' as const, followWritingPromptRecommendation: true as const };
+  const remote = { model: { provider: 'hypercove' as const, id: 'mistral-5-flash' }, systemPromptVersion: '2.1' as const };
+  const update = (repo: Repository, change: Partial<Globals['settings']>) => repo.update('1', [{ apply: value => {
+    const globals = value as Globals;
+    return { ...globals, settings: { ...globals.settings, ...change } };
+  } }]);
+  try {
+    await update(a, { ...local, idleMinutes: 9 });
+    await update(b, { ...remote, theme: 'dark', keys: { openrouter: 'synthetic-openrouter' } });
+    await left.flush();
+    await right.flush();
+    expect((await left.refresh('1')).conflict?.settings).toEqual(['AI model, parameters and writing prompt']);
+    expect(await left.refresh('1', undefined, prefer)).toEqual({ changed: true });
+    await left.flush();
+    await right.refresh('1');
+    for (const repo of [a, b]) {
+      const saved = (await repo.globals()).settings;
+      expect(saved).toMatchObject({ ...(prefer === 'local' ? local : remote), theme: 'dark', idleMinutes: 9,
+        keys: { openrouter: 'synthetic-openrouter' } });
+      expect(saved.followWritingPromptRecommendation).toBe(prefer === 'local' ? true : undefined);
+      expect(saved.model.narrativeGuidance).toBe(prefer === 'local' ? 'selective' : undefined);
+    }
+  } finally { left.close(); right.close(); a.local.db.close(); b.local.db.close(); }
 });
 
 test('an interrupted Drive purge is retryable and a stale upload keeps its writing locally', async () => {
@@ -744,15 +772,18 @@ test('encrypted globals keep a Custom binding and its active selection together 
     expect(remote.hasProvider()).toBe(false);
     expect(await current.settings({
       ...current.snapshot.globals.settings, custom: { ...custom, key: 'rotated-synthetic-custom' },
-      model: { ...model, id: 'edited-first-model' },
+      model: { ...model, id: 'edited-first-model', narrativeGuidance: 'selective' }, systemPromptVersion: '2.3',
     })).toBe(true);
-    await change(b, settings => ({ ...settings, custom: second, model: { ...model, id: 'second-model' }, idleMinutes: 5 }));
+    await change(b, settings => ({ ...settings, custom: second, model: { ...model, id: 'second-model' },
+      systemPromptVersion: '2.1', followWritingPromptRecommendation: true, idleMinutes: 5 }));
     expect(await left.flush()).toEqual([]);
     expect(await right.flush()).toEqual([]);
     await current.syncNow();
-    expect(current.snapshot.driveConflicts['1']?.settings).toEqual(['Custom AI connection and model']);
+    expect(current.snapshot.driveConflicts['1']?.settings).toEqual(['Custom AI connection, model and writing prompt']);
     await current.chooseDriveSettings('remote');
-    expect(current.snapshot.globals.settings).toMatchObject({ custom: second, model: { id: 'second-model' }, idleMinutes: 5 });
+    expect(current.snapshot.globals.settings).toMatchObject({ custom: second, model: { ...model, id: 'second-model' },
+      systemPromptVersion: '2.1', followWritingPromptRecommendation: true, idleMinutes: 5 });
+    expect(current.snapshot.globals.settings.model.narrativeGuidance).toBeUndefined();
     expect(current.customAuthorized(endpoint)).toBe(false);
     expect(current.hasProvider()).toBe(false);
     expect(grants.size).toBe(0);
