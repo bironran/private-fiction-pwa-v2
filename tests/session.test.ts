@@ -1850,7 +1850,7 @@ test('advisor traces bounded repair without saving and ignores changed or cancel
     expect(calls).toHaveLength(0);
     const success = start();
     expect(calls[0]).toMatchObject({ task: 'instruction-analysis', model: session.snapshot.globals.settings.model });
-    expect(JSON.parse(calls[0].messages[1].content)).toMatchObject({ draft, version: '2.1' });
+    expect(JSON.parse(calls[0].messages[1].content)).toMatchObject({ draft, writingPrompt: 'Standard' });
     calls[0].onUsage?.({ input: 120, output: 10 });
     replies[0](valid);
     await expect(success).resolves.toMatchObject({ advice: { verdict: 'fit' } });
