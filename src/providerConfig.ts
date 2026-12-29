@@ -204,18 +204,23 @@ export function parseParameters(text: string, provider: Provider, modelId?: stri
   return validateParameters(value, provider, modelId);
 }
 
-// When a Custom selection is involved, both writers' model/options and binding
-// travel together through conflict resolution. Named credentials remain independent.
+export function aiSelection(settings: Settings) {
+  return { model: settings.model, systemPromptVersion: settings.systemPromptVersion,
+    followWritingPromptRecommendation: settings.followWritingPromptRecommendation };
+}
+
+// The active model and its complete prompt are one choice. An active Custom
+// selection also needs its endpoint and credential binding.
 export function mergeAISelection(
   base: Settings | undefined, a: Settings, b: Settings,
   pick: <T>(label: string, before: T, a: T, b: T) => T,
-): Pick<Settings, 'model' | 'custom'> {
+): ReturnType<typeof aiSelection> & Pick<Settings, 'custom'> {
   if ([base, a, b].some(settings => settings?.model?.provider === 'custom')) {
-    const selection = (settings: Settings) => ({ model: settings.model, custom: settings.custom });
-    return pick('Custom AI connection and model', base && selection(base), selection(a), selection(b))!;
+    const selection = (settings: Settings) => ({ ...aiSelection(settings), custom: settings.custom });
+    return pick('Custom AI connection, model and writing prompt', base && selection(base), selection(a), selection(b))!;
   }
   return {
-    model: pick('AI model and parameters', base?.model, a.model, b.model)!,
+    ...pick('AI model, parameters and writing prompt', base && aiSelection(base), aiSelection(a), aiSelection(b))!,
     custom: pick('Custom AI connection', base?.custom, a.custom, b.custom),
   };
 }

@@ -108,7 +108,7 @@ export function Guide({ entry, session, close }: { entry: GuideEntry; session: S
   const [savingTheme, setSavingTheme] = useState(false);
   const [themeError, setThemeError] = useState('');
   const [showcaseOpen, setShowcaseOpen] = useState(false);
-  const connection = useAIConnection(session);
+  const connection = useAIConnection(session, onboarding);
   const active = useRef(true);
   const content = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);

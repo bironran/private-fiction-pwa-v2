@@ -1,9 +1,33 @@
+import type { Model, Settings } from './domain';
+
 export const systemPromptVersions = ['2.1', '2.2', '2.3'] as const;
 export type SystemPromptVersion = typeof systemPromptVersions[number];
 export const defaultSystemPromptVersion: SystemPromptVersion = '2.1';
 export const narrativeStyleVersion = '2.3';
 export const usesCharacterGuidance = (version?: SystemPromptVersion) => version === '2.2' || version === narrativeStyleVersion;
-export const systemPromptLabel = (version: SystemPromptVersion) => `v${version}${usesCharacterGuidance(version) ? ' (Beta)' : ''}`;
+export const writingPromptLabels = {
+  recommended: 'Recommended for this model', standard: 'Standard', guided: 'Guided', selective: 'Selective',
+} as const;
+export type WritingPromptChoice = keyof typeof writingPromptLabels;
+export type WritingPrompt = Exclude<WritingPromptChoice, 'recommended'>;
+export const previousWritingPromptLabel = 'Previous prompt (saved)';
+
+export function effectiveWritingPrompt(settings: Pick<Settings, 'systemPromptVersion' | 'model'>): WritingPrompt | 'previous' {
+  const version = resolveSystemPromptVersion(settings.systemPromptVersion);
+  if (version === '2.2') return 'previous';
+  if (version !== narrativeStyleVersion) return 'standard';
+  return settings.model?.narrativeGuidance === 'selective' ? 'selective' : 'guided';
+}
+
+export function savedWritingPromptLabel(settings: Pick<Settings, 'systemPromptVersion' | 'model'>) {
+  const effective = effectiveWritingPrompt(settings);
+  return effective === 'previous' ? previousWritingPromptLabel : writingPromptLabels[effective];
+}
+
+export function writingPromptFields(prompt: WritingPrompt): { systemPromptVersion: SystemPromptVersion; narrativeGuidance?: Model['narrativeGuidance'] } {
+  return prompt === 'standard' ? { systemPromptVersion: '2.1' } :
+    { systemPromptVersion: narrativeStyleVersion, narrativeGuidance: prompt };
+}
 
 export function resolveSystemPromptVersion(saved: unknown, productDefault = defaultSystemPromptVersion): SystemPromptVersion {
   if (saved === undefined) return productDefault;

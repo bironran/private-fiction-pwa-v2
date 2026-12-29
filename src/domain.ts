@@ -60,6 +60,7 @@ export interface Settings {
   personality: Personality;
   participation?: Participation;
   systemPromptVersion?: SystemPromptVersion;
+  followWritingPromptRecommendation?: true;
 }
 export interface Entry {
   id: string;

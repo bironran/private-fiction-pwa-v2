@@ -212,9 +212,14 @@ test('advisor sends only saved agreement, selected guidance, optional Foundation
   const plan = instructionAnalysisPacket(source, '2.2', draft, model);
   expect(plan.foundation).toBe('included');
   const data = JSON.parse(plan.messages[1].content);
-  expect(data).toMatchObject({ draft, version: '2.2', foundation: source.foundation, authorViewpoint: { selectedCharacter: 'Mara' },
+  expect(data).toMatchObject({ draft, writingPrompt: 'Previous prompt (saved)', foundation: source.foundation, authorViewpoint: { selectedCharacter: 'Mara' },
     narrativeAgreement: { voice: expect.stringContaining('same configured author-controlled viewpoint'), tense: expect.stringContaining('past tense'),
       viewpointKnowledge: expect.stringContaining('Limit narration'), agency: expect.stringContaining('instead of inventing') } });
+  expect(data.destinations.version).toEqual({ label: 'Writing prompt', options: ['Recommended for this model', 'Standard', 'Guided', 'Selective'],
+    use: 'In Settings under AI connection, applies to all stories and generators. Guided and Selective support Narrative style.' });
+  expect(data.destinations).not.toHaveProperty('narrativeStyle');
+  expect(JSON.parse(instructionAnalysisPacket(source, '2.3', draft, { ...model, narrativeGuidance: 'selective' }).messages[1].content))
+    .toMatchObject({ writingPrompt: 'Selective', destinations: { narrativeStyle: { label: 'Narrative style' } } });
   expect(plan.messages[0].content).toContain('Let each character respond');
   expect(plan.messages[1].content).not.toMatch(/SAVED-STYLE-OMITTED|closing the ledger|receipts down|Leave room for a pause/);
   source.foundation = '\\"'.repeat(26_000);

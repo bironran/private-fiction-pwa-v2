@@ -29,7 +29,7 @@ Keep writing and Coauthor conversation central. Prefer a small action on existin
 
 ## Scope
 
-[System prompt version and custom writing instructions](../../SPEC.md#system-prompt-versions-and-custom-writing-instructions) are already available. Settings offers v2.1 by default and v2.2 Beta for stories and generators. Saved stories can carry their own prose instructions for narrative requests. The [Coauthor participation controls](../../SPEC.md#automatic-coauthor-participation) and [independent story forks](../../SPEC.md#s07) follow their existing contracts.
+[Writing prompt and custom writing instructions](../../SPEC.md#system-prompt-versions-and-custom-writing-instructions) are available. Writers can choose a model-specific recommendation, Standard, Guided or Selective for their stories and generators. Saved stories can carry their own prose instructions for narrative requests. The [Coauthor participation controls](../../SPEC.md#automatic-coauthor-participation) and [independent story forks](../../SPEC.md#s07) follow their existing contracts.
 
 The roadmap keeps one visible model selection and active-page sync. No general timeline editor, separate planning workspace, manual recall workflow, entity retrieval subsystem, reading mode, expanded export suite or new onboarding project is planned here. Scene jumps serve navigation within a story. Revisit broader navigation when a recurring task remains difficult.
 

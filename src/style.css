@@ -333,9 +333,6 @@ dialog p { overflow-wrap: anywhere; white-space: pre-wrap; }
 .settings-row + .settings-row { border-top: 1px solid var(--border); }
 .settings-row small { display: block; color: var(--muted); margin-top: 4px; font-weight: 400; }
 .settings-row > button { justify-self: end; }
-.system-prompt-selection { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
-.system-prompt-selection select { flex: 1; min-width: 0; }
-.system-prompt-selection .prompt-beta-badge { margin: 0; padding: 2px 7px; border-radius: 6px; background: var(--accent-soft); color: var(--ink); }
 .writing-instructions-dialog[open] { display: flex; flex-direction: column; padding-bottom: 12px; }
 .writing-instructions-dialog .dialog-heading { flex: none; }
 .writing-instructions-dialog form { display: flex; flex-direction: column; min-height: 0; }
@@ -792,6 +789,11 @@ dialog fieldset.ai-connection { border: 0; padding: 0; margin: 0; }
 dialog .ai-connection > label { margin-block: .85rem .35rem; }
 .ai-connection input, .ai-connection select { width: 100%; }
 .ai-connection > small { display: block; }
+.ai-connection > small + small { margin-top: .3rem; }
+.writing-prompt-help { margin-block: .7rem; }
+.writing-prompt-help summary { cursor: pointer; color: var(--accent); padding-block: .55rem; }
+.writing-prompt-help ul { padding-inline-start: 1.4em; }
+.writing-prompt-help li + li { margin-top: .35rem; }
 .ai-connection .provider-help { margin-block: .7rem; }
 .provider-help summary { display: flex; align-items: center; gap: 5px; min-height: 44px; color: var(--accent); }
 .provider-help[open] summary .outline-icon { transform: rotate(90deg); }

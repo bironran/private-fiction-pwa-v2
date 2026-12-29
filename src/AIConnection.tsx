@@ -3,10 +3,10 @@ import { id, type Model, type Provider, type Settings } from './domain';
 import { customAddress, defaultParallelAnalysis, hypercovePrivacyCatalog, hypercovePrivacyGroups, isProvider, maxParallelAnalysis, normalizeCustomUrl,
   parseParameters, providerIds, providerKey, providers, reasoningRecommendation, recommendedModel, recommendedModels,
   validApiKey, validBinding, validModelId, validParallelAnalysis } from './providerConfig';
-import { guidanceDescriptions, guidanceLabels, modelGuidance, type NarrativeGuidance } from './modelGuidance';
+import { modelGuidance } from './modelGuidance';
 import { catalogDate } from './modelGuidanceCatalog';
-import { defaultSystemPromptVersion, narrativeStyleVersion, resolveSystemPromptVersion, systemPromptLabel,
-  systemPromptVersions, usesCharacterGuidance, type SystemPromptVersion } from './writingPrompts';
+import { effectiveWritingPrompt, previousWritingPromptLabel, writingPromptFields, writingPromptLabels,
+  type WritingPromptChoice } from './writingPrompts';
 import { Icon } from './Icon';
 import { Dialog } from './ui';
 import type { Session } from './session';
@@ -62,12 +62,11 @@ function initialProvider(settings: Settings) {
   return isProvider(settings.model?.provider) ? settings.model.provider : 'venice';
 }
 
-export function useAIConnection(session: Session) {
+export function useAIConnection(session: Session, newVault = false) {
   const current = session.snapshot.globals.settings;
   const [baseline, setBaseline] = useState(current);
   const [provider, setProvider] = useState(initialProvider(current));
-  const [promptVersion, setPromptVersion] = useState(current.systemPromptVersion);
-  const [guidance, setGuidance] = useState(current.model?.narrativeGuidance);
+  const [promptOverride, setPromptOverride] = useState<WritingPromptChoice | undefined>(newVault ? 'recommended' : undefined);
   const [drafts, setDrafts] = useState<Partial<Record<Provider, ProviderDraft>>>({});
   const [result, setResult] = useState('');
   const [testing, setTesting] = useState(false);
@@ -123,9 +122,14 @@ export function useAIConnection(session: Session) {
   const key = draft.remove ? '' : replacement || configuredKey;
   const modelId = draft.model.trim();
   const advice = modelGuidance(provider, modelId);
-  // Existing v2.3 writers without an explicit choice already use Guided.
-  const selectedGuidance = guidance === 'selective' || guidance === 'guided' ? guidance
-    : baseline.systemPromptVersion === narrativeStyleVersion ? 'guided' : advice.recommended;
+  const savedPrompt = effectiveWritingPrompt(baseline);
+  const promptChoice = promptOverride ?? (baseline.followWritingPromptRecommendation === true && savedPrompt !== 'previous' ? 'recommended' : savedPrompt);
+  // A saved Recommended selection keeps its effective prompt until the author changes the route or accepts an update.
+  const prompt = promptOverride === 'recommended' ? advice.recommended : promptOverride ?? savedPrompt;
+  const updateSuggestion = promptChoice === 'recommended' && !promptOverride && savedPrompt !== advice.recommended;
+  const fields = promptOverride ? writingPromptFields(promptOverride === 'recommended' ? advice.recommended : promptOverride) : {
+    systemPromptVersion: baseline.systemPromptVersion, narrativeGuidance: baseline.model?.narrativeGuidance,
+  };
   const modelError = validModelId(modelId, provider) ? '' : provider === 'hypercove'
     ? 'Enter the bare Hypercove model ID, without spaces or option suffixes.' : 'Enter the exact model ID, without spaces.';
   let parameters: Model['parameters'];
@@ -138,8 +142,7 @@ export function useAIConnection(session: Session) {
   }
   const model: Model = { provider, id: modelId, ...(parameters && Object.keys(parameters).length > 0 && { parameters }),
     ...(parallelAnalysis !== undefined && { parallelAnalysis }),
-    ...((guidance !== undefined || (promptVersion === narrativeStyleVersion && selectedGuidance === 'selective')) &&
-      { narrativeGuidance: selectedGuidance }) };
+    ...(fields.narrativeGuidance !== undefined && { narrativeGuidance: fields.narrativeGuidance }) };
   const keyError = key && !validApiKey(key) ? 'Enter a valid API key without internal spaces or control characters.'
     : custom && address && !key && !draft.remove && !matchesSaved ? 'Enter a new API key for this endpoint.' : '';
   const validConfig = !urlError && !modelError && !parameterError && !keyError;
@@ -161,18 +164,14 @@ export function useAIConnection(session: Session) {
         next = { ...next, replacement: undefined, remove: false };
       }
     }
-    if (next.model !== undefined && next.model.trim() !== modelId) {
-      setGuidance(modelGuidance(provider, next.model).recommended);
-    }
+    if (promptChoice === 'recommended' && next.model !== undefined && next.model.trim() !== modelId) setPromptOverride('recommended');
     setDrafts({ ...drafts, [provider]: { ...draft, ...next } });
   }
 
   function select(next: Provider) {
     if (next === provider) return;
     leave();
-    const modelId = drafts[next]?.model ??
-      (next === baseline.model?.provider && typeof baseline.model.id === 'string' ? baseline.model.id : providers[next].model);
-    setGuidance(modelGuidance(next, modelId).recommended);
+    if (promptChoice === 'recommended') setPromptOverride('recommended');
     setProvider(next);
   }
 
@@ -180,14 +179,19 @@ export function useAIConnection(session: Session) {
     leave();
     const saved = session.snapshot.globals.settings;
     setBaseline(saved);
-    setPromptVersion(saved.systemPromptVersion);
-    setGuidance(saved.model?.narrativeGuidance);
+    setPromptOverride(newVault && !session.hasProvider() ? 'recommended' : undefined);
     setProvider(initialProvider(saved));
     setDrafts({});
   }
 
   function apply(settings: Settings): Settings {
-    const next = { ...settings, systemPromptVersion: promptVersion, model: validConfig ? model : baseline.model, keys: { ...baseline.keys }, custom: baseline.custom };
+    const applySelection = validConfig && !draft.remove;
+    const next: Settings = { ...settings,
+      model: applySelection ? model : baseline.model,
+      systemPromptVersion: applySelection ? fields.systemPromptVersion : baseline.systemPromptVersion,
+      followWritingPromptRecommendation: applySelection && promptOverride ? (promptChoice === 'recommended' ? true : undefined)
+        : baseline.followWritingPromptRecommendation,
+      keys: { ...baseline.keys }, custom: baseline.custom };
     if (custom) {
       if (validConfig && address) {
         const original = customAddress(baseline.custom)?.endpoint === address.endpoint ? baseline.custom : undefined;
@@ -279,7 +283,7 @@ export function useAIConnection(session: Session) {
     endpoint, authorized, draftApproved: Boolean(endpoint && endpoint === draftApproved), consent,
     canRemove: Boolean(configuredKey || (custom && current.custom?.key && draft.baseUrl === current.custom.baseUrl)),
     authorizationError: custom ? session.customAuthorizationError : '',
-    select, promptVersion, setPromptVersion, advice, selectedGuidance, setGuidance,
+    select, promptChoice, prompt, setPromptOverride, advice, updateSuggestion,
     update, save, reset, stopTest, test, leave, requestConsent, confirmConsent, revoke, revokeSaved,
   };
 }
@@ -308,8 +312,8 @@ export function AIConnection({ connection, disabled, showHelp = false, allowRemo
   const custom = provider === 'custom';
   const help = !custom && providerHelp[provider];
   const helpId = useId();
-  const { promptVersion, selectedGuidance, advice } = connection;
-  const version = resolveSystemPromptVersion(promptVersion);
+  const { promptChoice, prompt, advice, updateSuggestion } = connection;
+  const suggestion = writingPromptLabels[advice.recommended];
   const models = custom ? [] : recommendedModels[provider];
   const selected = recommendedModel(provider, draft.model);
   const modelOption = (model: typeof models[number]) => <option key={model.id} value={model.id}>{model.label}</option>;
@@ -346,33 +350,30 @@ export function AIConnection({ connection, disabled, showHelp = false, allowRemo
       aria-invalid={Boolean(connection.modelError)} value={draft.model} onChange={event => update({ model: event.target.value })} /></label>
     <small id={helpId} className={connection.modelError ? 'warning' : 'muted'}>{connection.modelError ||
       'Use the suggested model or enter another model ID. A newly selected provider starts with its suggested ID and empty options. Changing the ID within a provider keeps the visible options.'}</small>
-    {!connection.modelError && advice.warning &&
-      <small role="status" className="warning">{advice.warning} Catalog checked {catalogDate}.</small>}
-    <label>System prompt version
-      <span className="system-prompt-selection">
-        <select name="system-prompt-version" aria-label="System prompt version" aria-describedby={`${helpId}-version`}
-          value={promptVersion === undefined ? '' : version}
-          onChange={event => connection.setPromptVersion(event.target.value ? event.target.value as SystemPromptVersion : undefined)}>
-          <option value="">v{defaultSystemPromptVersion} (app default)</option>
-          {systemPromptVersions.map(value => <option key={value} value={value}>{systemPromptLabel(value)}</option>)}
-        </select>
-        {usesCharacterGuidance(version) && <small className="prompt-beta-badge">Beta</small>}
-      </span>
-    </label>
-    <small className="muted" id={`${helpId}-version`}>Applies to all stories and generators. v2.2 adds character guidance. v2.3 adds Narrative style and a choice of writing guidance.</small>
-    <label>Narrative guidance
-      <select name="narrative-guidance" aria-label="Narrative guidance" aria-describedby={`${helpId}-guidance`}
-        value={selectedGuidance} onChange={event => connection.setGuidance(event.target.value as NarrativeGuidance)}>
-        {(['guided', 'selective'] as const).map(value => <option key={value} value={value}>
-          {guidanceLabels[value]}{value === advice.recommended ? (advice.warning || advice.basis === 'unknown' ? ' (starting point)' : ' (recommended)') : ''}
-        </option>)}
+    <label>Writing prompt
+      <select name="writing-prompt" aria-describedby={`${helpId}-prompt`} value={promptChoice}
+        onChange={event => connection.setPromptOverride(event.target.value as WritingPromptChoice)}>
+        {promptChoice === 'previous' && <option value="previous" disabled>{previousWritingPromptLabel}</option>}
+        {Object.entries(writingPromptLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select>
     </label>
-    <small className="muted" id={`${helpId}-guidance`}>
-      {version !== narrativeStyleVersion && <strong>Inactive with v{version}. Choose v2.3 (Beta) above to use this guidance. </strong>}
-      {guidanceDescriptions[selectedGuidance]}{' '}{!connection.modelError && !advice.warning && advice.note}
-      {' '}Changing provider or Model ID resets this choice.
+    <small className="muted" id={`${helpId}-prompt`} role="status">
+      {prompt === 'previous' ? `Using your previous prompt until you choose a replacement. ${suggestion} is suggested for this model.` :
+        prompt === advice.recommended ? `Using ${suggestion} for this model.` : `Using ${writingPromptLabels[prompt]}. ${suggestion} is suggested for this model.`}
     </small>
+    {updateSuggestion && <button type="button" className="guide-link" onClick={() => connection.setPromptOverride('recommended')}>Use updated suggestion</button>}
+    <small className="muted">{advice.note}</small>
+    {advice.warning && <small role="status" className="warning">{advice.warning} Catalog checked {catalogDate}.</small>}
+    <details className="card writing-prompt-help">
+      <summary>What does each prompt optimize for?</summary>
+      <ul>
+        <li><strong>Standard</strong> focuses on clear scene progression, continuity and keeping your character’s decisions in your hands. Start here for a familiar, consistent approach.</li>
+        <li><strong>Guided</strong> gives more direction on prose, pacing and character voice. Try it when replies feel thin or characters sound alike.</li>
+        <li><strong>Selective</strong> focuses on how characters listen, choose and respond to consequences. It leaves more room for the model to set the length and rhythm of each reply.</li>
+        <li><strong>Recommended for this model</strong> picks a starting point when you change provider or model. Some suggestions are estimates. You can choose any prompt yourself.</li>
+      </ul>
+      <p>This setting applies across your stories and generators. Guided and Selective support Narrative style. Switching to Standard keeps your saved styles for later.</p>
+    </details>
     {selected?.privacy && <small id={`${helpId}-privacy`} className="muted">
       Hypercove lists {selected.label} as {selected.privacy}.{' '}
       <a href={hypercovePrivacyCatalog.url} target="_blank" rel="noopener noreferrer">Provider catalog</a>

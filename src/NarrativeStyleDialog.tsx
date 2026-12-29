@@ -4,7 +4,7 @@ import { effectiveNarrativeStyle, featuredNarrativeProfiles, narrativeProfiles, 
   narrativeTechniqueGroups, normalizeNarrativeStyle, supportsNarrativeStyle, type NarrativeStyle } from './narrativeStyle';
 import type { Session } from './session';
 import { Dialog } from './ui';
-import { narrativeStyleVersion, selectiveCraft } from './writingPrompts';
+import { effectiveWritingPrompt, savedWritingPromptLabel, selectiveCraft } from './writingPrompts';
 import { compareStyleGuidance, conversationCraft } from './conversationCraft';
 
 type TechniqueChoice = 'auto' | 'suggest' | 'omit';
@@ -19,9 +19,11 @@ export function NarrativeStyleDialog({ session, source, close, settings, saved }
   const [error, setError] = useState('');
   const supported = supportsNarrativeStyle(baseline);
   const dirty = !same(baseline, draft);
-  const active = session.systemPromptVersion === narrativeStyleVersion;
+  const savedSettings = session.snapshot.globals.settings;
+  const prompt = effectiveWritingPrompt(savedSettings);
+  const active = prompt === 'guided' || prompt === 'selective';
   const { techniques } = effectiveNarrativeStyle(draft);
-  const selective = source.kind === 'story' && session.snapshot.globals.settings.model?.narrativeGuidance === 'selective';
+  const selective = source.kind === 'story' && prompt === 'selective';
   const guidance = selective ? [selectiveCraft, draft && narrativeStyleGuidance(draft)].filter(Boolean).join(' ') : narrativeStyleGuidance(draft);
 
   const leave = (destination: 'close' | 'settings' = 'close') => {
@@ -85,11 +87,11 @@ export function NarrativeStyleDialog({ session, source, close, settings, saved }
         <div className="writing-instructions-content">
           {selective ? <p>Selective leaves the length and rhythm of a reply open. Saved profiles and techniques add your prose preferences.</p>
             : <p>Natural gives the place, the people and what they notice room in the prose. Choose extra styles you enjoy. The narrator can draw on them as the scene unfolds.</p>}
-          <p className="muted">{active ? 'The saved prompt version is v2.3 (Beta).' : <>
-            Style applies with v2.3 (Beta). Save that prompt version in Settings to use it.{' '}
-            <button type="button" className="preparation-link" onClick={() => leave('settings')}>System prompt settings</button>
+          <p className="muted">Writing prompt is {savedWritingPromptLabel(savedSettings)}.{!active && <>
+            {' '}Choose Guided or Selective in Settings to use your saved style.{' '}
+            <button type="button" className="preparation-link" onClick={() => leave('settings')}>Writing prompt settings</button>
           </>}</p>
-          {!supported && <p role="status">This saved style requires a newer app to edit. v2.3 uses Natural until the app can read it.</p>}
+          {!supported && <p role="status">This saved style requires a newer app to edit. The prompt uses its default style until the app can read it.</p>}
           {supported && <>
             <fieldset className="narrative-style-controls" disabled={saving || session.readOnly}>
               <legend>Profiles</legend>
