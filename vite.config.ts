@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { defineConfig } from 'vite';
 import { releaseEnvironment, storageContract } from './src/environment';
 
@@ -8,18 +9,60 @@ const channel = process.env.PF_CHANNEL ?? 'stable';
 if (channel !== 'stable' && channel !== 'beta') throw new Error('Unknown release environment');
 const env = releaseEnvironment(channel === 'beta');
 const { base, cachePrefix } = env;
-const informationPages = ['about', 'privacy', 'terms'].map(name => ({
-  path: base + name, file: `info/${name}.html`,
-}));
-const informationRoutes = new Map(informationPages.flatMap(({ path, file }) => [
-  [path, base + file], [path + '/', base + file], [base + file, base + file],
-]));
+const articleSlugs = ['ai-roleplay', 'story-memory', 'character-agency', 'story-builder', 'cost', 'models', 'privacy'];
+const informationPages = [
+  { path: 'about/', file: 'info/about.html', index: 'about/index.html' },
+  { path: 'privacy', file: 'info/privacy.html' },
+  { path: 'terms', file: 'info/terms.html' },
+  ...articleSlugs.map(slug => ({
+    path: `about/${slug}/`, file: `info/articles/${slug}.html`, index: `about/${slug}/index.html`,
+  })),
+];
+const informationRoutes = new Map<string, typeof informationPages[number]>();
+const directoryRedirects = new Map<string, string>();
+for (const page of informationPages) {
+  const { path, file, index } = page;
+  const alternate = index ? path.slice(0, -1) : path + '/';
+  for (const alias of [path, alternate, file]) informationRoutes.set(base + alias, page);
+  if (index) {
+    informationRoutes.set(base + index, page);
+    directoryRedirects.set(base + alternate, base + path);
+  }
+}
+const offlineInformationRoutes = [...informationRoutes].map(([path, { file }]) => [path, base + file]);
 const publicShell = [
   'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'info/info.css',
   ...informationPages.map(({ file }) => file),
 ];
 const readPublic = (name: string) => readFileSync(new URL('public/' + name, import.meta.url), 'utf8');
-const scopeInformationLinks = (html: string) => env.beta ? html.replaceAll('href="/', 'href="/beta/') : html;
+
+function scopeCss(css: string) {
+  return env.beta ? css.replace(/(url\(\s*["']?)\/(?!\/|beta(?:\/|[?#)]|$))/g, `$1${base}`) : css;
+}
+
+function renderInformationPage(html: string, path: string) {
+  if (!env.beta) return withCanonical(html, base + path, origin);
+  const scoped = html
+    .replace(/(\s(?:href|src)=["'])\/(?!\/|beta(?:\/|[?#"']|$))/g, `$1${base}`)
+    .replace(/(\ssrcset=)(["'])(.*?)\2/gs, (_all, attribute, quote, sources: string) =>
+      attribute + quote + sources.replace(/(^|,\s*)\/(?!\/|beta(?:\/|[?#,\s]|$))/g, `$1${base}`) + quote);
+  return scopeCss(scoped).replace('</head>', '  <meta name="robots" content="noindex">\n</head>');
+}
+
+function informationRequest(req: IncomingMessage, res: ServerResponse) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return;
+  const url = req.url ?? '';
+  const path = url.split('?')[0];
+  const redirect = directoryRedirects.get(path);
+  if (env.beta && (path === '/beta' || path.startsWith(base))) res.setHeader('X-Robots-Tag', 'noindex');
+  if (redirect) {
+    res.statusCode = 301;
+    res.setHeader('Location', redirect + url.slice(path.length));
+    res.end();
+    return;
+  }
+  return informationRoutes.get(path);
+}
 
 function canonicalOrigin(value?: string) {
   if (!value) return undefined;
@@ -65,16 +108,23 @@ export default defineConfig(({ command }) => ({
     },
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
-        const file = informationRoutes.get(req.url?.split('?')[0] ?? '');
-        if (!file || (req.method !== 'GET' && req.method !== 'HEAD')) return next();
+        const page = informationRequest(req, res);
+        if (res.writableEnded) return;
+        if (!page) return next();
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
-        res.end(scopeInformationLinks(readPublic(file.slice(base.length))));
+        res.end(renderInformationPage(readPublic(page.file), page.path));
+      });
+      server.middlewares.use((req, res, next) => {
+        if (!env.beta || req.url?.split('?')[0] !== base + 'info/info.css') return next();
+        res.setHeader('Content-Type', 'text/css; charset=utf-8');
+        res.end(scopeCss(readPublic('info/info.css')));
       });
     },
     configurePreviewServer(server) {
-      server.middlewares.use((req, _res, next) => {
-        req.url = informationRoutes.get(req.url?.split('?')[0] ?? '') ?? req.url;
-        next();
+      server.middlewares.use((req, res, next) => {
+        const page = informationRequest(req, res);
+        if (page) req.url = base + page.file;
+        if (!res.writableEnded) next();
       });
     },
     transformIndexHtml(html) {
@@ -83,8 +133,12 @@ export default defineConfig(({ command }) => ({
     generateBundle(_options, bundle) {
       const bundleNames = Object.keys(bundle).sort();
       const files = ['index.html', ...publicShell, ...bundleNames].map(name => base + name);
-      const version = createHash('sha256').update(bundleNames.join('\n')).update(origin ?? '');
-      for (const file of ['index.html', ...publicShell.map(name => 'public/' + name)]) {
+      const renderedPages = informationPages.map(page => ({ ...page, html: renderInformationPage(readPublic(page.file), page.path) }));
+      const infoCss = scopeCss(readPublic('info/info.css'));
+      const version = createHash('sha256').update(bundleNames.join('\n')).update(origin ?? '')
+        .update(JSON.stringify(offlineInformationRoutes)).update(infoCss);
+      for (const { html } of renderedPages) version.update(html);
+      for (const file of ['index.html', ...publicShell.filter(name => !name.startsWith('info/')).map(name => 'public/' + name)]) {
         version.update(readFileSync(new URL(file, import.meta.url)));
       }
       const cache = cachePrefix + version.digest('hex');
@@ -95,13 +149,16 @@ export default defineConfig(({ command }) => ({
       this.emitFile({ type: 'asset', fileName: 'manifest.webmanifest', source: JSON.stringify(manifest, null, 2) });
       if (env.beta) this.emitFile({ type: 'asset', fileName: '404.html',
         source: '<!doctype html><html lang="en"><meta charset="utf-8"><title>File unavailable</title><h1>File unavailable</h1><p>Reload the app online to retrieve its current files.</p></html>' });
-      for (const { path, file } of informationPages) {
-        this.emitFile({ type: 'asset', fileName: file, source: withCanonical(scopeInformationLinks(readPublic(file)), path, origin) });
+      if (env.beta) this.emitFile({ type: 'asset', fileName: 'sitemap.xml', source: '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"/>\n' });
+      this.emitFile({ type: 'asset', fileName: 'info/info.css', source: infoCss });
+      for (const { file, index, html } of renderedPages) {
+        this.emitFile({ type: 'asset', fileName: file, source: html });
+        if (index) this.emitFile({ type: 'asset', fileName: index, source: html });
       }
       this.emitFile({ type: 'asset', fileName: 'sw.js', source: `
 const cacheName = ${JSON.stringify(cache)};
 const shell = ${JSON.stringify(files)};
-const informationRoutes = new Map(${JSON.stringify([...informationRoutes])});
+const informationRoutes = new Map(${JSON.stringify(offlineInformationRoutes)});
 self.addEventListener('install', event => event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(shell))));
 self.addEventListener('activate', event => event.waitUntil(caches.keys().then(keys =>
   Promise.all(keys.filter(key => key.startsWith(${JSON.stringify(cachePrefix)}) && key !== cacheName).map(key => caches.delete(key))))));

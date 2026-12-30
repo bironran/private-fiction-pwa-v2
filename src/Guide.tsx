@@ -1,5 +1,6 @@
 import { BackgroundGuide, type BackgroundHelp } from './BackgroundGuide';
 import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { AboutLink, type ArticleSlug } from './AboutLink';
 import { AIConnection, useAIConnection } from './AIConnection';
 import { reasoningRecommendation } from './providerConfig';
 import { DriveConnection } from './DriveConnection';
@@ -19,6 +20,13 @@ const setupTopics = [
   { page: 'ai', label: 'Connect an AI provider', icon: 'key' },
   { page: 'drive', label: 'Google Drive and backups', icon: 'cloud' },
 ] as const;
+const chapterArticles: Partial<Record<typeof chapters[number]['id'], { slug: ArticleSlug; title: string }>> = {
+  coauthor: { slug: 'ai-roleplay', title: 'Private AI roleplay without a subscription' },
+  ideas: { slug: 'story-memory', title: 'How story memory works' },
+  foundation: { slug: 'story-memory', title: 'How story memory works' },
+  pov: { slug: 'character-agency', title: 'Keeping control of your character' },
+  generators: { slug: 'story-builder', title: 'Planning stories and creating characters' },
+};
 const overview = [
   { title: 'Connect your AI', text: 'Enable AI-assisted writing and brainstorming.', icon: 'key' },
   { title: 'Connect Google Drive', text: 'Keep your encrypted vault synchronized. Optional.', icon: 'cloud' },
@@ -64,6 +72,7 @@ function GuideReading({ page, go, setup, scrollToTop }: {
     scrollToTop();
   }} />;
   const chapter = chapters[page];
+  const article = chapterArticles[chapter.id];
   const video = showcaseVideos.find(video => video.guideDestination === chapter.id);
   const videoCard = video && <ShowcaseVideoCard key={video.concept} video={video} />;
   return <>
@@ -75,6 +84,7 @@ function GuideReading({ page, go, setup, scrollToTop }: {
       <DemoLink className="guide-link" demo="story-builder">Try it · Start with background</DemoLink>
     </div>}
     {chapter.id !== 'generators' && videoCard}
+    {article && <p><AboutLink article={article.slug}>{article.title}</AboutLink></p>}
   </>;
 }
 
@@ -212,6 +222,8 @@ export function Guide({ entry, session, close }: { entry: GuideEntry; session: S
       {page === 'ai' && <>
         <p>Connect one AI provider from your own account. Choose Venice, OpenRouter, Hugging Face, NanoGPT, Hypercove or a Custom endpoint.</p>
         <p>For a named provider, choose from its recommended models or enter an exact Model ID. For a Custom endpoint, enter the ID from your endpoint’s catalog.</p>
+        <p className="guide-note"><AboutLink article="cost">How much does AI writing cost?</AboutLink>{' · '}
+          <AboutLink article="models">Choosing an AI model</AboutLink></p>
         {!canEdit && <p className="muted">Open the editable tab to change or test the connection.</p>}
         <form id={formId} onSubmit={event => { event.preventDefault(); void saveAI(); }}>
           <AIConnection connection={connection} showHelp disabled={!canEdit || saving} />
@@ -229,6 +241,7 @@ export function Guide({ entry, session, close }: { entry: GuideEntry; session: S
         {!canEdit && <p className="muted">Open the editable tab to connect Google Drive.</p>}
         <DriveConnection session={session} guide />
         <p className="guide-note">Keep your vault passphrase and a separate encrypted backup. Manage sync and backups in <strong>Settings → Drive &amp; data</strong>.</p>
+        <p><AboutLink article="privacy">How your stories stay private</AboutLink></p>
       </>}
     </div>
     <footer className="guide-footer">

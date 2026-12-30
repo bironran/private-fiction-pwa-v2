@@ -15,7 +15,7 @@
 
 - Story Builder generates fresh Foundation and Opening proposals using planning discussion, the writing agreement and reference material. The setup request omits the saved drafts and earlier setup exchanges. Ordinary Brainstorm still supports targeted edits, and each new proposal has its own review.
 
-- The public shell and three information pages have distinct titles and descriptions. Builds with a configured site origin embed canonical URLs for the homepage and the three clean information paths. The clean paths and existing HTML aliases use the same precached pages offline. See the [self-hosting guide](deploy/README.md) for the origin setting and route mappings.
+- About links to seven static articles with examples, local visuals and handoffs to the Guide and prepared demos. Discover, Guide and provider onboarding offer contextual links. The article text and CSS are precached under each channel. Builds with a configured stable origin give the homepage, hub, articles and legal pages distinct canonical URLs. See the [self-hosting guide](deploy/README.md) for the route mappings and origin setting.
 
 - Gemma 4 31B Instruct receives vocabulary guidance in creative requests across prompt versions. It asks for specific descriptions where the model tended to reach for figurative “clinical” or “clinically,” while honoring exact author wording, quotations and medical usage. The resolved model selects the guidance during prompt construction, so estimates and dispatch include the same text.
 

@@ -1,5 +1,6 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { AboutLink } from './AboutLink';
 import { DemoLink } from './DemoLink';
 import { RedditLink } from './RedditLink';
 import { showcaseChannelUrl, showcasePlayerOrigin, showcaseVideos, type ShowcaseVideo } from './showcaseVideos';
@@ -34,8 +35,8 @@ function VideoPlayer({ video, close }: { video: ShowcaseVideo; close: () => void
   </Dialog>;
 }
 
-export function ShowcaseVideoCard({ video, variant = 'compact', disclosureId, welcome = false }: {
-  video: ShowcaseVideo; variant?: 'feature' | 'gallery' | 'compact'; disclosureId?: string; welcome?: boolean;
+export function ShowcaseVideoCard({ video, variant = 'compact', disclosureId, welcome = false, reading }: {
+  video: ShowcaseVideo; variant?: 'feature' | 'gallery' | 'compact'; disclosureId?: string; welcome?: boolean; reading?: ReactNode;
 }) {
   const [playing, setPlaying] = useState(false);
   const noteId = useId();
@@ -59,6 +60,7 @@ export function ShowcaseVideoCard({ video, variant = 'compact', disclosureId, we
         {!disclosureId && <small id={noteId}>{disclosure}</small>}
       </span>
     </button>
+    {reading && <p className="showcase-reading-link">{reading}</p>}
     {playing && createPortal(<VideoPlayer video={video} close={() => setPlaying(false)} />, document.body)}
   </article>;
 }
@@ -79,6 +81,7 @@ export function Showcase({ startLabel, start, inDialog = false }: ShowcaseAction
         <button type="button" className="primary" onClick={start}>{startLabel}</button>
         <a href={showcaseChannelUrl} target="_blank" rel="noopener noreferrer">Visit our YouTube channel <span aria-hidden="true">↗</span></a>
         <RedditLink />
+        <AboutLink>About Private Fiction</AboutLink>
       </div>
     </header>
     <section className="showcase-demos" aria-labelledby={noteId + '-demos'}>
@@ -103,9 +106,12 @@ export function Showcase({ startLabel, start, inDialog = false }: ShowcaseAction
       </div>
     </section>
     <small className="showcase-disclosure" id={noteId}>{disclosure}</small>
-    <ShowcaseVideoCard video={intro} variant="feature" disclosureId={noteId} />
+    <ShowcaseVideoCard video={intro} variant="feature" disclosureId={noteId}
+      reading={<AboutLink article="character-agency">Keeping control of your character</AboutLink>} />
     <div className="showcase-gallery">
-      {more.map(video => <ShowcaseVideoCard key={video.concept} video={video} variant="gallery" disclosureId={noteId} />)}
+      {more.map(video => <ShowcaseVideoCard key={video.concept} video={video} variant="gallery" disclosureId={noteId}
+        reading={video.concept === 'situations' ? <AboutLink article="story-memory">How story memory works</AboutLink> :
+          video.concept === 'story-builder' ? <AboutLink article="story-builder">Planning stories and creating characters</AboutLink> : undefined} />)}
     </div>
   </section>;
 }
