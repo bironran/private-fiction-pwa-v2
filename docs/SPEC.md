@@ -84,6 +84,8 @@ Both light and dark themes are mandatory, with equivalent controls, readable pro
 
 The public entry screen offers five short films before vault creation, unlock, provider setup or Google authorization. Writing leads, followed by Ideas and situations, Brainstorm, Story Builder and Story Builder with Background. The entry screen leads directly to vault creation or restore, and returning writers can unlock from the usual form or open discovery separately. Onboarding offers the optional Writing introduction before the AI setup step. The Guide places one contextual film in each of Meet your Coauthor, Ideas and situations, Brainstorm, Foundation and memory, and Story Builder. The written Guide and setup work offline, with all their existing controls available even when playback fails. Closing a film restores focus and reading position. Watching has no effect on configuration, story state, inference or sync.
 
+About is the public reading hub for seven short articles on private AI roleplay, story memory, character agency, Story Builder, cost, model choice and privacy. Visitors can read the examples or open a prepared demo before creating a vault. Discover, provider setup and matching Guide chapters link to the articles without interrupting writing. The Guide and the article text remain available offline after the app shell is installed. The Privacy Policy remains the authoritative description of data handling.
+
 <a id="s02"></a>
 ## S02 — Main writing: the everyday loop
 

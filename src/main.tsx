@@ -242,7 +242,7 @@ function VaultGate() {
     </main>
     <footer className="gate-footer">
       <nav aria-label="Private Fiction information">
-        <a href={environment.base + 'about'}>About</a>
+        <a href={environment.base + 'about/'}>About</a>
         <a href={environment.base + 'privacy'}>Privacy Policy</a>
         <a href={environment.base + 'terms'}>Terms of Usage</a>
       </nav>

@@ -19,3 +19,107 @@ nav {
 code {
   overflow-wrap: anywhere;
 }
+
+a {
+  overflow-wrap: anywhere;
+  text-underline-offset: 0.16em;
+}
+
+a:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+
+.article-index {
+  padding-inline-start: 1.2rem;
+}
+
+.article-index li + li {
+  margin-block-start: 0.7rem;
+}
+
+.article-index a {
+  display: inline-block;
+  padding-block: 0.2rem;
+  font-weight: 650;
+}
+
+.article-index p {
+  margin: 0;
+}
+
+.info-article h1 {
+  font: 400 clamp(2rem, 5vw, 3.25rem)/1.12 Georgia, serif;
+  text-wrap: balance;
+  margin-block: 1.2em 0.5em;
+}
+
+.info-article h2 {
+  font-size: 1.25rem;
+  line-height: 1.35;
+  margin-block: 1.8em 0.5em;
+}
+
+.article-summary {
+  font-size: 1.125rem;
+  font-weight: 550;
+}
+
+.info-article figure,
+.info-article blockquote {
+  margin: 1.5rem 0;
+}
+
+.info-article blockquote {
+  border-inline-start: 3px solid;
+  padding-inline-start: 1rem;
+  font-family: Georgia, serif;
+}
+
+.info-article figure img {
+  display: block;
+  max-inline-size: 100%;
+  block-size: auto;
+  border-radius: 0.35rem;
+}
+
+.info-article figcaption {
+  font-size: 0.875rem;
+  margin-block-start: 0.5rem;
+}
+
+.info-article table {
+  width: 100%;
+  border-collapse: collapse;
+  overflow-wrap: anywhere;
+}
+
+.info-article caption {
+  text-align: start;
+  font-weight: 600;
+  padding-block-end: 0.35rem;
+}
+
+.info-article th,
+.info-article td {
+  padding: 0.4rem clamp(0.2rem, 1.5vw, 0.7rem);
+  border-block-end: 1px solid GrayText;
+  text-align: start;
+  vertical-align: top;
+}
+
+.memory-example th:first-child {
+  width: 36%;
+}
+
+.memory-example td:first-of-type {
+  hyphens: auto;
+}
+
+.article-cta {
+  display: inline-block;
+  padding: 0.6rem 0.85rem;
+  border: 1px solid currentColor;
+  border-radius: 0.35rem;
+  font-weight: 650;
+}

@@ -37,9 +37,10 @@ test('front-page information links open the public pages offline', async ({ page
     ['terms', 'Terms of Usage', 'Terms of Service'],
   ]) {
     const footerLink = page.getByRole('contentinfo').getByRole('link', { name: link, exact: true });
-    await expect(footerLink).toHaveAttribute('href', '/' + path);
+    const cleanPath = '/' + path + (path === 'about' ? '/' : '');
+    await expect(footerLink).toHaveAttribute('href', cleanPath);
     await footerLink.click();
-    await expect(page).toHaveURL(new RegExp(`/${path}$`));
+    await expect(page).toHaveURL(new RegExp(`${cleanPath}$`));
     await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
     await page.goto(`/${path}/?fixture=1#section`);
     await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();

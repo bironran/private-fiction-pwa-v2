@@ -41,6 +41,41 @@ async function newEntry(page: Page, title: string, kind = 'story') {
   await expect(page.getByLabel(kind === 'story' ? 'Story draft' : 'Brainstorm draft')).toBeVisible();
 }
 
+test('provider reading opens separately and keeps unsubmitted connection fields', async ({ page, context }) => {
+  const external: string[] = [];
+  await context.route(/https?:\/\/(?!127\.0\.0\.1:4197)/, route => {
+    external.push(route.request().url());
+    return route.abort();
+  });
+  await page.setViewportSize({ width: 320, height: 568 });
+  await createVault(page);
+  await press(page, 'Get started');
+  const provider = page.getByLabel('Provider', { exact: true });
+  const model = page.getByLabel('Model ID');
+  const key = page.getByLabel('API key', { exact: true });
+  await provider.selectOption('openrouter');
+  await model.fill('synthetic/test-model');
+  await key.fill('synthetic-unsaved-key');
+  for (const [label, slug] of [['How much does AI writing cost?', 'cost'], ['Choosing an AI model', 'models']]) {
+    const link = gettingStarted(page).getByRole('link', { name: `${label} (opens in a new tab)`, exact: true });
+    await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(await link.evaluate(node => node.closest('form'))).toBeNull();
+    await link.focus();
+    const opened = page.waitForEvent('popup');
+    await link.press('Enter');
+    const article = await opened;
+    await expect(article).toHaveURL(new RegExp(`/about/${slug}/$`));
+    expect(await article.evaluate(() => [document.referrer, window.opener])).toEqual(['', null]);
+    await article.close();
+    await page.bringToFront();
+    await expect(link).toBeFocused();
+    await expect(provider).toHaveValue('openrouter');
+    await expect(model).toHaveValue('synthetic/test-model');
+    await expect(key).toHaveValue('synthetic-unsaved-key');
+  }
+  expect(external).toEqual([]);
+});
+
 test('the preview presents the situation choices and parcel example offline', async ({ page, context }, testInfo) => {
   await context.route(/https?:\/\/(?!127\.0\.0\.1:4197)/, route => route.abort());
   await page.goto('/');
@@ -55,6 +90,7 @@ test('the preview presents the situation choices and parcel example offline', as
       await trigger.press('Enter');
       await preview.getByRole('button', { name: chapter, exact: true }).press('Enter');
       await expect(preview.getByRole('heading', { name: chapter })).toBeFocused();
+      await expect(preview.getByRole('link', { name: /How story memory works/ })).toHaveAttribute('href', '/about/story-memory/');
       const list = preview.getByRole('list').filter({ hasText: 'When the situation changes' });
       await expect(list.getByRole('listitem')).toHaveCount(6);
       await expect(list.getByText('Upcoming situation… → Describe when', { exact: true })).toBeVisible();

@@ -4,12 +4,33 @@
     <loc>https://private-fiction.top/</loc>
   </url>
   <url>
-    <loc>https://private-fiction.top/about</loc>
+    <loc>https://private-fiction.top/about/</loc>
   </url>
   <url>
     <loc>https://private-fiction.top/privacy</loc>
   </url>
   <url>
     <loc>https://private-fiction.top/terms</loc>
+  </url>
+  <url>
+    <loc>https://private-fiction.top/about/ai-roleplay/</loc>
+  </url>
+  <url>
+    <loc>https://private-fiction.top/about/story-memory/</loc>
+  </url>
+  <url>
+    <loc>https://private-fiction.top/about/character-agency/</loc>
+  </url>
+  <url>
+    <loc>https://private-fiction.top/about/story-builder/</loc>
+  </url>
+  <url>
+    <loc>https://private-fiction.top/about/cost/</loc>
+  </url>
+  <url>
+    <loc>https://private-fiction.top/about/models/</loc>
+  </url>
+  <url>
+    <loc>https://private-fiction.top/about/privacy/</loc>
   </url>
 </urlset>

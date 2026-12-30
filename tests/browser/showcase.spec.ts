@@ -70,6 +70,8 @@ async function checkBuilderChapter(page: Page) {
   await expect(reading).toContainText('Save passage');
   await expect(reading).toContainText('Jump to character sketch');
   await expect(reading.getByRole('button', { name: /^Play / })).toHaveCount(1);
+  await expect(reading.getByRole('link', { name: /Planning stories and creating characters/ }))
+    .toHaveAttribute('href', '/about/story-builder/');
 }
 
 test('public showcase opens only the selected video under the Hosting policy', async ({ page, context }, testInfo) => {
@@ -84,6 +86,14 @@ test('public showcase opens only the selected video under the Hosting policy', a
   await page.emulateMedia({ colorScheme: 'light' });
   await page.goto('/discover-test?private-path-fixture=1');
   const showcase = page.getByRole('region', { name: 'Discover Private Fiction' });
+  for (const [label, path] of [
+    ['About Private Fiction', '/about/'], ['Keeping control of your character', '/about/character-agency/'],
+    ['How story memory works', '/about/story-memory/'], ['Planning stories and creating characters', '/about/story-builder/'],
+  ]) {
+    const link = showcase.getByRole('link', { name: `${label} (opens in a new tab)`, exact: true });
+    await expect(link).toHaveAttribute('href', path);
+    await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  }
   const filmButtons = showcase.getByRole('button', { name: /^Play / });
   await expect(filmButtons).toHaveCount(films.length);
   for (const [index, [name]] of films.entries()) {
