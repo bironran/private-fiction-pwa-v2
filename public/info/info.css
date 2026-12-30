@@ -108,12 +108,13 @@ a:focus-visible {
   vertical-align: top;
 }
 
-.memory-example th:first-child {
-  width: 36%;
+.detail-table th[scope="row"] {
+  min-inline-size: 7rem;
 }
 
-.memory-example td:first-of-type {
-  hyphens: auto;
+.cost-table td:last-child {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .article-cta {
