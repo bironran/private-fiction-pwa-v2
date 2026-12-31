@@ -1236,6 +1236,9 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
 .empty-shelf { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 .connection-recovery[open], .connection-recovery form { display: flex; flex-direction: column; min-height: 0; }
+:root[data-keyboard="open"] :is(.connection-recovery, .new-source-dialog, .passage-dialog)[open] {
+  position: fixed; inset: var(--available-top, 0px) 0 auto; margin: 8px auto 0;
+}
 .connection-recovery { padding-bottom: 12px; }
 .connection-recovery .dialog-heading, .connection-footer { flex: none; }
 .connection-fields { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 2px 3px; }

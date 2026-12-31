@@ -70,12 +70,13 @@ export function useViewport() {
         // Mobile browsers can pan the visual viewport while keeping the layout viewport fixed.
         root.style.setProperty('--available-height', `${height}px`);
         root.style.setProperty('--available-top', `${viewport?.offsetTop ?? 0}px`);
-        const guide = editing && focus.closest<HTMLElement>('.guide-content, .background-sheet-body');
-        if (guide) {
+        const scroller = editing && focus.closest<HTMLElement>(
+          '.guide-content, .background-sheet-body, .connection-fields, .new-source-dialog, .passage-dialog');
+        if (scroller) {
           const field = focus.getBoundingClientRect();
-          const visible = guide.getBoundingClientRect();
-          if (field.bottom > visible.bottom - 8) guide.scrollTop += field.bottom - visible.bottom + 8;
-          else if (field.top < visible.top + 8) guide.scrollTop += field.top - visible.top - 8;
+          const visible = scroller.getBoundingClientRect();
+          if (field.bottom > visible.bottom - 8) scroller.scrollTop += field.bottom - visible.bottom + 8;
+          else if (field.top < visible.top + 8) scroller.scrollTop += field.top - visible.top - 8;
         }
       } else {
         root.style.removeProperty('--available-height');

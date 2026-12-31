@@ -406,6 +406,28 @@ test.describe('first-use regressions', () => {
       await button(form, 'Cancel').tap();
       await expect(view.attempt).toBeInViewport({ ratio: 1 });
     }
+    await page.setViewportSize({ width: 390, height: 844 });
+    await button(notice(page), 'Connect AI').tap();
+    const form = dialog(page, 'Connect AI');
+    const key = form.getByLabel('API key', { exact: true });
+    await expect(key).toBeFocused();
+    for (const top of [0, 78]) {
+      await page.evaluate(offsetTop => {
+        const viewport = window.visualViewport!;
+        Object.defineProperties(viewport, {
+          height: { value: 460, configurable: true }, offsetTop: { value: offsetTop, configurable: true },
+        });
+        viewport.dispatchEvent(new Event('resize'));
+      }, top);
+      await expect(page.locator('html')).toHaveAttribute('data-keyboard', 'open');
+      for (const control of [key, button(form, 'Save connection'), button(form, 'Cancel')]) {
+        await expect.poll(async () => {
+          const { y, height } = (await control.boundingBox())!;
+          return y >= top && y + height <= top + 460;
+        }).toBe(true);
+      }
+    }
+    await button(form, 'Cancel').tap();
     expect(mock.calls).toEqual([]);
     expect(mock.blocked).toEqual([]);
   });
