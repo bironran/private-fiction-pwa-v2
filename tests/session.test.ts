@@ -4683,3 +4683,144 @@ test('Hypercove retains its selected key through reopen and counts a streamed at
     await reopenedSession.lock();
   } finally { await session.lock(); local.db.close(); }
 });
+
+test.each([
+  ['write', 'I closed the shutter.', 'write'],
+  ['instruct', 'Hold the scene in the attic.', 'instruct'],
+  ['write', '', 'continue'],
+] as const)('combined %s saves the Next reply receipt before Narrative (%s)', async (mode, input, effectiveMode) => {
+  const calls: Parameters<Completion>[0][] = [];
+  const { local, session } = await story(async options => {
+    calls.push(options);
+    return options.task === 'narrative' ? 'A floorboard creaked.' : emptyPost;
+  }, true);
+  const discussion = 'For the next turn only: Leave the landing empty. Let her call “Wait.”';
+  const direction = 'Leave the landing empty. Let her call “Wait.”';
+  try {
+    await session.appendPassage('A moth settled on the sill.');
+    session.mode(mode);
+    session.draft('story', input);
+    session.draft('writing', discussion);
+    expect(session.requestEstimate()?.rows.some(row => row.label === 'Next-reply guidance')).toBe(true);
+    await session.sendNarrative();
+    expect(calls.filter(call => call.task === 'discuss')).toHaveLength(0);
+    const [first] = calls.filter(call => call.task === 'narrative');
+    expect(JSON.parse(first.messages[1].content)).toMatchObject({
+      currentAuthorContribution: input, mode: effectiveMode, currentDiscussion: discussion, nextReply: [direction],
+    });
+    const saved = session.snapshot.source!;
+    const author = saved.writing.find(row => row.kind === 'author');
+    const turn = saved.turns.at(-1);
+    expect(author?.text).toBe(discussion);
+    expect(turn?.discussion).toBe(author?.id);
+    expect(saved.directions).toEqual([{ id: author?.id, text: direction, consumed: turn?.version }]);
+    await session.sendNarrative();
+    const packets = calls.filter(call => call.task === 'narrative').map(call => JSON.parse(call.messages[1].content));
+    expect(packets.map(packet => packet.nextReply)).toEqual([[direction], []]);
+  } finally { await session.lock(); local.db.close(); }
+});
+
+test('a standalone Next reply direction survives cancellation, failed publication and reopening', async () => {
+  const discussion = 'For the next reply only — wait at the landing.';
+  const direction = 'wait at the landing.';
+  const packets: string[][] = [];
+  let failure: 'reject' | 'cancel' | 'save' | undefined;
+  let cancel: () => void;
+  const complete: Completion = async ({ task, messages, onText }) => {
+    if (task === 'situation-marker') return '{"sceneCuts":[]}';
+    if (task !== 'narrative') return emptyPost;
+    packets.push(JSON.parse(messages[1].content).nextReply);
+    if (failure === 'reject') throw new Error('Rejected before publication');
+    if (failure === 'cancel') {
+      onText?.('An interrupted fragment.');
+      cancel();
+    }
+    return 'The light swung on its chain.';
+  };
+  const { session, local, repo, scope } = await story(complete, true);
+  let active = session;
+  async function reopen() {
+    await active.lock();
+    const reopened = await Repository.unlock(local, 'synthetic writing test');
+    active = new Session(reopened, await reopened.globals(), await reopened.read<Activity>(activityKey), complete);
+    await active.open(active.snapshot.globals.entries.find(entry => entry.id === scope));
+  }
+  try {
+    await session.appendPassage('The corridor was empty.');
+    await session.discuss('writing', undefined, undefined, discussion);
+    const pending = session.snapshot.source!.directions[0];
+    expect(pending).toMatchObject({ text: direction });
+    expect(pending.consumed).toBeUndefined();
+    expect(session.snapshot.source!.writing.find(row => row.id === pending.id)?.text).toBe(discussion);
+    await reopen();
+    expect(active.snapshot.source!.directions).toEqual([pending]);
+
+    await active.create('A different story', 'story');
+    await active.sendNarrative();
+    await active.open(active.snapshot.globals.entries.find(entry => entry.id === scope));
+    expect(active.snapshot.source!.directions).toEqual([pending]);
+    cancel = () => active.cancel();
+    for (const fail of ['reject', 'cancel', 'save'] as const) {
+      failure = fail;
+      const commit = local.commit.bind(local);
+      const spy = fail !== 'save' ? undefined : vi.spyOn(local, 'commit').mockImplementation(async (...args) => {
+        if (args[0].some(([key]) => key === sourceKey(scope))) throw new DOMException('Synthetic save failure', 'QuotaExceededError');
+        return commit(...args);
+      });
+      try { await active.sendNarrative(); }
+      finally { spy?.mockRestore(); }
+      expect(active.snapshot.source!.turns).toHaveLength(1);
+      expect(active.snapshot.source!.directions).toEqual([pending]);
+    }
+    failure = undefined;
+    await active.sendNarrative();
+    const used = active.snapshot.source!.turns.at(-1)!;
+    expect(active.snapshot.source!.directions[0].consumed).toBe(used.version);
+    await reopen();
+    expect(active.snapshot.source!.directions[0].consumed).toBe(used.version);
+    active.mode('revise');
+    active.draftRevision('Keep the light on.');
+    await active.sendRevision('edit');
+    active.draftRevision('');
+    await active.sendRevision('retry');
+    expect(active.snapshot.source!.turns.at(-1)?.id).toBe(used.id);
+    expect(active.snapshot.source!.directions[0].consumed).toBe(active.snapshot.source!.turns.at(-1)?.version);
+    active.mode('write');
+    await active.sendNarrative();
+    expect(packets).toEqual([[], [direction], [direction], [direction], [direction], [direction], [direction], []]);
+    expect(active.snapshot.source!.foundation).toBe('');
+    expect(active.snapshot.source!.ideas).toEqual([]);
+  } finally { await active.lock(); repo.clear(); local.db.close(); }
+});
+
+test('Remove and recover preserve an unused Next reply while Director expires on its own schedule', async () => {
+  const packets: Record<string, unknown>[] = [];
+  const { local, session } = await story(async ({ task, messages }) => {
+    if (task === 'discuss') return '{"reply":"I can work with that.","ideas":[],"changes":[]}';
+    if (task !== 'narrative') return emptyPost;
+    packets.push(JSON.parse(messages[1].content));
+    return 'The handbell rang.';
+  }, true);
+  try {
+    await session.appendPassage('The dock was still.');
+    const stale = session.removalPreview()!;
+    await session.discuss('writing', undefined, undefined, 'For the next reply only, let go of the rope.');
+    expect(await session.removeLatestTurn(stale)).toBe(false);
+    const unused = session.snapshot.source!.directions[0];
+    expect(await session.removeLatestTurn(session.removalPreview()!)).toBe(true);
+    expect(session.snapshot.source!.directions).toEqual([]);
+    await session.restoreRemovedTurn();
+    expect(session.snapshot.source!.directions).toEqual([unused]);
+    expect(await session.removeLatestTurn(session.removalPreview()!)).toBe(true);
+    expect(session.snapshot.source!.directions).toEqual([]);
+    expect(packets).toEqual([]);
+    await session.appendPassage('The dock was quiet.');
+
+    const director = 'Let the pauses do the work.';
+    await session.updateIdea({ id: id(), text: director, role: 'director', state: 'now', duration: 'few-turns', updated: Date.now() });
+    await session.discuss('writing', undefined, undefined, 'For the next reply only, keep the boat moored.');
+    for (let turn = 0; turn < 4; turn++) await session.sendNarrative();
+    expect(packets.map(p => p.nextReply)).toEqual([['keep the boat moored.'], [], [], []]);
+    expect(packets.map(p => p.directorInstructions)).toEqual([[director], [director], [director], undefined]);
+  } finally { await session.lock(); local.db.close(); }
+});

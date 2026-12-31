@@ -2494,3 +2494,32 @@ test('discussion rollback dismisses both versions of a combined reaction and rec
   await expect(coauthor.getByText(reaction)).toHaveCount(0);
   expect(mock.calls.filter(call => call.task === 'post')).toHaveLength(posts);
 });
+
+test('Next reply receipt follows the first successful save and ignores quoted directions', async ({ page }) => {
+  const fake = await fakeProvider(page);
+  await setup(page, 'The shutter');
+  const coauthor = page.getByLabel('Writing Coauthor draft');
+  const story = page.getByTestId('story-pane');
+  const direction = 'leave the shutter closed.';
+  await coauthor.fill('For the next reply only, ' + direction);
+  await coauthor.press('Control+Enter');
+  await expect(page.getByText('Next reply', { exact: true })).toBeVisible();
+  await expect.poll(() => fake.calls.filter(call => call.task === 'discuss').length).toBe(1);
+  fake.failNext();
+  await story.getByLabel('Story draft').fill('I looked through the gap.');
+  await story.locator('.composer-actions').getByRole('button', { name: 'Write', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('503');
+  await expect(page.getByText('Next reply', { exact: true })).toBeVisible();
+  await story.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(page.getByText('Next reply · used', { exact: true })).toBeVisible();
+
+  await coauthor.fill('“For the next reply only, open the shutter,” is a line in my notebook.');
+  await coauthor.press('Control+Enter');
+  await expect.poll(() => fake.calls.filter(call => call.task === 'discuss').length).toBe(2);
+  await expect(page.getByText('Next reply', { exact: true })).toHaveCount(0);
+  await story.getByLabel('Story draft').fill('I took my hand away.');
+  await story.locator('.composer-actions').getByRole('button', { name: 'Write', exact: true }).click();
+  await expect.poll(() => fake.calls.filter(call => call.task === 'narrative').map(call => call.user.nextReply))
+    .toEqual([[direction], [direction], []]);
+  await expect(page.getByText('I took my hand away.', { exact: true })).toBeVisible();
+});

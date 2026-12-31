@@ -46,7 +46,8 @@ export const ideaScopes = {
 export type IdeaType = keyof typeof ideaScopes;
 
 export const id = () => crypto.randomUUID();
-export const oneTurnDirection = (text: string) => text.match(/^(?:for|on) (?:the )?next (?:reply|turn)[,:]\s+(.+)$/is)?.[1]?.trim();
+export const oneTurnDirection = (text: string) =>
+  text.trim().match(/^(?:for|on) (?:the )?next (?:reply|turn)(?:\s+only)?(?:[,:]|\s*—)\s+(.+)$/is)?.[1]?.trim();
 export const latest = <T>(items: T[]) => items.at(-1);
 export const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
 

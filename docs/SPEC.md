@@ -133,7 +133,7 @@ An **Edit** uses the current reply as the reference for a request such as “kee
 
 ### One-turn direction without OOC
 
-A direct request such as “For the next reply, slow down and stay with her reaction” belongs in Coauthor. A visible scoped receipt shows “Next reply.” It is consumed only by a successful matching narrative save—not by a failed attempt or a request that was cancelled before publication. Longer-lived guidance belongs in Memory or an active idea.
+A direct request such as “For the next reply only, slow down and stay with her reaction” belongs in Coauthor. An anchored “for the next reply” or “for the next turn” can include “only” before the separator. The discussion keeps the full wording. A visible scoped receipt shows “Next reply.” It is consumed only by a successful matching narrative save—not by a failed attempt or a request that was cancelled before publication. Longer-lived guidance belongs in Memory or an active idea.
 
 ### Situation boundaries
 
