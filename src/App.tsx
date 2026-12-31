@@ -21,6 +21,7 @@ import { DiscussionSummaryReview, PreparationDetail, QuickStorySetup, ReviewStor
 import { useViewport } from './ui';
 
 type Overlay = { panel?: Panel; parents: Panel[]; scope?: string };
+type PanelFocus = { kind: 'library'; target: Entry['kind'] } | { kind: 'composer' | 'connection'; scope?: string };
 
 export function App({ session, lock, newVault }: { session: Session; lock: () => Promise<void>; newVault?: boolean }) {
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot);
@@ -44,8 +45,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
   const [dismissedPressure, setDismissedPressure] = useState<typeof storagePressure>();
   const [sceneReturn, setSceneReturn] = useState<{ scope: string; trigger: string; top: number; pane: 'writing' | 'memory' | 'ideas' }>();
   const shell = useRef<HTMLDivElement>(null);
-  const focusAfterCreation = useRef<string>(undefined);
-  const focusAfterConnection = useRef<{ scope?: string }>(undefined);
+  const focusAfterPanel = useRef<PanelFocus>(undefined);
   const lastEntry = source && globals.entries.find(entry => entry.id === source.id);
   const title = lastEntry?.title ?? source?.title;
   const work = source?.kind === 'project' ? 'brainstorm' : workspace;
@@ -65,18 +65,21 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
 
   useLayoutEffect(() => {
     if (panel) return;
-    const created = focusAfterCreation.current;
-    const connection = focusAfterConnection.current;
-    focusAfterCreation.current = undefined;
-    focusAfterConnection.current = undefined;
-    if (session.readOnly || session.lockSignal.aborted) return;
+    const target = focusAfterPanel.current;
+    focusAfterPanel.current = undefined;
+    if (!target || session.readOnly || session.lockSignal.aborted) return;
+    if (target.kind === 'library') {
+      (target.target === 'story' ? newStory : newGenerator).current?.focus({ preventScroll: true });
+      return;
+    }
+    if (target.scope !== source?.id) return;
     const current = shell.current?.querySelector('.pane.mobile-active');
     const composer = current?.querySelector<HTMLElement>('.composer textarea');
-    if (connection && connection.scope === source?.id) {
+    if (target.kind === 'connection') {
       const connect = document.querySelector<HTMLElement>('.recovery-toast [data-connect-ai]');
       const retry = current?.querySelector<HTMLElement>('[data-retry-discussion]');
       (connect ?? retry ?? composer)?.focus({ preventScroll: true });
-    } else if (created && created === source?.id) {
+    } else {
       composer?.focus({ preventScroll: true });
     }
   }, [panel, source?.id, session, work, pane]);
@@ -386,11 +389,9 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
         return draft;
       });
     }
-    if (panel.kind === 'guide' && panel.entry === 'welcome') requestAnimationFrame(() => newStory.current?.focus({ preventScroll: true }));
-    if (panel.kind === 'settings' && panel.aiConnection) focusAfterConnection.current = { scope: overlay.scope };
-    if (panel.kind === 'new' && !panel.intent) requestAnimationFrame(() => {
-      (panel.target === 'story' ? newStory : newGenerator).current?.focus({ preventScroll: true });
-    });
+    if (panel.kind === 'guide' && panel.entry === 'welcome') focusAfterPanel.current = { kind: 'library', target: 'story' };
+    if (panel.kind === 'settings' && panel.aiConnection) focusAfterPanel.current = { kind: 'connection', scope: overlay.scope };
+    if (panel.kind === 'new' && !panel.intent) focusAfterPanel.current = { kind: 'library', target: panel.target };
   }
   function finishBackground() {
     const parent = overlay.parents.at(-1);
@@ -421,7 +422,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
     const setup: Panel | undefined = saved.kind === 'project' || intent ? undefined :
       !session.readOnly && showStorySetup(session.snapshot.globals.settings) ? { kind: 'quick-setup' } : undefined;
     const panel = intent === 'passage' ? { kind: 'passage' } as const : after ?? setup;
-    if (intent === 'play' || intent === 'idea') focusAfterCreation.current = scope;
+    if (intent === 'play' || intent === 'idea') focusAfterPanel.current = { kind: 'composer', scope };
     setOverlay({ panel, scope, parents: after && setup ? [setup] : [] });
   }
   function closeSensoryBatch() {

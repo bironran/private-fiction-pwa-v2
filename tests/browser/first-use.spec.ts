@@ -245,6 +245,7 @@ for (const [layout, viewport] of Object.entries(fixtures.layouts)) {
           await expect(ordinary).toBeVisible();
           await act(phone, button(ordinary, 'Close dialog'));
           await expect(ordinary).toBeHidden();
+          if (!phone) await expect(button(page, action)).toBeFocused();
         }
         const view = await start(page, scenario, phone);
         expect(mock.calls).toEqual([]);
