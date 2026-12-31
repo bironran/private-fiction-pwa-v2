@@ -15,7 +15,10 @@ export async function storyTools(page: Page) {
   const entry = page.getByRole('button', { name: 'Story tools', exact: true });
   if (!await pane.isVisible()) await entry.click();
   await expect(pane.or(sheet)).toBeVisible();
-  return await sheet.isVisible() ? sheet : pane;
+  if (await sheet.isVisible()) return sheet;
+  const expand = pane.getByRole('button', { name: 'Expand Story tools', exact: true });
+  if (await expand.isVisible()) await expand.click();
+  return pane;
 }
 
 export async function documentCard(page: Page, field: 'Foundation' | 'Opening') {

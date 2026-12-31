@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { AboutLink } from './AboutLink';
 import { DemoLink } from './DemoLink';
@@ -40,6 +40,7 @@ export function ShowcaseVideoCard({ video, variant = 'compact', disclosureId, we
 }) {
   const [playing, setPlaying] = useState(false);
   const noteId = useId();
+  const demos = useRef<HTMLHeadingElement>(null);
   const durationId = useId();
   const title = welcome ? 'Meet your Coauthor' : video.title;
   return <article className={`showcase-video showcase-video-${variant}`}>
@@ -69,6 +70,7 @@ type ShowcaseAction = { startLabel: string; start: () => void };
 
 export function Showcase({ startLabel, start, inDialog = false }: ShowcaseAction & { inDialog?: boolean }) {
   const noteId = useId();
+  const demos = useRef<HTMLHeadingElement>(null);
   const [intro, ...more] = showcaseVideos;
   const Tagline = inDialog ? 'h3' : 'h1';
   return <section className="showcase" aria-label="Discover Private Fiction">
@@ -79,13 +81,21 @@ export function Showcase({ startLabel, start, inDialog = false }: ShowcaseAction
       <p>Write what happens in Story. Talk it through with Coauthor, where you can disagree, explore possibilities and decide together what happens next. Your conversation can shape the fiction while staying outside it.</p>
       <div className="showcase-actions">
         <button type="button" className="primary" onClick={start}>{startLabel}</button>
+        <a href={`#${noteId}-demos`} onClick={event => {
+          event.preventDefault();
+          demos.current?.focus();
+          demos.current?.scrollIntoView({ block: 'start' });
+        }}>Try a demo without a key</a>
+      </div>
+      <p className="showcase-cost">Write locally for free. AI replies use your own provider key and may cost money.</p>
+      <div className="showcase-actions showcase-social">
         <a href={showcaseChannelUrl} target="_blank" rel="noopener noreferrer">Visit our YouTube channel <span aria-hidden="true">↗</span></a>
         <RedditLink />
         <AboutLink>About Private Fiction</AboutLink>
       </div>
     </header>
     <section className="showcase-demos" aria-labelledby={noteId + '-demos'}>
-      <h2 id={noteId + '-demos'}>Try Private Fiction</h2>
+      <h2 id={noteId + '-demos'} ref={demos} tabIndex={-1}>Try Private Fiction</h2>
       <p>See what it feels like to write with an AI creative partner. These guided demos open in a new tab and need no account, API key or setup.</p>
       <div className="showcase-demo-grid">
         <article>
@@ -100,7 +110,7 @@ export function Showcase({ startLabel, start, inDialog = false }: ShowcaseAction
         </article>
         <article>
           <h3>Start with background</h3>
-          <p>Bring in notes for a sequel. Give a statesman the private voice of an actor and write the opening together.</p>
+          <p>Build a story from notes or reference material. See how sequel notes shape a statesman’s private voice and the opening.</p>
           <DemoLink demo="story-builder">Try the background demo</DemoLink>
         </article>
       </div>

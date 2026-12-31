@@ -55,12 +55,12 @@ test('Story Builder welcome', async ({ page }, info) => {
   await create(page, 'The missing bell', 'generator');
   const pane = page.getByRole('region', { name: 'Brainstorm Coauthor' });
   const reading = pane.locator('.reading');
-  const heading = reading.getByRole('heading', { name: 'What’s the story so far?', exact: true });
+  const heading = reading.getByRole('heading', { name: 'Start with Story Builder', exact: true });
   const importBackground = reading.getByRole('button', { name: 'Import background · Optional', exact: true });
   const sketch = reading.getByRole('button', { name: 'Sketch a premise', exact: true });
   const input = pane.getByRole('textbox', { name: 'Brainstorm draft' });
   await expect(heading).toBeVisible();
-  await expect(reading.getByText('Start with a person, a place or a problem. A sentence is enough. You can shape the opening later.', { exact: true })).toBeVisible();
+  await expect(reading.getByText('Start with a person, a place or a problem. A sentence is enough.', { exact: true })).toBeVisible();
   await expect(importBackground).toBeVisible();
   await expect(sketch).toBeVisible();
   await expect(input).toHaveAttribute('placeholder', 'Share a premise, a character or a question…');
@@ -190,7 +190,7 @@ test('Story Builder welcome fits compact viewports before scrolling', async ({ p
   await vault(page);
   await create(page, 'A tower below the tide', 'generator');
   const pane = page.getByRole('region', { name: 'Brainstorm Coauthor' });
-  await expect(pane.getByRole('heading', { name: 'What’s the story so far?' })).toBeVisible();
+  await expect(pane.getByRole('heading', { name: 'Start with Story Builder' })).toBeVisible();
 
   const measurements = [];
   for (const colorScheme of ['light', 'dark'] as const) {
@@ -498,7 +498,7 @@ test('ordinary setup saves direct notes and sends large material to a separate g
   await vault(page);
   await create(page, 'Borrowed harbor');
   const setup = dialog(page, 'Make it your story');
-  const openMaterial = () => setup.getByRole('button', { name: 'Existing material' }).click();
+  const openMaterial = () => setup.getByRole('button', { name: 'Background & references' }).click();
   const paste = async (title: string, text: string) => {
     await button(page, '+ Add background').click();
     await button(page, 'Paste text').click();
@@ -662,7 +662,7 @@ test('generator recovery keeps saved text visible and requires consent to copy i
   await button(page, 'New story generator').click();
   const fresh = dialog(page, 'New story generator');
   await fresh.getByLabel('Title', { exact: true }).fill('Train generator');
-  await fresh.getByLabel('Existing text').fill('The last train left without a whistle.');
+  await fresh.getByLabel('Opening prose (optional)').fill('The last train left without a whistle.');
   await fresh.getByRole('button', { name: 'Create generator', exact: true }).click();
 
   const review = dialog(page, 'Review & create story');
@@ -1042,7 +1042,7 @@ test('named sketch, chosen facets and scan findings lead to independently approv
   await vault(page, true);
   await button(page, 'New story generator').click();
   await page.getByLabel('Title', { exact: true }).fill('The studio coat');
-  await page.getByLabel('Existing text').fill(savedOpening);
+  await page.getByLabel('Opening prose (optional)').fill(savedOpening);
   await button(page, 'Create generator').click();
   await page.getByLabel('Brainstorm draft').fill(first);
   await button(page, 'Discuss').click();

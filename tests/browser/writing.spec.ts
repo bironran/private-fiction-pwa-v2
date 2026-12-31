@@ -362,8 +362,8 @@ for (const format of ['Export story', 'Export library', 'Export encrypted backup
     await recovery.getByLabel('Confirm passphrase').fill('v');
     await recovery.getByRole('button', { name: 'Create vault' }).click();
     await recovery.getByRole('button', { name: 'Skip for now' }).click();
-    await recovery.getByRole('button', { name: 'Import', exact: true }).click();
-    const importer = recovery.getByRole('dialog', { name: 'Import story' });
+    await recovery.getByRole('button', { name: 'Import PF archive', exact: true }).click();
+    const importer = recovery.getByRole('dialog', { name: 'Import PF archive' });
     await importer.getByLabel('Story archive').setInputFiles({ name: download.suggestedFilename(), mimeType: encrypted ? 'application/octet-stream' : 'application/json', buffer });
     if (encrypted) {
       await importer.getByLabel('Backup passphrase').fill('b');
@@ -572,7 +572,7 @@ test('a generator can review foundation and opening changes and save an independ
   await page.getByRole('button', { name: 'Library', exact: true }).click();
   await page.getByRole('button', { name: 'New story generator', exact: true }).click();
   await page.getByLabel('Title', { exact: true }).fill('Island project');
-  await page.getByLabel('Existing text').fill(existingOpening);
+  await page.getByLabel('Opening prose (optional)').fill(existingOpening);
   await page.getByRole('button', { name: 'Create generator', exact: true }).click();
   expect(fake.calls).toEqual([]);
   const charter = await documentCard(page, 'Foundation');
@@ -651,11 +651,11 @@ test('story and generator removal requires confirmation and persists across unlo
   await removeAction.click();
   await confirmation.getByRole('button', { name: 'Remove', exact: true }).click();
   await expect(confirmation).toBeHidden();
-  await expect(page.getByText('No stories here.')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'How would you like to start?' })).toBeVisible();
   await page.reload();
   await page.getByLabel('Vault passphrase').fill(passphrase);
   await page.getByRole('button', { name: 'Unlock', exact: true }).click();
-  await expect(page.getByText('No stories here.')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'How would you like to start?' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Pier generator', exact: true })).toHaveCount(0);
   expect(fake.calls).toEqual([]);
 });

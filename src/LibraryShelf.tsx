@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import type { Entry, Globals } from './domain';
-import { Icon } from './Icon';
+import { Icon, type IconName } from './Icon';
+import type { CreationIntent } from './Panes';
 import { catalogEntries, folderName, libraryFolders, type Filing, type LibraryFilter } from './library';
 import type { Session } from './session';
 import { Dialog } from './ui';
@@ -8,8 +9,28 @@ import { Dialog } from './ui';
 type Edit = { kind: 'rename' | 'remove'; folder: string } | { kind: 'item' | 'create'; entry: Entry };
 const all: LibraryFilter = { kind: 'all' };
 
-export function LibraryShelf({ session, globals, open, remove }: {
-  session: Session; globals: Globals; open: (entry: Entry) => void; remove: (entry: Entry) => void;
+const startingChoices: { intent: CreationIntent; label: string; help: string; icon: IconName }[] = [
+  { intent: 'play', label: 'Play a character', help: 'Choose who you play and who Coauthor plays.', icon: 'users' },
+  { intent: 'idea', label: 'Develop an idea', help: 'Start with one sentence in Story Builder.', icon: 'bulb' },
+  { intent: 'passage', label: 'Continue my writing', help: 'Paste a passage into your story.', icon: 'pencil' },
+];
+
+export function LibraryStart({ start, disabled }: { start: (intent: CreationIntent) => void; disabled: boolean }) {
+  const id = useId();
+  return <section className="library-start" aria-labelledby={id}>
+    <h2 id={id}>How would you like to start?</h2>
+    <div className="library-start-choices">
+      {startingChoices.map(({ intent, label, help, icon }) => <button key={intent} type="button" disabled={disabled}
+        aria-labelledby={`${id}-${intent}`} aria-describedby={`${id}-${intent}-help`} onClick={() => start(intent)}>
+        <Icon name={icon} />
+        <span><strong id={`${id}-${intent}`}>{label}</strong><small id={`${id}-${intent}-help`}>{help}</small></span>
+      </button>)}
+    </div>
+  </section>;
+}
+
+export function LibraryShelf({ session, globals, open, remove, showEmptyMessages }: {
+  session: Session; globals: Globals; showEmptyMessages: boolean; open: (entry: Entry) => void; remove: (entry: Entry) => void;
 }) {
   const [filter, setFilter] = useState<LibraryFilter>(all);
   const [edit, setEdit] = useState<Edit>();
@@ -80,7 +101,7 @@ export function LibraryShelf({ session, globals, open, remove }: {
     {(['story', 'project'] as const).map(kind => {
       const title = kind === 'story' ? 'Stories' : 'Reusable story generators';
       const entries = catalogEntries(globals.entries, kind, visible, entry => session.storyUpdatedAt(entry));
-      return <section key={kind} className="shelf" aria-label={title}>
+      return <section key={kind} className={showEmptyMessages ? "shelf" : "shelf empty-shelf"} aria-label={title}>
         <h2 tabIndex={-1} ref={kind === 'story' ? heading : undefined}>{title}</h2>
         {entries.length ? <div className="books">{entries.map((entry, index) =>
           <div className="library-item" key={entry.id}>
@@ -92,7 +113,7 @@ export function LibraryShelf({ session, globals, open, remove }: {
             </button>
             {!session.readOnly && <button type="button" className="library-overflow" aria-label={`Library actions for ${entry.title}`}
               onClick={event => { opener.current = event.currentTarget; show({ kind: 'item', entry }); }}>···</button>}
-          </div>)}</div> : <p className="muted">No {kind === 'story' ? 'stories' : 'generators'} here.</p>}
+          </div>)}</div> : showEmptyMessages && <p className="muted">No {kind === 'story' ? 'stories' : 'generators'} here.</p>}
       </section>;
     })}
     {edit && <Dialog key={edit.kind} title={edit.kind === 'item' ? 'Library actions' : edit.kind === 'remove' ? 'Remove folder' :

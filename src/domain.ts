@@ -342,7 +342,12 @@ export const anchorOf = (source: Source): Anchor => ({
 });
 export const anchorText = (anchor: Anchor, source: Source) => anchor.version === null ? 'Before opening'
   : `${source.turns.some(turn => turn.version === anchor.version) ? 'Turn' : 'Deleted turn'} ${anchor.ordinal}: ${anchor.preview}`;
+export const characterNameKey = (name: string) => name.trim().normalize('NFC').toLowerCase();
 export const viewpoints = (source: Source) => source.partnership.characters.filter(character => character.owner === 'author').map(character => character.name);
+export function quickViewpoints(source: Source, recent: readonly string[]) {
+  const eligible = viewpoints(source).filter(Boolean);
+  return [...new Set([...recent.filter(name => eligible.includes(name)), ...eligible])].slice(0, 3);
+}
 // A rebuild can scan pasted passages without exposing the most recent
 // generated exchange, even where that exchange precedes a pasted passage.
 export function protectedVersion(source: Source, rebuilding = false) {

@@ -54,8 +54,10 @@ test('provider reading opens separately and keeps unsubmitted connection fields'
   const model = page.getByLabel('Model ID');
   const key = page.getByLabel('API key', { exact: true });
   await provider.selectOption('openrouter');
+  await page.getByText('Endpoint and model ID', { exact: true }).click();
   await model.fill('synthetic/test-model');
   await key.fill('synthetic-unsaved-key');
+  await page.getByText('Help with costs, models and connection tests', { exact: true }).click();
   for (const [label, slug] of [['How much does AI writing cost?', 'cost'], ['Choosing an AI model', 'models']]) {
     const link = gettingStarted(page).getByRole('link', { name: `${label} (opens in a new tab)`, exact: true });
     await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
@@ -125,6 +127,8 @@ test('onboarding saves only the chosen connection, keeps drafts on Back, and pre
   const provider = page.getByLabel('Provider', { exact: true });
   const key = page.getByLabel('API key', { exact: true });
   await expect(model).toHaveValue('google-gemma-4-31b-it');
+  await page.getByText('Get a key from Venice', { exact: true }).click();
+  await page.getByText('Endpoint and model ID', { exact: true }).click();
   await expect(page.getByText('Inference Only')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Save & continue' })).toBeDisabled();
   await model.fill('  venice/Custom-ID  ');
@@ -140,6 +144,8 @@ test('onboarding saves only the chosen connection, keeps drafts on Back, and pre
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await expect(status(page)).toHaveText('Connection and JSON response verified.');
 
+  await page.getByText('Get a key from Venice', { exact: true }).click();
+  await page.getByText('Endpoint and model ID', { exact: true }).click();
   await provider.selectOption('openrouter');
   await expect(status(page)).toBeEmpty();
   await expect(model).toHaveValue('google/gemma-4-31b-it');
@@ -177,14 +183,14 @@ test('onboarding saves only the chosen connection, keeps drafts on Back, and pre
   await expect(model).toHaveValue('  venice/Custom-ID  ');
   await press(page, 'Save & continue');
   await expect(gettingStarted(page).getByRole('heading', { name: 'Your stories, on all your devices' })).toBeVisible();
-  await press(page, 'Skip');
+  await press(page, 'Skip Drive');
   await expect(page.getByRole('heading', { name: 'Writing your story' })).toBeVisible();
   await press(page, 'Contents');
   await press(page, 'Story Builder');
   await expect(gettingStarted(page).getByRole('heading', { name: 'Begin with a question' })).toBeVisible();
-  await press(page, 'Finish');
+  await press(page, 'Choose how to start');
   await expect(gettingStarted(page)).toHaveCount(0);
-  await expect(page.getByText('No stories here.')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'How would you like to start?' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'New story', exact: true })).toBeFocused();
 
   await page.reload();
@@ -248,6 +254,7 @@ test('editing, cancelling, skipping and locking fence a pending connection test'
   };
   await key.fill('synthetic-pending');
   await startTest(1);
+  await page.getByText('Endpoint and model ID', { exact: true }).click();
   await page.getByLabel('Model ID').fill('changed-while-pending');
   replies[0]();
   await expect(status(page)).toBeEmpty();
@@ -308,7 +315,7 @@ test('Guide preserves the writing workspace, grouped menus and origin focus', as
   const story = page.getByLabel('Story draft');
   await story.fill('The light flickered.');
   await page.getByTestId('story-pane').locator('.submit').click();
-  const error = page.getByRole('alert').filter({ hasText: 'Add an API key' });
+  const error = page.getByRole('alert').filter({ hasText: 'Connect your AI provider to get a reply' });
   const errorGuide = error.getByRole('button', { name: 'Guide' });
   await errorGuide.click();
   await expect(guide(page).getByRole('heading', { name: 'Connect your AI' })).toBeVisible();
@@ -365,10 +372,10 @@ test('Guide preserves the writing workspace, grouped menus and origin focus', as
   await page.keyboard.press('Escape');
 
   await press(page, 'Open library');
-  await press(page, 'Import');
+  await press(page, 'Import PF archive');
   const legacy = newSource('A saved first-person story', 'story', initialGlobals().settings);
   legacy.partnership.voice = 'first';
-  const importer = page.getByRole('dialog', { name: 'Import story' });
+  const importer = page.getByRole('dialog', { name: 'Import PF archive' });
   await importer.getByLabel('Story archive').setInputFiles({
     name: 'legacy-voice.json', mimeType: 'application/json', buffer: Buffer.from(encodeTransfer({ source: legacy })),
   });
@@ -397,7 +404,7 @@ test('Guide preserves the writing workspace, grouped menus and origin focus', as
   await reader.goto('/');
   await unlockVault(reader);
   await expect(reader.getByRole('status', { name: 'Read-only tab' })).toBeVisible();
-  for (const action of ['Import', 'New story', 'New story generator']) {
+  for (const action of ['Import PF archive', 'New story', 'New story generator']) {
     await expect(reader.getByRole('button', { name: action, exact: true })).toBeDisabled();
   }
   await openMenu(reader, 'Guide');
@@ -452,7 +459,7 @@ test('Drive setup lets the writer continue during first sync and leaves a restor
   await expect(gettingStarted(page).getByRole('status', { name: 'Drive status' })).toHaveText('Connected · Syncing…');
   await expect.poll(() => Boolean(pauseSync)).toBe(true);
   await press(page, 'Next');
-  await press(page, 'Start writing');
+  await press(page, 'Choose how to start');
   await expect(page.getByRole('status', { name: 'Syncing…', exact: true })).toBeVisible();
   released = true;
   pauseSync!();
@@ -532,7 +539,7 @@ test.describe('phone-width Guide', () => {
     await press(page, 'Skip');
     await expect(form.getByRole('status', { name: 'Drive status' })).toContainText('offline');
     await expect(form.getByRole('button', { name: 'Connect Google Drive' })).toBeDisabled();
-    await press(page, 'Next');
+    await press(page, 'Skip Drive');
     for (const heading of ['Writing your story', 'Meet your Coauthor', 'Ideas and situations', 'Brainstorm', 'Foundation and memory', 'POV and agency']) {
       await expect(form.getByRole('heading', { name: heading, exact: true })).toBeVisible();
       if (heading === 'Writing your story') {
@@ -558,7 +565,7 @@ test.describe('phone-width Guide', () => {
     const setupWalkthrough = form.getByRole('heading', { name: 'Start an independent story' });
     await setupWalkthrough.scrollIntoViewIfNeeded();
     await expect(setupWalkthrough).toBeInViewport();
-    await press(page, 'Finish');
+    await press(page, 'Choose how to start');
     await page.reload();
     await unlockVault(page);
     await newEntry(page, 'The night station');
@@ -680,7 +687,7 @@ test('Custom consent binds the exact destination through Test, save, reopen and 
   }, serviceWorker: false }]);
   expect(await page.evaluate(() => Object.keys(localStorage).some(key => key.includes('/custom-ai/')))).toBe(false);
   await press(page, 'Save & continue');
-  await press(page, 'Skip');
+  await press(page, 'Skip Drive');
   await gettingStarted(page).getByRole('button', { name: 'Close dialog' }).click();
 
   await page.reload();
@@ -755,6 +762,8 @@ for (const width of [390, 1280]) {
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
       await expect(provider).toHaveValue('venice');
       await provider.selectOption('hypercove');
+      await page.getByText('Endpoint and model ID', { exact: true }).click();
+      await page.getByText('Get a key from Hypercove', { exact: true }).click();
       await expect(recommendations).toBeVisible();
       expect(await recommendations.locator('optgroup').evaluateAll(groups => groups.map(group => group.getAttribute('label'))))
         .toEqual(['Verifiably Private', 'Incognito']);
@@ -773,7 +782,7 @@ for (const width of [390, 1280]) {
       await expect(status(page)).toHaveText('Connection and JSON response verified.');
       await context.setOffline(true);
       await press(page, 'Save & continue');
-      await press(page, 'Skip');
+      await press(page, 'Skip Drive');
       await gettingStarted(page).getByRole('button', { name: 'Close dialog' }).click();
       await context.setOffline(false);
       await page.reload();
@@ -821,6 +830,7 @@ for (const width of [320, 1280]) {
     await press(page, 'Get started');
     const provider = page.getByLabel('Provider', { exact: true });
     const model = page.getByLabel('Model ID', { exact: true });
+    await page.getByText('Endpoint and model ID', { exact: true }).click();
     for (const [id, label, suggested, alternate, names] of [
       ['venice', 'Venice', 'google-gemma-4-31b-it', 'kimi-k3-2-flash', ['Gemma 4 31B IT', 'Kimi K3.2 Flash', 'Mistral 5 Flash']],
       ['openrouter', 'OpenRouter', 'google/gemma-4-31b-it', 'moonshotai/kimi-k3.2-flash', ['Gemma 4 31B IT', 'Kimi K3.2 Flash', 'Mistral 5 Flash']],
@@ -868,6 +878,7 @@ for (const width of [320, 1160]) {
     const disclosure = page.getByText('What does each prompt optimize for?', { exact: true });
     const details = page.locator('details.writing-prompt-help');
     const shortlist = page.getByLabel('Hypercove recommended models');
+    await page.getByText('Endpoint and model ID', { exact: true }).click();
     await expect(prompt).toHaveCount(1);
     await expect(prompt.locator('option')).toHaveText(['Recommended for this model', 'Standard', 'Guided', 'Selective']);
     await expect(prompt).toHaveValue('recommended');
@@ -901,7 +912,7 @@ for (const width of [320, 1160]) {
     await expect(page.getByText(/Prompt fit is unverified/)).toBeVisible();
     await model.fill('mistral-5-flash');
     await press(page, 'Save & continue');
-    await press(page, 'Skip');
+    await press(page, 'Skip Drive');
     await gettingStarted(page).getByRole('button', { name: 'Close dialog' }).click();
     await page.reload();
     await unlockVault(page);

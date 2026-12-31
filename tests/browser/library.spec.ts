@@ -57,7 +57,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
     const story = page.getByRole('dialog', { name: storyAction, exact: true });
     await expect(story.getByText('Start writing with Coauthor.', { exact: true })).toBeVisible();
     await expect(story.getByRole('combobox')).toHaveCount(0);
-    await expect(story.getByLabel('Existing text')).toHaveCount(0);
+    await expect(story.getByLabel('Opening prose (optional)')).toHaveCount(0);
     await story.getByLabel('Title').fill('Lantern at the ferry');
     await button(page, 'Create story').click();
     await page.getByRole('dialog', { name: 'Make it your story' }).getByRole('button', { name: 'Start writing' }).click();
@@ -66,10 +66,10 @@ for (const colorScheme of ['light', 'dark'] as const) {
 
     await button(page, generatorAction).click();
     const generator = page.getByRole('dialog', { name: generatorAction, exact: true });
-    await expect(generator.getByText('Develop a reusable starting point with Coauthor.', { exact: true })).toBeVisible();
+    await expect(generator.getByText('Develop a reusable starting point with Coauthor in Story Builder.', { exact: true })).toBeVisible();
     await expect(generator.getByRole('combobox')).toHaveCount(0);
     await generator.getByLabel('Title').fill('Islands after dark');
-    await generator.getByLabel('Existing text').fill('The last ferry did not come back.');
+    await generator.getByLabel('Opening prose (optional)').fill('The last ferry did not come back.');
     await button(page, 'Create generator').click();
     await expect(page.getByLabel('Brainstorm draft', { exact: true })).toBeVisible();
     await button(page, 'Memory').filter({ visible: true }).click();

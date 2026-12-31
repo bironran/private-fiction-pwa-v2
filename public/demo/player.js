@@ -173,7 +173,7 @@ function setup(c,page){
 }
 function storyName(s){return s.premise?'The Cut Line':'Last Star'}
 function welcome(){
- return '<div class="empty start"><div class="feather" aria-hidden="true">✎</div><h3>What’s the story so far?</h3><p>Start with a person, a place or a problem. A sentence is enough. You can shape the opening later.</p><div class="row">'+button('import','Import background · Optional','outline')+button('sketch','Sketch a premise','primary')+'</div></div>'
+ return '<div class="empty start"><div class="feather" aria-hidden="true">✎</div><h3>Start with Story Builder</h3><p>Start with a person, a place or a problem. A sentence is enough.</p><div class="row">'+button('import','Import background · Optional','outline')+button('sketch','Sketch a premise','primary')+'</div></div>'
 }
 function documentCard(c){
  const s=c.state,key=s.proposal||s[s.doc.toLowerCase()]
@@ -249,7 +249,7 @@ function mount(c){
  $('desk').classList.toggle('first-page',s.premise&&story&&s.story.length===1&&c.motion==='focus')
  $('desk').innerHTML=panels(c).join('')
  if(!manual){
-  const targets={'Main characters':'.topic-name','What’s the story so far?':'.chat h3','Import background':'.chat button','Continue the story':'.material strong',
+  const targets={'Main characters':'.topic-name','Start with Story Builder':'.chat h3','Import background':'.chat button','Continue the story':'.material strong',
     'Organize notes':'.material h3','Saved':'.doc-status','Remembered details':'.material .label',
     'Later':'[data-kind] .label','Now · Active in Writing':'[data-kind] .label'}
   c.headers.forEach(({key,quote},i)=>{

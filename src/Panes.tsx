@@ -14,7 +14,7 @@ import { pendingSceneGroups, retainedSceneObservation, resolveScenes, sceneEleme
 import { backgroundProposalCurrent, resolveBackgroundReference } from './background';
 import { BackgroundReference, backgroundStatus, type BackgroundPanel, type FoundationView } from './BackgroundPane';
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
-import { anchorText, automaticNotes, compatibleBatches, currentSummaryRevision, generatedReply, id, ideaDurations, ideaInScope, latest, limitedContinuity, memoryEvent, replaceUnique, same, viewpoints, type Entry, type Idea, type Message, type Proposal, type RevisionAction, type Source, type Turn, type Workspace } from './domain';
+import { anchorText, automaticNotes, compatibleBatches, currentSummaryRevision, generatedReply, id, ideaDurations, ideaInScope, latest, limitedContinuity, memoryEvent, replaceUnique, same, quickViewpoints, viewpoints, type Entry, type Idea, type Message, type Proposal, type RevisionAction, type Source, type Turn, type Workspace } from './domain';
 import type { Session } from './session';
 import type { GuideEntry } from './Guide';
 import { agreementStatus } from './preparationState';
@@ -22,18 +22,20 @@ import { PreparationRow, SummaryEditor } from './StoryPreparation';
 import { Icon } from './Icon';
 import { shortcuts } from './ui';
 
+export type CreationIntent = 'play' | 'idea' | 'passage';
+
 export type NewSourceDraft = { target: Entry['kind']; title?: string; opening?: string };
 
-export type Panel = { kind: 'settings'; driveData?: boolean; savedBackup?: boolean } |
+export type Panel = { kind: 'settings'; driveData?: boolean; savedBackup?: boolean; aiConnection?: boolean } |
   { kind: 'guide'; entry: GuideEntry } |
   { kind: 'showcase' } |
-  { kind: 'partnership' | 'personality' | 'viewpoints' | 'passage' | 'rename' | 'import' | 'project-text' | 'foundation' | 'extracted-foundation' } |
+  { kind: 'partnership' | 'personality' | 'viewpoints' | 'passage' | 'rename' | 'project-text' | 'foundation' | 'extracted-foundation' } |
   { kind: 'prepare-story' | 'review-story' | 'quick-setup' | 'references' | 'opening-editor' | 'discussion-summary' | 'starting-ideas' | 'story-tools' | 'story-settings' | 'story-narrative-style' | 'story-writing-instructions' }
   | { kind: 'organize-notes'; owner?: string }
   | { kind: 'story-document'; navigation: DocumentNavigation }
   | { kind: 'sketch-options' | 'story-sketch-menu' | 'sensory-batch' }
   | { kind: 'save-sketch'; message: Message; seed?: string } |
-  ({ kind: 'new'; returning?: boolean } & NewSourceDraft) |
+  ({ kind: 'new'; returning?: boolean; intent?: CreationIntent } & NewSourceDraft) | { kind: 'import'; archive?: boolean } |
   { kind: 'edit' | 'rollback'; turn: Turn } | { kind: 'copy'; through?: string; target: 'story' | 'project' } | { kind: 'remove-source'; entry: Entry } |
   { kind: 'remove-turn'; preview: NonNullable<ReturnType<Session['removalPreview']>> } |
   { kind: 'discussion-rollback'; preview: NonNullable<ReturnType<Session['discussionRollback']>> } |
@@ -116,7 +118,7 @@ function PovMenu({ session, source, more }: { session: Session; source: Source; 
   const valid = viewpoints(source);
   const { recent } = session.snapshot.drafts;
   const checked = session.currentViewpoint;
-  const options = recent.filter(name => valid.includes(name)).slice(0, 3);
+  const options = quickViewpoints(source, recent);
   useLayoutEffect(() => {
     if (!opened) return;
     const selected = menu.current?.querySelector<HTMLElement>('[aria-selected="true"]') ?? menu.current?.querySelector<HTMLElement>('[role="option"]');
@@ -756,7 +758,7 @@ export function ConversationPane({ session, source, active, open, workspace, jum
           return action?.kind === 'setup' && (action.scope === field || action.scope === 'both');
         }).map(field => <button key={field} type="button" className="outline" onClick={() =>
           open({ kind: 'story-document', navigation: { field, failed: message.id } })}>Review {documentLabel(field)} request</button>) :
-          <button type="button" className="outline" disabled={session.readOnly} onClick={() => void session.discuss(workspace, undefined, message)}>Retry reply</button>)}
+          <button type="button" className="outline" data-retry-discussion disabled={session.readOnly} onClick={() => void session.discuss(workspace, undefined, message)}>Retry reply</button>)}
     </article>;
   }
   return <section className={`pane conversation ${active ? 'mobile-active' : ''}`} aria-label={brainstorm ? 'Brainstorm Coauthor' : 'Writing Coauthor'} data-testid="coauthor-pane">
@@ -775,8 +777,8 @@ export function ConversationPane({ session, source, active, open, workspace, jum
       <span className="opportunity-announcement" role="status" aria-live="polite">{decisionNotice}</span>
       {showGeneratorWelcome && <div className="generator-welcome">
         <span className="generator-welcome-emblem"><Icon name="pencil" /></span>
-        <h2>What’s the story so far?</h2>
-        <p>Start with a person, a place or a problem. A sentence is enough. You can shape the opening later.</p>
+        <h2>Start with Story Builder</h2>
+        <p>Start with a person, a place or a problem. A sentence is enough.</p>
         <div className="generator-welcome-actions">
           <button type="button" className="outline" onClick={() => open({ kind: 'references' })}>
             <Icon name="book" /> <span>Import background <span className="muted">· Optional</span></span>

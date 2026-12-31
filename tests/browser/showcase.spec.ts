@@ -242,8 +242,8 @@ test('onboarding and Guide playback preserve setup, reading position and story s
   await press(page, 'Get started');
   await expect(onboarding.getByLabel('API key', { exact: true })).toHaveValue('');
   await press(page, 'Skip');
-  await press(page, 'Next');
-  await press(page, 'Start writing');
+  await press(page, 'Skip Drive');
+  await press(page, 'Choose how to start');
 
   await press(page, 'New story');
   await page.getByLabel('Title', { exact: true }).fill('A synthetic showcase story');

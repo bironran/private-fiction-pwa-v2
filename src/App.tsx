@@ -5,13 +5,13 @@ import { Dialog } from './ui';
 import { NarrativeStyleDialog } from './NarrativeStyleDialog';
 import { WritingInstructionsDialog } from './WritingInstructionsDialog';
 import type { ScenePosition } from './scenes';
-import { LibraryShelf } from './LibraryShelf';
+import { LibraryShelf, LibraryStart } from './LibraryShelf';
 import { BackgroundSheet } from './BackgroundGuide';
 import type { SourceReviewDraft } from './SourceAdaptationDialog';
 import { environment } from './environment';
 import { BackgroundDialog, BackgroundReference, type FoundationView } from './BackgroundPane';
-import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
-import { ConversationPane, DevelopmentPane, StoryPane, type Panel } from './Panes';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { ConversationPane, DevelopmentPane, StoryPane, type CreationIntent, type Panel } from './Panes';
 import { Panels } from './Panels';
 import { Icon, type IconName } from './Icon';
 import { limitedContinuity, uniqueTitle, type Entry, type Workspace } from './domain';
@@ -30,11 +30,13 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
   const [mobile, setMobile] = useState('story');
   const [view, setView] = useState<'ideas' | 'memory' | 'tools'>('ideas');
   const [dockWidth, setDockWidth] = useState(window.innerWidth);
-  const [tools, setTools] = useState<{ scope: string; notes: boolean; filter?: string }>();
+  const [tools, setTools] = useState<{ scope: string; notes: boolean; filter?: string; expanded?: boolean }>();
   const [documentFocus, setDocumentFocus] = useState<{ scope: string; navigation: DocumentNavigation; back: Overlay; mobile: string; top?: number; trigger?: HTMLElement }>();
   const [foundationView, selectFoundation] = useState<FoundationView>('foundation');
   const [overlay, setOverlay] = useState<Overlay>(() => ({ panel: newVault ? { kind: 'guide', entry: 'welcome' } : undefined, parents: [] }));
-  const panel = !overlay.scope || overlay.scope === source?.id ? overlay.panel : undefined;
+  const recoveryPanel = overlay.panel?.kind === 'settings' && overlay.panel.aiConnection;
+  const panel = (!overlay.scope || overlay.scope === source?.id) && !(recoveryPanel && session.readOnly)
+    ? overlay.panel : undefined;
   const sourceReviewDraft = useRef<SourceReviewDraft | undefined>(undefined);
   const [reviewDraft, setReviewDraft] = useState<ReviewDraft>();
   const [split, setSplit] = useState<Partial<Record<Workspace, number>>>({});
@@ -42,6 +44,8 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
   const [dismissedPressure, setDismissedPressure] = useState<typeof storagePressure>();
   const [sceneReturn, setSceneReturn] = useState<{ scope: string; trigger: string; top: number; pane: 'writing' | 'memory' | 'ideas' }>();
   const shell = useRef<HTMLDivElement>(null);
+  const focusAfterCreation = useRef<string>(undefined);
+  const focusAfterConnection = useRef<{ scope?: string }>(undefined);
   const lastEntry = source && globals.entries.find(entry => entry.id === source.id);
   const title = lastEntry?.title ?? source?.title;
   const work = source?.kind === 'project' ? 'brainstorm' : workspace;
@@ -59,6 +63,24 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
 
   useViewport();
 
+  useLayoutEffect(() => {
+    if (panel) return;
+    const created = focusAfterCreation.current;
+    const connection = focusAfterConnection.current;
+    focusAfterCreation.current = undefined;
+    focusAfterConnection.current = undefined;
+    if (session.readOnly || session.lockSignal.aborted) return;
+    const current = shell.current?.querySelector('.pane.mobile-active');
+    const composer = current?.querySelector<HTMLElement>('.composer textarea');
+    if (connection && connection.scope === source?.id) {
+      const connect = document.querySelector<HTMLElement>('.recovery-toast [data-connect-ai]');
+      const retry = current?.querySelector<HTMLElement>('[data-retry-discussion]');
+      (connect ?? retry ?? composer)?.focus({ preventScroll: true });
+    } else if (created && created === source?.id) {
+      composer?.focus({ preventScroll: true });
+    }
+  }, [panel, source?.id, session, work, pane]);
+
   useEffect(() => {
     let current = true;
     void session.resumeDevice().then(next => {
@@ -75,6 +97,10 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
     session.lockSignal.addEventListener('abort', clearPanel, { once: true });
     return () => session.lockSignal.removeEventListener('abort', clearPanel);
   }, [session]);
+
+  useEffect(() => {
+    if (recoveryPanel && (session.readOnly || overlay.scope !== source?.id)) setOverlay({ parents: [] });
+  }, [recoveryPanel, session.readOnly, overlay.scope, source?.id]);
 
   useEffect(() => {
     setSceneReturn(undefined);
@@ -267,7 +293,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
   const choose = (next: 'memory' | 'ideas' | 'tools') => { setView(next); if (next !== 'tools') setMobile(next); };
   function showStoryTools(next: { notes: boolean; filter?: string }) {
     if (source?.kind !== 'project') return;
-    setTools({ scope: source.id, ...next });
+    setTools({ scope: source.id, expanded: true, ...next });
     if (dockTools) {
       setView('tools');
       setOverlay({ parents: [] });
@@ -361,7 +387,8 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
       });
     }
     if (panel.kind === 'guide' && panel.entry === 'welcome') requestAnimationFrame(() => newStory.current?.focus({ preventScroll: true }));
-    if (panel.kind === 'new') requestAnimationFrame(() => {
+    if (panel.kind === 'settings' && panel.aiConnection) focusAfterConnection.current = { scope: overlay.scope };
+    if (panel.kind === 'new' && !panel.intent) requestAnimationFrame(() => {
       (panel.target === 'story' ? newStory : newGenerator).current?.focus({ preventScroll: true });
     });
   }
@@ -386,14 +413,16 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
       options: { ideas: true, summaries: true, opening: true, background: true } });
     setOverlay({ panel: { kind: 'review-story' }, scope: source.id, parents: fromPreparation && panel ? [panel] : [] });
   }
-  function onCreated(scope: string, after?: Panel) {
+  function onCreated(scope: string, after?: Panel, intent?: CreationIntent) {
     const saved = session.snapshot.source;
-    if (session.lockSignal.aborted || saved?.id !== scope) return;
+    if (session.lockSignal.aborted || saved?.id !== scope || session.readOnly) return;
     switchWorkspace(saved.kind === 'project' ? 'brainstorm' : 'writing');
     selectFoundation('foundation');
-    const setup: Panel | undefined = saved.kind === 'project' ? undefined :
+    const setup: Panel | undefined = saved.kind === 'project' || intent ? undefined :
       !session.readOnly && showStorySetup(session.snapshot.globals.settings) ? { kind: 'quick-setup' } : undefined;
-    setOverlay({ panel: after ?? setup, scope, parents: after && setup ? [setup] : [] });
+    const panel = intent === 'passage' ? { kind: 'passage' } as const : after ?? setup;
+    if (intent === 'play' || intent === 'idea') focusAfterCreation.current = scope;
+    setOverlay({ panel, scope, parents: after && setup ? [setup] : [] });
   }
   function closeSensoryBatch() {
     closePanel();
@@ -425,6 +454,12 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
     await session.open(entry);
   }
 
+  const localSaveFailure = state.quotaSaveFailed || session.draftSaveFailed || session.editSaveFailed;
+  const canConnectAI = Boolean(state.error && state.needsAIConnection && !localSaveFailure && !session.readOnly);
+  const missingConnectionCopy = canConnectAI && source && globals.settings.model?.provider !== 'custom'
+    ? 'Connect your AI provider to get a reply. Your writing is still here.' : state.error;
+
+  const emptyLibrary = !state.downloadingSource && !globals.entries.some(entry => !entry.deleted);
   const downloadNotice = state.downloadingSource === 'project' ? 'Downloading generator…' :
     state.downloadingSource === 'story' ? 'Downloading story…' : undefined;
   const localNotice = downloadNotice ?? (state.optimize ? 'Optimizing story storage' : session.readOnly ? 'Read-only tab' :
@@ -520,7 +555,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
     {!source ? <section className="library">
       <div className="library-heading">
         <div><span className="eyebrow">Private Fiction</span><h1>Library</h1></div>
-        <button type="button" className="outline" disabled={session.readOnly} onClick={() => openPanel({ kind: 'import' })}>Import</button>
+        <button type="button" className="outline" disabled={session.readOnly} onClick={() => openPanel({ kind: 'import', archive: true })}>Import PF archive</button>
         <div className="library-create">
           <button type="button" className="primary" ref={newStory} disabled={session.readOnly} onClick={() => openPanel({ kind: 'new', target: 'story' })}>
             <span aria-hidden="true">+</span> New story
@@ -531,7 +566,9 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
           </button>
         </div>
       </div>
-      <LibraryShelf session={session} globals={globals}
+      {emptyLibrary && <LibraryStart disabled={session.readOnly} start={intent =>
+        openPanel({ kind: 'new', target: intent === 'idea' ? 'project' : 'story', intent })} />}
+      <LibraryShelf session={session} globals={globals} showEmptyMessages={!emptyLibrary}
         open={entry => void openSource(entry)} remove={entry => openPanel({ kind: 'remove-source', entry })} />
     </section> : <>
       {state.staleForwardDraft && <div className="error-toast recovery-toast" role="status">
@@ -566,7 +603,9 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
           <DevelopmentPane key={currentView} session={session} source={source} active={pane === 'ideas' || pane === 'memory'} open={openPanel} view={currentView} choose={choose}
             storyTools={{ source, session, open: openPanel, discuss: goToDiscussion, review: () => reviewStory(),
               notes: tools?.scope === source.id && !!tools.notes, filter: tools?.scope === source.id ? tools.filter : undefined,
-              back: () => setTools({ scope: source.id, notes: false }) }}
+              compact: dockTools && !(tools?.scope === source.id && tools.expanded),
+              expand: () => setTools({ scope: source.id, notes: false, expanded: true }),
+              back: () => setTools({ scope: source.id, notes: false, expanded: true }) }}
             foundationView={foundationView} selectFoundation={selectFoundation} sceneJump={jumpScene} openSituationReview={openSituationReview} />}
       </div>
     </>}
@@ -592,14 +631,17 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
       </div>}
     {state.continuityWarning && <div className="error-toast" role="status"><span>{state.continuityWarning}</span></div>}
     {(state.error || session.draftSaveFailed || session.editSaveFailed) && <div className="error-toast recovery-toast" role="alert">
-      <span>{state.error || (session.editSaveFailed ? 'An edit still needs a local save.' : 'Recovery information still needs a local save.')}</span>
-      {state.needsAIConnection && <button type="button" onClick={() => openPanel({ kind: 'guide', entry: 'ai' })}>Guide</button>}
+      <span>{(localSaveFailure && state.needsAIConnection ? '' : missingConnectionCopy) || (session.editSaveFailed ? 'An edit still needs a local save.' : 'Recovery information still needs a local save.')}</span>
+      {canConnectAI && <>
+        <button type="button" className="primary" data-connect-ai onClick={() => drillPanel({ kind: 'settings', aiConnection: true })}>Connect AI</button>
+        <button type="button" onClick={() => drillPanel({ kind: 'guide', entry: 'ai' })}>Guide</button>
+      </>}
       {session.editSaveFailed && <><button type="button" onClick={() => void session.retryEdit()}>Retry edit</button><button type="button" onClick={session.discardEdit.bind(session)}>Discard unsaved edit</button></>}
       {session.draftSaveFailed && <button type="button" onClick={() => void session.retryDraftSave()}>Retry recovery save</button>}
       {session.unsavedInput && <button type="button" onClick={() => openPanel({ kind: 'unsaved-input' })}>Copy unsaved input…</button>}
       {(state.quotaSaveFailed || storagePressure === 'full') && <button type="button" onClick={() => openPanel({ kind: 'settings', driveData: true, savedBackup: true })}>Back up saved writing…</button>}
-      {state.errorChain && <button type="button" onClick={() => openPanel({ kind: 'diagnostics', chain: state.errorChain })}>View diagnostics</button>}
-      <button type="button" aria-label="Dismiss notice" onClick={session.dismiss}>×</button></div>}
+      {state.errorChain && <button type="button" onClick={() => openPanel({ kind: 'diagnostics', chain: state.errorChain })}>{canConnectAI ? 'Diagnostics' : 'View diagnostics'}</button>}
+      <button type="button" aria-label="Dismiss notice" onClick={session.dismiss}>{canConnectAI ? 'Dismiss' : '×'}</button></div>}
     {source && state.backgroundNotice && !state.error && !state.syncNotice && !storagePressure &&
       !state.driveConflicts[`2.1/${source.id}`] && <div className="error-toast" role="status">
       <span>Reduced background coverage in a recent request.</span>
@@ -651,7 +693,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
         parents: returning ? [...value.parents, { kind: 'background', panel: { view: 'add', returning, scope: source.id } }] : value.parents }))}
       createGenerator={(scope, seed) => onCreated(scope, { kind: 'background', panel: { view: 'add', seed, scope } })}
       diagnostics={chain => drillPanel({ kind: 'diagnostics', chain })} />}
-    {panel && <Panels key={panel.kind} panel={panel} open={overlay.parents.length ? replacePanel : openPanel} drill={drillPanel} close={() => closePanel()} materialSaved={closePanel}
+    {panel && <Panels key={panel.kind === 'new' ? panel.intent ?? panel.kind : panel.kind} panel={panel} open={overlay.parents.length ? replacePanel : openPanel} drill={drillPanel} close={() => closePanel()} materialSaved={closePanel}
       session={session} title={title} lock={lock} switchWorkspace={switchWorkspace} onCreated={onCreated}
       currentWorkspace={work} previewWorkspace={work === 'brainstorm' ? 'brainstorm' : lastComposer.current?.scope === source?.id ? lastComposer.current?.workspace : undefined} />}
   </main>;

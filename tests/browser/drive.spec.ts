@@ -167,7 +167,7 @@ test('a completed Drive purge disappears from Settings and stays hidden after un
   fixture.purgeSlots.add(saved.slot!);
 
   await removeStory(page);
-  await expect(page.getByText('No stories here.')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'How would you like to start?' })).toBeVisible();
   const options = await settings(page);
   await options.getByText('Recover removed stories').click();
   const purge = options.getByRole('button', { name: 'Purge from Drive', exact: true });
@@ -460,8 +460,8 @@ test('desktop and phone profile restore selectively, keep both versions, and ope
   await phoneSettings.getByRole('button', { name: 'Close dialog' }).click();
   await expect(phone.getByText('The keeper lowered a basket.', { exact: true })).toBeVisible();
   await phone.getByRole('button', { name: 'Open library', exact: true }).click();
-  await phone.getByRole('button', { name: 'Import', exact: true }).click();
-  const importer = phone.getByRole('dialog', { name: 'Import story' });
+  await phone.getByRole('button', { name: 'Import PF archive', exact: true }).click();
+  const importer = phone.getByRole('dialog', { name: 'Import PF archive' });
   await importer.getByLabel('Story archive').setInputFiles({ name: 'sample.pfbackup', mimeType: 'application/octet-stream', buffer: await readFile(archive!) });
   await importer.getByLabel('Backup passphrase').fill(backupPassword);
   await importer.getByRole('button', { name: 'Open encrypted backup' }).click();
@@ -941,7 +941,10 @@ test('Chromium quota exhaustion leaves saved writing exportable, with unsaved in
   const passage = page.getByRole('dialog', { name: 'Add passage' });
   await passage.locator('textarea').fill(unsaved);
   await passage.getByRole('button', { name: 'Save passage' }).click();
-  await expect(page.getByRole('alert')).toContainText('This change could not be saved because the browser reported a storage limit.');
+  await expect(passage.getByRole('alert')).toContainText('This change could not be saved because the browser reported a storage limit.');
+  await expect(passage.locator('textarea')).toHaveValue(unsaved);
+  await passage.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(passage).toBeHidden();
   expect(await geometry()).toEqual(before);
   await page.screenshot({ path: testInfo.outputPath('quota-recovery-desktop.png') });
 

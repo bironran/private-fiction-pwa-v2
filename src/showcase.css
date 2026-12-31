@@ -159,3 +159,7 @@
   :is(.showcase-video-gallery, .showcase-video-compact) .showcase-thumb { aspect-ratio: 2 / 1; }
   .showcase-video-compact .showcase-thumb img { object-fit: cover; }
 }
+
+.showcase-intro .showcase-cost { margin-top: 8px; }
+.showcase-social { margin-top: 6px; }
+.showcase-demo-grid a { display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; }

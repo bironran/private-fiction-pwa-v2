@@ -82,7 +82,11 @@ Keep the vault passphrase and a separate backup. In **Settings → Drive & data*
 
 ## AI providers
 
-Venice with Gemma 4 31B IT is the initial selection. Venice, OpenRouter, Hugging Face, NanoGPT and Hypercove each have a **recommended models** menu in onboarding and Settings. Choose a recommendation or type an exact **Model ID**. Custom (OpenAI-compatible) uses manual entry. The same saved model handles Narrative, Coauthor, situation checks, automatic Memory and Background analysis.
+You can write locally without a key or try the three guided demos from discovery. For AI replies, connect a provider using your own key. Usage may cost money. If you try to send before connecting, **Connect AI** takes you to the connection form. Save it and explicitly send or retry when ready.
+
+The empty Library offers **Play a character** to choose character ownership and a viewpoint, **Develop an idea** to open Story Builder with a title, and **Continue my writing** to save your own opening passage before requesting a reply. **Import PF archive** opens supported Private Fiction backups and exports.
+
+Venice with Gemma 4 31B IT is the initial selection. Venice, OpenRouter, Hugging Face, NanoGPT and Hypercove each have a **recommended models** menu in onboarding and Settings. Choose a recommendation or open the model ID controls to type an exact **Model ID**. Custom (OpenAI-compatible) uses manual entry. The same saved model handles Narrative, Coauthor, situation checks, automatic Memory and Background analysis.
 
 Hypercove recommendations show the categories reported by its catalog on December 26, 2026. Flash 3.5, Pro 3.5 and Mistral 5 Flash are listed as **Verifiably Private**, and Kimi K3.2 Flash is listed as **Incognito**. [Hypercove model catalog](https://deepshi.ai/api-integration/models)
 

@@ -82,6 +82,8 @@ Both light and dark themes are mandatory, with equivalent controls, readable pro
 
 “Write the story. Talk about the story.” and “Two conversations. One creative partner.” describe the separation between the narrative and the author’s creative conversation with Coauthor. Discussion can shape what the author writes or chooses to keep while staying outside the fiction.
 
+Before vault setup, **Start using Private Fiction** focuses the passphrase and **Try a demo without a key** brings the three existing guided demo choices into view. Discovery explains that writing locally is free and AI replies use the writer’s provider key and may cost money. These entry actions and the cost explanation precede the social and About links. The background demo shows building from notes or reference material.
+
 The public entry screen offers five short films before vault creation, unlock, provider setup or Google authorization. Writing leads, followed by Ideas and situations, Brainstorm, Story Builder and Story Builder with Background. The entry screen leads directly to vault creation or restore, and returning writers can unlock from the usual form or open discovery separately. Onboarding offers the optional Writing introduction before the AI setup step. The Guide places one contextual film in each of Meet your Coauthor, Ideas and situations, Brainstorm, Foundation and memory, and Story Builder. The written Guide and setup work offline, with all their existing controls available even when playback fails. Closing a film restores focus and reading position. Watching has no effect on configuration, story state, inference or sync.
 
 About is the public reading hub for seven short articles on private AI roleplay, story memory, character agency, Story Builder, cost, model choice and privacy. Visitors can read the examples or open a prepared demo before creating a vault. Discover, provider setup and matching Guide chapters link to the articles without interrupting writing. The Guide and the article text remain available offline after the app shell is installed. The Privacy Policy remains the authoritative description of data handling.
@@ -297,15 +299,23 @@ On eligible structured ordinary idea output, create or update the corresponding 
 
 ### Create a story or reusable story generator
 
-The Library offers **Import**, **New story**, and **New story generator** above both shelves, including when the Library is empty. On wide layouts the heading and all three actions share one row. On narrow layouts, Import stays beside the heading and the creation actions share a second row at equal widths. **New generator** is the shorter visible label and **New story generator** remains its accessible name.
+The Library header offers **Import PF archive**, **New story**, and **New story generator** above both shelves. On narrow layouts, the import action stays by the title and the creation buttons are below it, with **New generator** as the short visible label. The archive chooser accepts supported PF backups and exports and legacy archives. Settings retains the wider data controls. Existing items reopen directly.
+
+When the loaded Library has neither stories nor generators, **How would you like to start?** offers three direct choices in equal desktop cards or compact phone rows. Filtering, archived entries and unavailable content do not trigger this state. Read-only tabs retain their write restrictions. Each choice opens an existing creation form with a transient intent. Cancellation before confirmation creates nothing. Returning writers can find the choices inside the corresponding creation dialogs.
+
+- **Play a character** asks for Title, **Who do you play?**, and **Who should Coauthor play?** Two distinct valid names are saved together with ownership assigned to You and Coauthor, respectively. **Create & write as [name]** selects the author’s viewpoint for the next turn. **Create as narrator** retains both assignments and leaves the next turn without a viewpoint. Both open Story without automatic setup or a generated opening.
+- **Develop an idea** asks for Title. **Start brainstorming** creates a reusable Story Builder project and focuses the Coauthor composer in Brainstorm. The first premise is authored in discussion. Opening and Foundation stay unchanged until deliberate adoption.
+- **Continue my writing** asks for Title. **Create & add passage** saves a story and opens **Add passage** directly. **Save passage** adds one authored turn, preserving the passage’s internal whitespace, punctuation and Unicode, and returns to an empty composer with **Continue** available. Creating or saving the passage sends no AI request. Cancelling the panel after creation leaves the saved story available with **Add passage**.
+
+Play and Continue replace automatic setup for their own invocation. The setup preference and **Story setup…** remain available. **Background & references** in setup is for notes and source material for Coauthor. **Add passage** is for saved story prose.
 
 Stories and generators share one Library filter for All folders, Unfiled, named folders and Archived. Folder names use trimmed NFC text and exact spelling. They come from visible items. Archived items retain their assignments and can be restored through their actions. Rename and Remove apply to all members including archived ones. Remove unfiles the members. **Move to → New folder…** creates a name and files the item in one catalog save. Each section lists favorites first, then last update and stable identity. Filing and favoriting preserve writing dates. Portable story and library files omit filing metadata, and imports start Unfiled.
 
-**New story** asks for a title. **Create story** opens Writing with optional setup for POV and agency, Coauthor, Foundation and existing material. **Story setup…** remains in the menu. The saved **Show setup for new stories** setting applies to the current setup revision. Existing stories, restores, forks and generator-created stories open directly. **New story generator** asks for a title and optional existing Opening. **Create generator** opens the reusable project in Brainstorm. Both dialogs offer **From character card…** and preserve the intended destination. Creation requires an editable tab.
+**New story** asks for a title. **Create story** opens Writing with optional setup for POV and agency, Coauthor, Foundation and Background & references. **Story setup…** remains in the menu. The saved **Show setup for new stories** setting applies to the current setup revision. Existing stories, restores, forks and generator-created stories open directly. **New story generator** asks for a title and optional existing Opening. **Create generator** opens the reusable project in Brainstorm. Both dialogs offer **From character card…** and preserve the intended destination. Creation requires an editable tab.
 
 A generator keeps one Coauthor conversation and a Before opening epoch. On a wide layout **Story tools**, **Ideas** and **Memory** share the right pane. When either pane needs more space, **Story tools** opens a sheet from the conversation header. It gives direct access to Background & reference, Discuss your story, Organize notes, Foundation, Opening and creation review. **Story settings** uses the existing partnership, Coauthor, style, custom instructions and Background editors. A local **Next** highlights one optional step without changing focus or starting work. The header keeps **Review & create story** in reach throughout.
 
-A generator with no submitted discussion opens with **What’s the story so far?** in the Coauthor reading pane. A title, an epoch marker, imported Background or an unsent draft leaves the welcome available. It gives way to the first submitted message while the reply is pending and yields to document, proposal, summary and recovery cards. **Import background · Optional** opens the existing **Background & reference** hub. **Sketch a premise** adds an editable, undoable starter to the current draft and focuses the composer. Both actions are local. The welcome scrolls within the reading pane while the composer keeps its usual position.
+A generator with no submitted discussion opens with **Start with Story Builder** and “Start with a person, a place or a problem. A sentence is enough.” in the Coauthor reading pane. A title, an epoch marker, imported Background or an unsent draft leaves the welcome available. A fresh desktop project starts with a compact Story tools summary and **Expand Story tools**. Deliberate expansion stays in place through typing, errors, and connection recovery. Phones keep the existing Story tools sheet. The ordinary generator form offers **Opening prose (optional)** and directs ideas to discussion. The welcome gives way to the first submitted message while the reply is pending and yields to document, proposal, summary and recovery cards. **Import background · Optional** opens the existing **Background & reference** hub. **Sketch a premise** adds an editable, undoable starter to the current draft and focuses the composer. Both actions are local. The welcome scrolls within the reading pane while the composer keeps its usual position.
 
 #### Discuss, sketch and organize
 
@@ -607,6 +617,10 @@ Structured decoders collect independently detectable blocking issues within the 
 
 Capture the selected provider/model, generation parameters and source revisions with each dispatched operation. Changing settings affects later requests. Cancel superseded calls where supported and fence their results regardless of transport behavior. Ordering follows operation generation and exact target/source revisions, not arrival time; a stale response cannot override a newer admitted result. Independent compatible requests need not be serialized. Never automatically retry a visible partial narrative as though the first call produced nothing; show the partial draft and a deliberate retry action.
 
+First setup leads with provider choice, key help and input, costs and content disclosure, recommended models, and **Skip**. Exact model and endpoint details for named providers are available under disclosure. Required Custom configuration and authorization remain visible. Saving and testing are explicit. Drive is optional, with one forward action when disconnected. The tour offers **Skip for now** and ends at an empty Library with **Choose how to start**.
+
+An active missing-connection error offers **Connect AI**, **Guide**, **Dismiss** and diagnostics when available. The focused AI settings view exposes key help and keeps Cancel and explicit save usable at reduced height. Custom guidance and local save failures take priority over retention assurances. Timeout, refusal, malformed output, rejected credentials and Drive errors alone do not trigger this action. Recovery belongs to the active source and editable unlocked tab. Cancelling or saving returns to the same workspace, pane and retained work. Saving the connection clears the resolved notice and leaves Write, Continue or the existing Retry action available. Nothing replays automatically. Discussion retries use the same saved author item and the current connection.
+
 ### Context budget
 
 Background uses published limits for exact provider and model pairs. The Hypercove recommendations, NanoGPT GLM 5.3 and the recommended Kimi and Mistral routes on Venice, OpenRouter and NanoGPT use a conservative 1,000,000-token window, with 90% available before reserving the task's output allowance. Routed Hugging Face models and arbitrary IDs use the 24,000-token fallback. Preview and dispatch apply the same limits.
@@ -632,9 +646,9 @@ Keep POV and agency in one compact editor. The fast per-turn selector is separat
 
 Agency remains explicit: who controls which character’s dialogue, action and inner state. Choosing first person does not grant control over the author’s character. Knowledge-limited viewpoint remains available inside this compact editor rather than becoming another top-level panel. Preserve tested meanings when importing; exact labels need the v1 behavior audit.
 
-### Recent POV combobox (R03)
+### Quick POV combobox (R03)
 
-In Write and Instruction, the Story composer shows a compact combobox (e.g. “As Mara ▾”). Opening it lists the three most recently selected distinct eligible character viewpoints for this story, most recent first, plus a permanent **Narrator / No POV** option and **More…**. Fewer than three prior choices means fewer rows. Selecting a character updates recency without duplicates. The current selection is indicated, even when no character history exists. More… opens the full eligible-character chooser with “Edit POV & agency…” for roster and arrangement changes. Narrator / No POV leaves the per-turn viewpoint and header blank and respects the story’s narration and character control settings. Selecting an option preserves the draft and applies to future turns. Past turn viewpoints remain attached to their turns. Filter stale or ineligible names against current ownership. Only author-controlled characters are eligible. Maintain keyboard navigation, Escape dismissal, accessible names and touch targets. The selected viewpoint, including Narrator / No POV, is saved in 2.1 with the next story change. Keep viewpoint recency in the unlocked session. Revise displays the latest turn’s original viewpoint in the same row. [D12, D14, M07]
+In Write and Instruction, the Story composer shows a compact combobox (e.g. “As Mara ▾”). Opening it lists up to three distinct eligible character viewpoints. Valid recent selections come first in recency order, with any remaining slots filled in eligible roster order. Rendering a suggested name does not change recency. The list also has a permanent **Narrator / No POV** option and **More…**. Selecting a character updates recency without duplicates. The current selection is indicated, even when no character history exists. More… opens the full eligible-character chooser with “Edit POV & agency…” for roster and arrangement changes. Narrator / No POV leaves the per-turn viewpoint and header blank and respects the story’s narration and character control settings. Selecting an option preserves the draft and applies to future turns. Past turn viewpoints remain attached to their turns. Filter stale or ineligible names against current ownership. Only author-controlled characters are eligible. Maintain keyboard navigation, Escape dismissal, accessible names and touch targets. The selected viewpoint, including Narrator / No POV, is saved in 2.1 with the next story change. Keep viewpoint recency in the unlocked session. Revise displays the latest turn’s original viewpoint in the same row. [D12, D14, M07]
 
 ### Coauthor personality [R05]
 
@@ -969,7 +983,7 @@ Test the behavior a writer experiences, and distinguish mechanical correctness f
 | A09 | Pack and stream isolation | Unchanged sealed packs remain unchanged; silent nonblocking 2.2 consolidation; rare 2.1 switch has momentary status. |
 | A10 | Diagnostics export | Content omitted in redacted output; credentials absent in both; buffer clears and stays bounded. |
 | A11 | Reuse a new-story project | Multiple creations are independent; original project remains; no model call just to create or reopen. |
-| A12 | Desktop / phone / PWA | Light/dark parity, three-recent viewpoint combobox, permanent Narrator / No POV and More dialog, header/tabs gone with keyboard, reachable composer, no draft loss, focus restored. |
+| A12 | Desktop / phone / PWA | Light/dark parity, eligible viewpoint combobox with recency and roster fill, permanent Narrator / No POV and More dialog, header/tabs gone with keyboard, reachable composer, no draft loss, focus restored. |
 | A13 | Brainstorm → Writing → Brainstorm | Epoch markers link exact retained turns; new turn creates marker; rollback marks deleted, nonclickable, even if ordinal reused. Latest story is supplied with older epochs labelled historical; working discussion persists. Unaccepted discussion excluded from Writing; accepted summary injected chronologically and supplied to Coauthor. |
 | A14 | Contiguous save coalescing | Exact two S04 queue examples, different story keys, in-flight fence, merge/delete ordering, debounce max wait and flush; no dropped change. |
 | A15 | Provider portability | Encrypted provider key available on second unlocked device; separate Drive login; no secret in logs or exports. |
@@ -981,10 +995,11 @@ Test the behavior a writer experiences, and distinguish mechanical correctness f
 | A21 | Deferred and failed remote refresh | Discover an update during a narrative or pending author save. Resume when safe, merge independent changes, and keep divergent versions and device drafts. Fail one stream’s refresh, publish another stream, and keep the failure visible without rechecking it on that save. Clear it on a successful recheck. |
 | A22 | Local sync storage pressure | Enforce a browser quota and keep the previous author state and pending publications. Download the encrypted device-only backup and copy the failed edit separately. Check whether the receipt can be saved under pressure, then free space and drain the queue without duplicate uploads. Verify that referenced packs and exact receipts survive restart. |
 | A23 | Coauthor participation | Check captured gate, fallback, quiet, visible, idea-only and one-turn routes. Hold, cancel, retry, revise and switch sources. Verify Post span, ungated requests, scoped preferences, no hidden durable data, and unchanged desktop and phone-width geometry. |
-| A24 | Optional showcase | Open discovery before vault or provider setup. Check the five contextual destinations, no video requests before Play, strict origin-only referrer, removal on close or lock, and keyboard focus and scroll restoration. Repeat in both themes and verify offline setup and Guide use. |
+| A24 | Optional showcase | Open discovery before vault or provider setup. Check the keyless guided demos, cost copy, five contextual films, no video requests before Play, strict origin-only referrer, removal on close or lock, and keyboard focus and scroll restoration. Repeat in both themes and verify offline setup and Guide use. |
 | A25 | Prepare and create a story | Open preparation after generator creation. Inspect the chosen adaptation mode, actual coverage, review status and the distinct Brief and discussion summary states. Exercise direct, comprehensive or Quick planning through the reference tools, explicit source admission, and a suggestion using only the reviewed portable material. Check options and title across review navigation, stale saved material, independent creation, narrow layout and ordinary setup dismissal and reset. |
 | A26 | Import and guide existing material | Save compact references directly or approve a Brief separately. Review ordered file inputs and warnings, choose a free-form Custom direction, verify its exact survey and preparation requests, and return from Help with inputs intact. Approve each batch, adjust recommended reading depth, and test reviewed direction and reference-only acceptance, portability, and the separate generator route from ordinary setup. |
 | A27 | Situation marker and review | Check independent dispatch and status, exact retained positions, continuation, adjacent turns with changes, one boundary per turn across Write and reply, an undecided radio group and delayed segmented recovery. Confirm one choice, adjust, dismiss and undo through Writing and Situations. Check encrypted reopen, remapping, stale and failed saves, future-only scheduled guidance, narrow layouts and preserved focus and drafts. |
+| A28 | First exchange from an empty Library | In desktop and phone contexts, reach Play a character, Develop an idea and Continue my writing through fresh setup. Attempt without a key, cancel and reopen the same work, explicitly save a connection and retry, then unlock and reopen to check original material and one saved reply. Check eligible viewpoints, no premature creation or provider request, and usable recovery controls at reduced height. |
 
 ### Quality and performance evidence
 
@@ -1185,7 +1200,7 @@ Only small catalog data is needed to select a story or return to a project.
 - Stories and reusable projects are separate sections. Opening a remote story downloads only that selected story.
 - Titles and stable metadata come from 1. Approximate recent ordering can come from 3 and may be stale without harming data.
 - Illustrative cards use typographic color blocks, not AI-generated cover images or a new cover-generation subsystem.
-- The Library header gives direct access to Import, New story and New story generator on wide and narrow layouts.
+- The Library header gives direct access to Import PF archive, New story and New story generator on wide and narrow layouts. An empty Library adds the three starting choices.
 
 ### D07 — Settings
 
@@ -1259,7 +1274,7 @@ Each accepted summary is anchored in Brainstorm and injected as an expandable ch
 
 ### D12 — Viewpoint chooser
 
-Open As Mara to see the three most recent eligible character viewpoints, Narrator / No POV, and More…; the full dialog is shown separately in D14. Draft remains intact.
+Open As Mara to see up to three eligible character viewpoints. Recent choices come first and roster order fills spare slots. Narrator / No POV and More… remain available. The full dialog is shown in D14. The draft remains intact.
 
 ![D12: Viewpoint chooser](design/screens/D12.png)
 
@@ -1278,7 +1293,7 @@ Both drafts are visible. The Story submit action incorporates the unsent Writing
 
 ### D14 — More viewpoints
 
-Full eligible-character dialog, reached from the fast three-recent combobox. Includes Narrator / No POV and access to the existing POV/agency editor.
+Full eligible-character dialog, reached from the fast combobox with recent selections and eligible roster fill. Includes Narrator / No POV and access to the existing POV/agency editor.
 
 ![D14: More viewpoints](design/screens/D14.png)
 
@@ -1300,8 +1315,8 @@ An unsent Writing Coauthor draft in the hidden pane changes only the Story actio
 
 ![M06: Phone combined submission](design/screens/M06.png)
 
-### M07 — Phone: recent viewpoint combobox
+### M07 — Phone: quick viewpoint combobox
 
-Recent choices, Narrator / No POV and More stay accessible without opening a full dialog.
+Recent choices and eligible roster fill share up to three slots. Narrator / No POV and More remain available.
 
 ![M07: Phone recent POV](design/screens/M07.png)

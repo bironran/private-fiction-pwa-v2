@@ -722,8 +722,9 @@ export class Session {
     const edit = this.unsavedEdit;
     this.unsavedEdit = undefined;
     this.dismiss();
-    await edit?.retry();
+    const saved = await edit?.retry();
     this.resumeDriveRefresh();
+    return saved;
   }
   discardEdit() { this.unsavedEdit = undefined; this.dismiss(); this.resumeDriveRefresh(); }
   get draftSaveFailed() { return this.unsavedDraft === this.state.source?.id && Boolean(this.unsavedDraft); }
@@ -5878,12 +5879,12 @@ ${text}` : text;
 
   async appendPassage(input: string) {
     const text = input.trim();
-    if (!text) return;
+    if (!text || this.readOnly || this.closing || this.navigating) return false;
     this.cancel('narrative');
     this.cancel('post');
     this.cancel('summary');
     const pov = this.currentViewpoint;
-    await this.changeSource(value => ({ ...value, turns: [...value.turns, { id: id(), version: id(), input: '', mode: 'write', pov, prose: text }] }), true, `Passage\n${input}`);
+    return this.changeSource(value => ({ ...value, turns: [...value.turns, { id: id(), version: id(), input: '', mode: 'write', pov, prose: text }] }), true, `Passage\n${input}`);
   }
 
   async rollback(version: string) {

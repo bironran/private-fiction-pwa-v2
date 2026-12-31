@@ -128,6 +128,8 @@ export function Guide({ entry, session, close }: { entry: GuideEntry; session: S
   const dark = settings.theme === 'system' ? systemDark : settings.theme === 'dark';
   const themeLabel = dark ? 'Switch to light theme' : 'Switch to dark theme';
   const canEdit = !session.readOnly;
+  const emptyLibrary = !session.snapshot.globals.entries.some(entry => !entry.deleted);
+  const finishLabel = onboarding ? emptyLibrary ? 'Choose how to start' : 'Start writing' : 'Close';
   const chapter = typeof page === 'number' ? chapters[page] : undefined;
 
   useLayoutEffect(() => {
@@ -220,19 +222,18 @@ export function Guide({ entry, session, close }: { entry: GuideEntry; session: S
           <Topic key={page} icon={icon} onClick={() => go(page)}>{label}</Topic>)}</div>
       </>} />}
       {page === 'ai' && <>
-        <p>Connect one AI provider from your own account. Choose Venice, OpenRouter, Hugging Face, NanoGPT, Hypercove or a Custom endpoint.</p>
-        <p>For a named provider, choose from its recommended models or enter an exact Model ID. For a Custom endpoint, enter the ID from your endpoint’s catalog.</p>
-        <p className="guide-note"><AboutLink article="cost">How much does AI writing cost?</AboutLink>{' · '}
-          <AboutLink article="models">Choosing an AI model</AboutLink></p>
         {!canEdit && <p className="muted">Open the editable tab to change or test the connection.</p>}
         <form id={formId} onSubmit={event => { event.preventDefault(); void saveAI(); }}>
-          <AIConnection connection={connection} showHelp disabled={!canEdit || saving} />
+          <AIConnection connection={connection} compact disabled={!canEdit || saving} />
         </form>
-        <p className="guide-note">{reasoningRecommendation} Test sends a short synthetic JSON prompt. A reasoning model can connect successfully and use the test allowance before it finishes a visible reply.</p>
-        <p className="guide-note">Custom requires a trusted HTTPS endpoint that allows browser requests. The app asks for approval on each device, even if Drive syncs the key. Hosting permits HTTPS connections in the browser’s content security policy. Endpoint approval is enforced by the app.</p>
+        <details className="card"><summary>Help with costs, models and connection tests</summary>
+          <p><AboutLink article="cost">How much does AI writing cost?</AboutLink>{' · '}
+            <AboutLink article="models">Choosing an AI model</AboutLink></p>
+          <p className="guide-note">{reasoningRecommendation} Test sends a short synthetic JSON prompt. A reasoning model can connect successfully and use the test allowance before it finishes a visible reply.</p>
+        </details>
       </>}
       {page === 'drive' && <>
-        <p>Connect Google Drive to synchronize your encrypted vault between your computer, phone and other devices.</p>
+        <p>Google Drive is optional. Connect it to sync your encrypted vault across devices, or keep writing locally.</p>
         <ul className="guide-overview">
           <li><Icon name="lock" />Encrypted before upload</li>
           <li><Icon name="cloud" />Stored in the app’s hidden Drive folder</li>
@@ -250,7 +251,7 @@ export function Guide({ entry, session, close }: { entry: GuideEntry; session: S
         <button type="button" onClick={closeGuide}>Skip for now</button>
         <button type="button" className="primary" onClick={start}>Get started</button>
       </>}
-      {page === 'contents' && <button type="button" className="primary" onClick={closeGuide}>{onboarding ? 'Start writing' : 'Close'}</button>}
+      {page === 'contents' && <button type="button" className="primary" onClick={closeGuide}>{finishLabel}</button>}
       {page === 'ai' && <>
         <button type="button" disabled={saving} onClick={back}>Back</button>
         <button type="button" disabled={saving} onClick={leaveAI}>Skip</button>
@@ -260,8 +261,7 @@ export function Guide({ entry, session, close }: { entry: GuideEntry; session: S
       </>}
       {page === 'drive' && <>
         <button type="button" onClick={back}>Back</button>
-        {!session.driveConnected && <button type="button" onClick={() => afterSetup(0)}>Skip</button>}
-        <button type="button" className="primary" onClick={() => afterSetup(0)}>Next</button>
+        <button type="button" className="primary" onClick={() => afterSetup(0)}>{session.driveConnected ? 'Next' : 'Skip Drive'}</button>
       </>}
       {page === 'existing-material' && <>
         <button type="button" onClick={() => trail.length ? go(trail[trail.length - 1], trail.slice(0, -1)) : go('contents', [])}>Back</button>
@@ -269,10 +269,10 @@ export function Guide({ entry, session, close }: { entry: GuideEntry; session: S
       </>}
       {typeof page === 'number' && <>
         <button type="button" onClick={back}>Back</button>
-        <button type="button" onClick={closeGuide}>{onboarding ? 'Start writing' : 'Close'}</button>
-        {page === chapters.length - 1
-          ? <button type="button" className="primary" onClick={onboarding ? closeGuide : back}>Finish</button>
-          : <button type="button" className="primary" onClick={() => go(page + 1)}>Next</button>}
+        <button type="button" className={onboarding && page === chapters.length - 1 ? 'primary' : undefined} onClick={closeGuide}>{finishLabel}</button>
+        {page < chapters.length - 1
+          ? <button type="button" className="primary" onClick={() => go(page + 1)}>Next</button>
+          : !onboarding && <button type="button" className="primary" onClick={back}>Finish</button>}
       </>}
     </footer>
     {showcaseOpen && <ShowcaseDialog close={() => setShowcaseOpen(false)} startLabel="Continue setup"

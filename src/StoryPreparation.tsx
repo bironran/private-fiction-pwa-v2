@@ -171,7 +171,7 @@ export function QuickStorySetup({ source, session, close, edit }: PreparationPro
       <PreparationRow icon="conversation" title="Your Coauthor" status={coauthorStatus(source)} action={() => edit({ kind: 'personality' })} />
       <PreparationRow icon="pencil" title="Story foundation" status={materialStatus(source, 'foundation', session.materialInput('foundation'))}
         action={() => edit({ kind: 'foundation' })} />
-      <PreparationRow icon="book" title="Existing material" status={backgroundStatus(source, session)} action={() => edit({ kind: 'references' })} />
+      <PreparationRow icon="book" title="Background & references" status="Notes and source material for Coauthor. To add story text, use Add passage." action={() => edit({ kind: 'references' })} />
     </div>
     <footer className="preparation-footer">
       {error && <small className="warning" role="alert">{error}</small>}

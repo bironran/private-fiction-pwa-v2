@@ -305,8 +305,8 @@ function AuthorizeCustom({ consent, close, confirm }: { consent: Consent; close:
   </Dialog>;
 }
 
-export function AIConnection({ connection, disabled, showHelp = false, allowRemoval = false }: {
-  connection: ReturnType<typeof useAIConnection>; disabled?: boolean; showHelp?: boolean; allowRemoval?: boolean;
+export function AIConnection({ connection, disabled, showHelp = false, allowRemoval = false, compact = false }: {
+  connection: ReturnType<typeof useAIConnection>; disabled?: boolean; showHelp?: boolean; allowRemoval?: boolean; compact?: boolean;
 }) {
   const { provider, draft, configured, valid, testing, result, select, update, test, stopTest } = connection;
   const custom = provider === 'custom';
@@ -317,16 +317,23 @@ export function AIConnection({ connection, disabled, showHelp = false, allowRemo
   const models = custom ? [] : recommendedModels[provider];
   const selected = recommendedModel(provider, draft.model);
   const modelOption = (model: typeof models[number]) => <option key={model.id} value={model.id}>{model.label}</option>;
-  return <fieldset className="ai-connection" disabled={disabled} aria-label="Provider configuration">
-    <label>Provider<select name="provider" aria-label="Provider" value={provider} onChange={event => select(event.target.value as Provider)}>
-      {providerIds.map(value => <option key={value} value={value}>{providers[value].label}</option>)}
-    </select></label>
-    <label>API base URL<input name="provider-base-url" inputMode="url" spellCheck={false} autoCapitalize="none" autoComplete="off"
+  const baseUrl = <><label>API base URL<input name="provider-base-url" inputMode="url" spellCheck={false} autoCapitalize="none" autoComplete="off"
       readOnly={!custom} value={custom ? draft.baseUrl ?? '' : providers[provider].baseUrl}
       placeholder={custom ? 'https://api.example.com/v1' : undefined}
       aria-invalid={Boolean(connection.urlError)} aria-describedby={connection.urlError ? `${helpId}-url` : undefined}
       onChange={custom ? event => update({ baseUrl: event.target.value }) : undefined} /></label>
     {connection.urlError && <small id={`${helpId}-url`} className="warning">{connection.urlError}</small>}
+  </>;
+  const modelId = <><label>Model ID<input name="model-id" aria-describedby={helpId} autoComplete="off" spellCheck={false} autoCapitalize="none"
+      aria-invalid={Boolean(connection.modelError)} value={draft.model} onChange={event => update({ model: event.target.value })} /></label>
+    <small id={helpId} className={connection.modelError ? 'warning' : 'muted'}>{connection.modelError ||
+      'Use the suggested model or enter another model ID. A newly selected provider starts with its suggested ID and empty options. Changing the ID within a provider keeps the visible options.'}</small>
+  </>;
+  return <fieldset className="ai-connection" disabled={disabled} aria-label="Provider configuration">
+    <label>Provider<select name="provider" aria-label="Provider" value={provider} onChange={event => select(event.target.value as Provider)}>
+      {providerIds.map(value => <option key={value} value={value}>{providers[value].label}</option>)}
+    </select></label>
+    {custom && <>{baseUrl}<small className="muted">Use a trusted HTTPS endpoint that accepts browser requests. Authorize it on each device before using AI.</small></>}
     <details className="card provider-help" open={showHelp || undefined}>
       <summary><Icon name="chevron" />{custom ? 'Get a key for your endpoint' : `Get a key from ${providers[provider].label}`}</summary>
       {help ? <>
@@ -334,6 +341,19 @@ export function AIConnection({ connection, disabled, showHelp = false, allowRemo
         <ol>{help.steps.map((step, index) => <li key={index}>{step}</li>)}</ol>
       </> : <p>Get a key from the provider you selected and enter its documented Chat Completions base URL. The endpoint must allow browser requests with Authorization and Content-Type headers.</p>}
     </details>
+    {configured && draft.replacement === undefined && !draft.remove ? <div className="configured-key">
+      <strong>API key</strong>
+      <button type="button" className="outline" onClick={() => update({ replacement: '' })}>Configured · Replace</button>
+    </div> : <label>API key<input name="provider-api-key" type="password" autoComplete="off" spellCheck={false} autoCapitalize="none"
+        placeholder={configured && !draft.remove ? 'Leave blank to keep saved key' : undefined}
+        aria-invalid={Boolean(connection.keyError)} aria-describedby={connection.keyError ? `${helpId}-key` : undefined}
+        value={draft.replacement ?? ''} onChange={event => update({ replacement: event.target.value, remove: false })} /></label>}
+    {allowRemoval && connection.canRemove && (draft.remove
+      ? <button type="button" className="guide-link" onClick={() => update({ remove: false, replacement: undefined })}>Keep saved key</button>
+      : <button type="button" className="guide-link" onClick={() => update({ remove: true, replacement: undefined })}>Remove key on save</button>)}
+    {draft.remove && <small className="muted">The saved key will be removed when you save settings.</small>}
+    {connection.keyError && <small id={`${helpId}-key`} className="warning">{connection.keyError}</small>}
+    <small className="muted">AI replies may cost money. When you use AI, relevant story text goes to your selected provider. Your key is stored in your encrypted vault.</small>
     {!custom && <label><span id={`${helpId}-recommended`}>{providers[provider].label} recommended models</span>
       <select name="recommended-model" aria-labelledby={`${helpId}-recommended`}
       value={selected?.id ?? ''} aria-describedby={selected?.privacy ? `${helpId}-privacy` : undefined}
@@ -346,10 +366,10 @@ export function AIConnection({ connection, disabled, showHelp = false, allowRemo
         {models.filter(model => !model.privacy).map(modelOption)}
       </> : models.map(modelOption)}
     </select></label>}
-    <label>Model ID<input name="model-id" aria-describedby={helpId} autoComplete="off" spellCheck={false} autoCapitalize="none"
-      aria-invalid={Boolean(connection.modelError)} value={draft.model} onChange={event => update({ model: event.target.value })} /></label>
-    <small id={helpId} className={connection.modelError ? 'warning' : 'muted'}>{connection.modelError ||
-      'Use the suggested model or enter another model ID. A newly selected provider starts with its suggested ID and empty options. Changing the ID within a provider keeps the visible options.'}</small>
+    {compact && !custom ? <details className="card provider-help">
+      <summary><Icon name="chevron" />Endpoint and model ID</summary>
+      {baseUrl}{modelId}
+    </details> : <>{!custom && baseUrl}{modelId}</>}
     <label>Writing prompt
       <select name="writing-prompt" aria-describedby={`${helpId}-prompt`} value={promptChoice}
         onChange={event => connection.setPromptOverride(event.target.value as WritingPromptChoice)}>
@@ -379,18 +399,6 @@ export function AIConnection({ connection, disabled, showHelp = false, allowRemo
       <a href={hypercovePrivacyCatalog.url} target="_blank" rel="noopener noreferrer">Provider catalog</a>
       {' '}checked {hypercovePrivacyCatalog.date}.
     </small>}
-    {configured && draft.replacement === undefined && !draft.remove ? <div className="configured-key">
-      <strong>API key</strong>
-      <button type="button" className="outline" onClick={() => update({ replacement: '' })}>Configured · Replace</button>
-    </div> : <label>API key<input name="provider-api-key" type="password" autoComplete="off" spellCheck={false} autoCapitalize="none"
-        placeholder={configured && !draft.remove ? 'Leave blank to keep saved key' : undefined}
-        aria-invalid={Boolean(connection.keyError)} aria-describedby={connection.keyError ? `${helpId}-key` : undefined}
-        value={draft.replacement ?? ''} onChange={event => update({ replacement: event.target.value, remove: false })} /></label>}
-    {allowRemoval && connection.canRemove && (draft.remove
-      ? <button type="button" className="guide-link" onClick={() => update({ remove: false, replacement: undefined })}>Keep saved key</button>
-      : <button type="button" className="guide-link" onClick={() => update({ remove: true, replacement: undefined })}>Remove key on save</button>)}
-    {draft.remove && <small className="muted">The saved key will be removed when you save settings.</small>}
-    {connection.keyError && <small id={`${helpId}-key`} className="warning">{connection.keyError}</small>}
     <details className="card provider-help advanced-parameters">
       <summary><Icon name="chevron" />Advanced model parameters (optional)</summary>
       <label>Generation parameters (JSON)<textarea name="generation-parameters" rows={4} spellCheck={false} autoCapitalize="none" autoComplete="off"
@@ -425,7 +433,7 @@ export function AIConnection({ connection, disabled, showHelp = false, allowRemo
       <small className="muted">Sends one short nonstreaming request and checks the JSON reply. No story text is sent.</small>
       <div role="status" aria-label="AI connection test result">{result}</div>
     </div>
-    <small className="muted">Your API key is stored in your encrypted vault. When you use AI features, relevant story content is sent to your selected AI provider. AI usage may incur charges. An eligible saved reply can send one additional Situation marker request containing adjacent retained prose.</small>
+    <small className="muted">An eligible saved reply can send one additional Situation marker request containing adjacent retained prose.</small>
     {connection.consent && !disabled && <AuthorizeCustom consent={connection.consent} close={() => stopTest()} confirm={connection.confirmConsent} />}
   </fieldset>;
 }

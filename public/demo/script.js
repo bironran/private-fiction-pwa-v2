@@ -53,7 +53,7 @@ function timeline(id,M) {
     const fact=premise?'knock':'evie',plan=premise?'plan':'foundation',opening=premise?'revision':'opening'
     if(premise){
       chapter('One sentence','A disconnected phone rings in a lighthouse. Sketch Mara, the keeper, and find out how two sisters used to make up after a fight. Start with one sentence, with no background to import.','Start here',
-        [['','What’s the story so far?']])
+        [['','Start with Story Builder']])
       beat(3300,'The phone has no cord. Who picks up?',{where:'chat'})
       chapter('Sketch a premise','Sketch a premise puts a question in the composer. You can change every word before you send it.','Sketch a premise',
         [['starter','Sketch the heart of this story.'],['premise','The disconnected phone in a lighthouse starts to ring.']])

@@ -1222,3 +1222,35 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
   .sensory-batch { width: 100%; }
   .sensory-footer { padding-block: 5px; gap: 3px; }
 }
+
+.library-start { max-width: 1150px; margin: 0 auto 24px; }
+.library-start h2 { margin-bottom: 12px; font: 1.6rem Georgia, serif; }
+.library-start-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.library-start-choices button {
+  display: flex; align-items: flex-start; gap: 10px; min-height: 72px; padding: 12px;
+  text-align: start; white-space: normal; border: 1px solid var(--border); background: var(--surface);
+}
+.library-start-choices .outline-icon { color: var(--accent); }
+.library-start-choices small { display: block; color: var(--muted); margin-top: 4px; }
+.library-start + .library-filter-row:empty { display: none; }
+.empty-shelf { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+.connection-recovery[open], .connection-recovery form { display: flex; flex-direction: column; min-height: 0; }
+.connection-recovery { padding-bottom: 12px; }
+.connection-recovery .dialog-heading, .connection-footer { flex: none; }
+.connection-fields { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 2px 3px; }
+.connection-footer { justify-content: flex-end; border-top: 1px solid var(--border); padding-top: 8px; }
+.connection-footer p { width: 100%; }
+.recovery-toast button, .connection-recovery button, .guide-footer button,
+.new-source-dialog button, .passage-dialog button, .story-tools-summary button { min-width: 44px; min-height: 44px; }
+.new-source-dialog .primary { white-space: normal; overflow-wrap: anywhere; }
+.character-assignment { overflow-wrap: anywhere; }
+.creation-shortcuts { border-top: 1px solid var(--border); padding-top: 8px; }
+.story-tools-summary p { margin-bottom: 10px; }
+
+@media (max-width: 760px) {
+  .library-start-choices { grid-template-columns: 1fr; gap: 7px; }
+  .library-start-choices button { min-height: 58px; padding: 9px 10px; }
+  .recovery-toast { width: min(390px, calc(100% - 24px)); }
+  .recovery-toast span:first-child { flex-basis: 100%; }
+}

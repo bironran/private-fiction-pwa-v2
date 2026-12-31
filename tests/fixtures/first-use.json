@@ -1,0 +1,59 @@
+{
+  "layouts": {
+    "desktop": {
+      "width": 1363,
+      "height": 936
+    },
+    "phone": {
+      "width": 390,
+      "height": 844,
+      "isMobile": true,
+      "hasTouch": true
+    }
+  },
+  "checks": [
+    {
+      "width": 312,
+      "height": 675
+    },
+    {
+      "width": 390,
+      "height": 460
+    },
+    {
+      "width": 844,
+      "height": 390
+    }
+  ],
+  "cases": [
+    {
+      "id": "play",
+      "start": "Play a character",
+      "title": "Last Ferry",
+      "player": "Nell",
+      "partner": "Jo",
+      "input": "Nell held up the letter. “Jo, did you send this?”",
+      "attempt": "Write",
+      "reply": "Jo folded the timetable. “I sent the envelope. The letter was already inside.”",
+      "expected": "Story. Preserve Nell’s line once and show Jo’s answer once. Viewpoint Nell and owners unchanged."
+    },
+    {
+      "id": "idea",
+      "start": "Develop an idea",
+      "title": "The Last Ticket",
+      "input": "A conductor finds a ticket dated tomorrow in a station that closed in 1946.",
+      "attempt": "Discuss",
+      "reply": "What if the station opens for one minute each night? Who does the conductor hope will step off the train?",
+      "expected": "Brainstorm. One user premise, one Coauthor reply. No adopted Opening, Foundation or new story."
+    },
+    {
+      "id": "continue",
+      "start": "Continue my writing",
+      "title": "Old chapter",
+      "input": "The station clock struck thirteen. Nell set her watch by it.\n\nThe porter read her ticket twice. “You came back.”",
+      "attempt": "Continue",
+      "reply": "The porter turned the ticket over. A fresh stamp was spreading through the paper.",
+      "expected": "Story. Original Turn 1 intact, including the blank line. Exactly one new continuation."
+    }
+  ]
+}

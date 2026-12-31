@@ -17,7 +17,7 @@ import { SavedFact } from './SavedFact';
 
 type Props = { source: Source; session: Session; close: () => void; open: (panel: Panel) => void; discuss: () => void };
 type ToolsProps = Pick<Props, 'source' | 'session' | 'open' | 'discuss'> & {
-  review: () => void; notes: boolean; filter?: string; back: () => void;
+  review: () => void; compact?: boolean; expand?: () => void; notes: boolean; filter?: string; back: () => void;
 };
 
 export function StoryTools(props: ToolsProps) {
@@ -38,6 +38,13 @@ export function StoryTools(props: ToolsProps) {
   const nextStatus = (step: string, status: string) => next === step ? `Next · ${status}` : status;
   if (props.notes) return <OrganizeNotes source={source} session={session} open={open} close={props.back} filterOwner={props.filter}
     defer={() => { session.deferNotes(snapshot); props.back(); }} />;
+  if (props.compact && !source.foundation && !source.opening && !source.background?.length &&
+      !source.brainstorm.some(message => message.kind === 'partner' || message.kind === 'summary')) {
+    return <div className="card story-tools-summary">
+      <p>Shape the foundation and opening as your idea develops.</p>
+      <button type="button" className="outline" onClick={props.expand}>Expand Story tools</button>
+    </div>;
+  }
   return <div className="story-tools-body">
     <PreparationRow icon="book" title="Background & reference" status={!source.background?.length && !session.snapshot.sourceCollection ? 'Optional · Import existing material' : backgroundStatus(source, session)} action={() => open({ kind: 'references' })} />
     <PreparationRow icon="conversation" title="Discuss your story" status={nextStatus('discussion', marks.size ? `${marks.size} of ${topicOrder.length} topics discussed` : 'Start with a premise or a sketch')} action={discuss} />

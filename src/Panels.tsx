@@ -4,9 +4,9 @@ import { PlannedSceneEditor, SceneDiscussion, SceneEditor, SceneLinkEditor } fro
 import { environment } from './environment';
 import { acceptedBriefSourceStatus, briefTokens, sourceTokens } from './background';
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { conversationModes, coveredMemory, defaultParticipation, eligibleVersions, memoryParts, foundationFields, id, partnershipVoiceProblem, ideaModes, same, samples, storyVoices, uniqueTitle, viewpoints, type Entry, type Participation, type Settings, type Source, type Workspace } from './domain';
+import { characterNameKey, conversationModes, coveredMemory, defaultParticipation, eligibleVersions, memoryParts, foundationFields, id, partnershipVoiceProblem, ideaModes, same, samples, storyVoices, uniqueTitle, viewpoints, type Entry, type Participation, type Settings, type Source, type Workspace } from './domain';
 import { formatDiagnosticRequest, type Trace } from './diagnostics';
-import type { Panel } from './Panes';
+import type { CreationIntent, Panel } from './Panes';
 import { MaterialEditorDialog } from './MaterialEditor';
 import { RememberedDetails, RewriteDirections } from './PlanningReview';
 import { actionFor, replaceDocument } from './planning';
@@ -31,7 +31,7 @@ import { narrativeStyleLabel } from './narrativeStyle';
 import { savedWritingInstructions } from './writingPrompts';
 
 type Props = { panel: Panel; open: (panel: Panel) => void; drill: (panel: Panel) => void; close: () => void; materialSaved: (field: MaterialField) => void; session: Session; title?: string;
-  currentWorkspace?: Workspace; previewWorkspace?: Workspace; lock: () => Promise<void>; switchWorkspace: (workspace: Workspace) => void; onCreated: (scope: string, after?: Panel) => void };
+  currentWorkspace?: Workspace; previewWorkspace?: Workspace; lock: () => Promise<void>; switchWorkspace: (workspace: Workspace) => void; onCreated: (scope: string, after?: Panel, intent?: CreationIntent) => void };
 const button = (label: string, disabled = false) => <button type="submit" className="primary" disabled={disabled}>{label}</button>;
 const field = (data: FormData, name: string) => data.get(name)?.toString() ?? '';
 
@@ -140,8 +140,21 @@ function SettingsPanel({ session, close, lock, open, panel, currentWorkspace }: 
   useEffect(() => {
     if (panel.kind === 'settings' && panel.driveData) document.getElementById('settings-data')?.scrollIntoView({ block: 'start' });
   }, [panel]);
+  const recovery = panel.kind === 'settings' && panel.aiConnection;
   const connection = useAIConnection(session);
   const { baseline } = connection;
+  const recoveryForm = useRef<HTMLFormElement>(null);
+  useLayoutEffect(() => {
+    if (!recovery) return;
+    const form = recoveryForm.current;
+    const field = connection.provider === 'custom' && connection.urlError
+      ? form?.querySelector<HTMLElement>('[name="provider-base-url"]')
+      : form?.querySelector<HTMLElement>('[name="provider-api-key"]') ??
+        form?.querySelector<HTMLElement>('.custom-endpoint button') ??
+        form?.querySelector<HTMLElement>('.configured-key button');
+    field?.focus({ preventScroll: true });
+    field?.scrollIntoView({ block: 'center' });
+  }, [recovery]);
   const [settings, setSettings] = useState<Settings>(() => structuredClone(baseline));
   const [editingInstructions, setEditingInstructions] = useState<string>();
   const [editingStyle, setEditingStyle] = useState<string>();
@@ -152,7 +165,23 @@ function SettingsPanel({ session, close, lock, open, panel, currentWorkspace }: 
   const [backup, setBackup] = useState(Boolean(savedBackup));
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
-  const canSave = connection.validConfig || connection.draft.remove || !same(settings, baseline);
+  const canSave = recovery ? connection.valid && (connection.provider !== 'custom' || connection.authorized || connection.draftApproved)
+    : connection.validConfig || connection.draft.remove || !same(settings, baseline);
+  const savingRef = useRef(false);
+  async function saveSettings(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (savingRef.current || session.readOnly || session.lockSignal.aborted || !canSave) return;
+    savingRef.current = true;
+    setSaving(true);
+    setSaveError('');
+    try {
+      const saved = await connection.save(settings, setSaveError);
+      if (saved && (!recovery || session.hasProvider())) close();
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  }
   const entries = session.snapshot.globals.entries.filter(item => !item.deleted);
   async function exportLibrary(one?: string) {
     setExporting(true); setExportError('');
@@ -186,6 +215,18 @@ function SettingsPanel({ session, close, lock, open, panel, currentWorkspace }: 
   const source = session.snapshot.source;
   const entry = session.snapshot.globals.entries.find(item => item.id === source?.id);
   const sections = [['AI connection', 'connection'], ['Writing partnership', 'partnership'], ['Privacy & lock', 'privacy'], ['Drive & data', 'data']] as const;
+  if (recovery) return <Dialog title="Connect AI" className="connection-recovery" close={() => { if (!savingRef.current) close(); }}>
+    <form ref={recoveryForm} onSubmit={saveSettings}>
+      <div className="connection-fields">
+        <AIConnection connection={connection} compact showHelp disabled={session.readOnly || saving} />
+      </div>
+      <div className="actions connection-footer">
+        {saveError && <p className="warning" role="alert">{saveError}</p>}
+        <button type="button" disabled={saving} onClick={close}>Cancel</button>
+        {button(saving ? 'Saving…' : 'Save connection', session.readOnly || saving || !canSave)}
+      </div>
+    </form>
+  </Dialog>;
   return <><Dialog title="Settings" heading="Writing, with a partner" className="workspace-dialog" close={close} headerAction={<RedditLink />}>
     <div className="settings-layout"><nav className="settings-nav" aria-label="Settings sections">
       {sections.map(([label, name]) => <button key={name} type="button" onClick={() => document.getElementById(`settings-${name}`)?.scrollIntoView({ block: 'start' })}>{label}</button>)}
@@ -194,15 +235,7 @@ function SettingsPanel({ session, close, lock, open, panel, currentWorkspace }: 
       <button type="button" onClick={() => open({ kind: 'sync-diagnostics' })}>Sync diagnostics</button>
     </nav>
     <div className="settings-content">
-    <form className="settings-form" onSubmit={async event => {
-      event.preventDefault();
-      if (saving || session.readOnly || !canSave) return;
-      setSaving(true);
-      setSaveError('');
-      const saved = await connection.save(settings, setSaveError);
-      if (saved) close();
-      else setSaving(false);
-    }}>
+    <form className="settings-form" onSubmit={saveSettings}>
       <section className="settings-section" id="settings-connection"><h3>AI connection</h3>
         {session.readOnly && <p className="muted">Open the editable tab to change or test the connection.</p>}
         <AIConnection connection={connection} disabled={session.readOnly || saving} allowRemoval />
@@ -328,12 +361,12 @@ function PartnershipPanel({ session, close, source }: Props & { source: Source }
   const fields = foundationFields(source, session.snapshot.derived);
   const suggestions = (source.kind === 'project' ? session.characterSuggestions(source) :
     fields?.characters.map(name => ({ name, label: fields.background ? 'Foundation or Background' : 'Foundation' })) ?? [])
-    .filter(({ name }) => !value.characters.some(character => character.name.trim().toLowerCase() === name.toLowerCase()));
+    .filter(({ name }) => !value.characters.some(character => characterNameKey(character.name) === characterNameKey(name)));
   return <Dialog title="POV & agency" close={close}><form onSubmit={event => {
     event.preventDefault();
     const names = new Set<string>();
     const characters = value.characters.map(item => ({ ...item, name: item.name.trim() })).filter(item => {
-      const key = item.name.toLowerCase();
+      const key = characterNameKey(item.name);
       if (!key || names.has(key)) return false;
       names.add(key); return true;
     });
@@ -556,7 +589,7 @@ function DiagnosticsPanel({ panel, session, close, previewWorkspace }: Props & {
   </Dialog>;
 }
 
-function ImportPanel({ session, close, switchWorkspace }: Props) {
+function ImportPanel({ session, close, switchWorkspace, panel }: Props) {
   const [transfers, setTransfers] = useState<Transfer[]>([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -574,7 +607,7 @@ function ImportPanel({ session, close, switchWorkspace }: Props) {
       else setError(error instanceof Error ? error.message : 'Unable to read this archive');
     } finally { setBusy(false); }
   }
-  return <Dialog title="Import story" close={close}>
+  return <Dialog title={panel.kind === 'import' && panel.archive ? 'Import PF archive' : 'Import story'} close={close}>
     <p>Choose an encrypted v2 backup, a v2 story export or a plaintext archive from v1 (a previous experimental version, private). Import creates independent local copies. Described conditions start with Ask me first in the copy.</p>
     <input name="story-archive" type="file" accept=".json,.zip,.pfbackup" aria-label="Story archive" disabled={busy} onChange={event => {
       const file = event.target.files?.[0];
@@ -872,13 +905,13 @@ export function Panels(props: Props) {
       <button type="button" className="primary" disabled={session.readOnly} onClick={() => void session.rollback(panel.turn.version).then(close)}>Roll back here</button>
     </Dialog>;
   }
-  if (panel.kind !== 'edit' && panel.kind !== 'rename' && panel.kind !== 'passage') return null;
-  const title = panel.kind === 'edit' ? 'Edit turn' : panel.kind === 'rename' ? 'Rename' : 'Add passage';
+  if (panel.kind === 'passage') return <AddPassage session={session} close={close} />;
+  if (panel.kind !== 'edit' && panel.kind !== 'rename') return null;
+  const title = panel.kind === 'edit' ? 'Edit turn' : 'Rename';
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     if (panel.kind === 'edit') void session.editTurn(panel.turn.version, field(data, 'input'), field(data, 'prose')).then(close);
-    if (panel.kind === 'passage') void session.appendPassage(field(data, 'prose')).then(close);
     if (panel.kind === 'rename') void session.rename(field(data, 'title')).then(close);
   };
   return <Dialog title={title} close={close}><form onSubmit={submit}>
@@ -890,37 +923,142 @@ export function Panels(props: Props) {
   </form></Dialog>;
 }
 
-function NewStoryPanel({ session, open, close, onCreated, panel }: Props & { panel: Extract<Panel, { kind: 'new' }> }) {
-  const { target, title, opening, returning } = panel;
+function AddPassage({ session, close }: { session: Session; close: () => void }) {
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const [error, setError] = useState('');
+  const [retry, setRetry] = useState(false);
+  const [confirmClose, setConfirmClose] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const pending = useRef(false);
+  function cancel() {
+    if (pending.current) return;
+    if (!editor.current?.value.trim() || retry) close();
+    else setConfirmClose(true);
+  }
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending.current || session.readOnly) return;
+    const prose = field(new FormData(event.currentTarget), 'prose');
+    if (!prose.trim()) { setError('Enter a passage.'); return; }
+    pending.current = true;
+    setSaving(true);
+    setError('');
+    const alreadyFailed = session.editSaveFailed;
+    try {
+      const saved = retry ? await session.retryEdit() : await session.appendPassage(prose);
+      if (saved) close();
+      else {
+        setRetry((retry || !alreadyFailed) && session.editSaveFailed);
+        setError(session.snapshot.error || 'The passage could not be saved. Try again.');
+      }
+    } finally {
+      pending.current = false;
+      setSaving(false);
+    }
+  }
+  return <Dialog title="Add passage" className="passage-dialog" close={cancel}>
+    <form onSubmit={save}>
+      <p id="passage-help">This saves your words without asking AI. Choose Continue when you want the next part.</p>
+      <label>Passage<textarea name="prose" data-dialog-focus maxLength={100_000} required readOnly={retry || saving || session.readOnly}
+        aria-describedby="passage-help" ref={editor} /></label>
+      {error && <p className="warning" role="alert">{error}</p>}
+      {confirmClose ? <div className="actions"><p role="status">Discard this unsaved passage?</p>
+        <button type="button" onClick={() => setConfirmClose(false)}>Keep editing</button>
+        <button type="button" onClick={close}>Discard passage</button>
+      </div> : <div className="actions">
+        <button type="button" disabled={saving} onClick={cancel}>Cancel</button>
+        {button(saving ? 'Saving…' : retry ? 'Retry save' : 'Save passage', session.readOnly || saving)}
+      </div>}
+    </form>
+  </Dialog>;
+}
+
+function NewStoryPanel({ session, open, drill, close, onCreated, panel }: Props & { panel: Extract<Panel, { kind: 'new' }> }) {
+  const { target, title, opening, returning, intent } = panel;
   const generator = target === 'project';
+  const play = intent === 'play';
+  const [player, setPlayer] = useState('');
+  const [partner, setPartner] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
-  return <Dialog title={generator ? 'New story generator' : 'New story'}
-    subtitle={generator ? 'Develop a reusable starting point with Coauthor.' : 'Start writing with Coauthor.'}
-    close={() => { if (!saving) close(); }}><form onSubmit={event => {
+  const pending = useRef(false);
+  const playerName = player.trim();
+  const partnerName = partner.trim();
+  const validName = (name: string) => Boolean(name && name.length <= 120 && !/\p{Cc}/u.test(name));
+  const action = play ? validName(playerName) ? `Create & write as ${playerName}` : 'Create & write'
+    : intent === 'idea' ? 'Start brainstorming' : intent === 'passage' ? 'Create & add passage' : generator ? 'Create generator' : 'Create story';
+  const heading = play ? 'Play a character' : intent === 'idea' ? 'Develop an idea'
+    : intent === 'passage' ? 'Continue my writing' : generator ? 'New story generator' : 'New story';
+  const subtitle = play ? 'Choose who plays each character.'
+    : intent === 'passage' ? 'Give your story a title. You’ll paste your passage in the next step.'
+      : generator ? 'Develop a reusable starting point with Coauthor in Story Builder.' : 'Start writing with Coauthor.';
+  async function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (saving) return;
+    if (pending.current || session.readOnly || session.lockSignal.aborted) return;
     const data = new FormData(event.currentTarget);
-    setError('');
+    const title = field(data, 'title').trim();
+    const narrator = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'narrator';
+    if (!title) { setError('Enter a title.'); return; }
+    if (play && (!validName(playerName) || !validName(partnerName))) { setError('Enter a name for each character.'); return; }
+    if (play && characterNameKey(playerName) === characterNameKey(partnerName)) {
+      setError('Choose two different character names.');
+      return;
+    }
+    pending.current = true;
     setSaving(true);
+    setError('');
     let scope: string | undefined;
-    void session.create(field(data, 'title'), target, source => {
-      scope = source.id;
-      return { ...source, opening: field(data, 'opening') };
-    }).then(saved => {
-      if (saved && scope && session.snapshot.source?.id === scope) onCreated(scope);
+    try {
+      const saved = await session.create(title, target, source => {
+        scope = source.id;
+        if (!play) return { ...source, opening: field(data, 'opening') };
+        return { ...source, partnership: { ...source.partnership, selectedViewpoint: narrator ? '' : playerName,
+          characters: [{ name: playerName, owner: 'author' }, { name: partnerName, owner: 'coauthor' }] } };
+      });
+      if (session.lockSignal.aborted || session.readOnly) return;
+      if (saved && scope && session.snapshot.source?.id === scope) onCreated(scope, undefined, intent);
       else setError(session.snapshot.error || 'Creation failed. Try again.');
-    }).finally(() => setSaving(false));
-  }}>
-    <label>Title<input name="title" defaultValue={title} maxLength={180} data-dialog-focus={!returning || undefined} required /></label>
-    {generator && <label>Existing text <span className="muted">(optional)</span><textarea name="opening" defaultValue={opening} maxLength={32_000} placeholder="Paste prose to use as the generator opening." /></label>}
-    {error && <p className="warning" role="alert">{error}</p>}
-    <div className="actions">
-      {button(generator ? 'Create generator' : 'Create story', session.readOnly || saving)}
-      <button type="button" className="outline" data-dialog-focus={returning || undefined} disabled={session.readOnly || saving} onClick={event => {
-        const data = new FormData(event.currentTarget.form!);
-        open({ kind: 'character-cards', from: 'new', creation: { target, title: field(data, 'title'), opening: field(data, 'opening') } });
-      }}>From character card…</button>
-    </div>
-  </form></Dialog>;
+    } finally {
+      pending.current = false;
+      setSaving(false);
+    }
+  }
+  function shortcut(next: NonNullable<typeof intent>, form: HTMLFormElement) {
+    drill({ kind: 'new', target, title: field(new FormData(form), 'title'), intent: next });
+  }
+  return <Dialog title={heading} subtitle={subtitle} className="new-source-dialog"
+    close={() => { if (!pending.current) close(); }}>
+    <form onSubmit={create}>
+      <label>Title<input name="title" defaultValue={title} maxLength={180} data-dialog-focus={!returning || undefined} required /></label>
+      {play && <>
+        <label>Who do you play?<input value={player} maxLength={120} required onChange={event => setPlayer(event.target.value)} /></label>
+        <label>Who should Coauthor play?<input value={partner} maxLength={120} required onChange={event => setPartner(event.target.value)} /></label>
+        {playerName && partnerName && <p className="character-assignment">You play <strong>{playerName}</strong>. Coauthor plays <strong>{partnerName}</strong>.</p>}
+        <p className="muted">Choose a viewpoint for the next turn. You can change it in Writing.</p>
+      </>}
+      {generator && !intent && <>
+        <label>Opening prose (optional)<textarea name="opening" defaultValue={opening} maxLength={32_000}
+          aria-describedby="opening-prose-help" placeholder="Paste prose to use as the generator opening." /></label>
+        <small id="opening-prose-help" className="muted">Bring your ideas and questions to the discussion after creating the generator.</small>
+      </>}
+      {error && <p className="warning" role="alert">{error}</p>}
+      <div className="actions">
+        {button(saving ? 'Creating…' : action, session.readOnly || saving)}
+        {play && <button type="submit" value="narrator" className="outline" disabled={session.readOnly || saving}>Create as narrator</button>}
+        {intent ? <button type="button" disabled={saving} onClick={close}>Cancel</button>
+          : <button type="button" className="outline" data-dialog-focus={returning || undefined} disabled={session.readOnly || saving} onClick={event => {
+            const data = new FormData(event.currentTarget.form!);
+            open({ kind: 'character-cards', from: 'new', creation: { target, title: field(data, 'title'), opening: field(data, 'opening') } });
+          }}>From character card…</button>}
+      </div>
+      {!intent && <div className="actions creation-shortcuts">
+        {generator
+          ? <button type="button" disabled={session.readOnly || saving} onClick={event => shortcut('idea', event.currentTarget.form!)}>Develop an idea</button>
+          : <>
+            <button type="button" disabled={session.readOnly || saving} onClick={event => shortcut('play', event.currentTarget.form!)}>Play a character</button>
+            <button type="button" disabled={session.readOnly || saving} onClick={event => shortcut('passage', event.currentTarget.form!)}>Continue my writing</button>
+          </>}
+      </div>}
+    </form>
+  </Dialog>;
 }

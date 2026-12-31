@@ -52,7 +52,12 @@
 - Simulated Drive journeys cover two-profile sync and conflicts, retries, removal and recovery. Local writing stays available during Drive work. Sync Diagnostics uses session-only metadata. See [the specification](SPEC.md) for storage and authority boundaries.
 - Guided and Selective use Narrative style, including optional saved profiles and technique overrides. The prose style guidance applies to Narrative and the generator’s proposed Opening. Ordinary Story Builder, Brainstorm and standalone Writing Discuss use a short conversational cue drawn from the saved techniques. In Story Builder and Brainstorm, **What stands out?** sends one ordinary question when the draft is empty. Custom writing instructions apply to Narrative and the proposed generator Opening. Their optional AI review remains explicit. Encrypted backup format 5 preserves style, and plaintext exports omit it. The storage contract protects direct copies to older main readers.
 
+- First use offers keyless guided demos, an explicit AI connection recovery action, and three ways to begin from an empty Library. Writers can assign character control and choose a viewpoint, open a title-only Story Builder project, or save their own passage before asking for a reply. The quick viewpoint list fills unused recent slots from eligible characters.
+
 ## Verification
+
+First use passed the production build, 523 offline tests with one opt-in benchmark skipped, and 142 Chromium journeys across the full suite and focused repairs. The six independent first-use journeys cover desktop and touch-emulated phone layouts, missing-key recovery, explicit retry and saved replies after encrypted reopen. Provider replies and the Drive fixtures in the regression suite were intercepted.
+
 
 Sensory batches passed focused Session and intercepted Chromium checks for repeated names, three requests for four sketches, and four requests for a seven-subject batch. The checks covered exact wire questions, partial replies, stop and stale-response fencing, retrying a local write without another provider request, deliberate copies, encrypted reopen and independent Undo. Chromium exercised both themes at phone, reduced-height, landscape and desktop sizes. The build, 451 offline tests and 105 Chromium journeys passed with a synthetic Drive client. The optional benchmark was skipped.
 

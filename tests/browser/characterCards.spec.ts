@@ -103,13 +103,13 @@ test('returns from card review with the generator form intact and keeps its ente
   await action.click();
   await expect(form.getByLabel('Title')).toBeFocused();
   await form.getByLabel('Title').fill(title);
-  await form.getByLabel('Existing text').fill(opening);
+  await form.getByLabel('Opening prose (optional)').fill(opening);
   await fromCard.click();
   await expect(choose).toBeFocused();
   await panel.getByRole('button', { name: 'Back to creation' }).click();
   await expect(fromCard).toBeFocused();
   await expect(form.getByLabel('Title')).toHaveValue(title);
-  await expect(form.getByLabel('Existing text')).toHaveValue(opening);
+  await expect(form.getByLabel('Opening prose (optional)')).toHaveValue(opening);
 
   async function review() {
     await choose.setInputFiles(pngCard);
@@ -128,7 +128,7 @@ test('returns from card review with the generator form intact and keeps its ente
   await expect(panel.getByRole('button', { name: 'Create generator', exact: true })).toBeDisabled();
   await page.keyboard.press('Escape');
   await expect(fromCard).toBeFocused();
-  await expect(form.getByLabel('Existing text')).toHaveValue(opening);
+  await expect(form.getByLabel('Opening prose (optional)')).toHaveValue(opening);
   await page.keyboard.press('Escape');
   await expect(action).toBeFocused();
   await expect(page.getByRole('button', { name: title, exact: true })).toHaveCount(0);
@@ -136,7 +136,7 @@ test('returns from card review with the generator form intact and keeps its ente
   await action.click();
   await expect(form.getByLabel('Title')).toBeEmpty();
   await form.getByLabel('Title').fill(title);
-  await form.getByLabel('Existing text').fill(opening);
+  await form.getByLabel('Opening prose (optional)').fill(opening);
   await fromCard.click();
   await review();
   await panel.getByRole('button', { name: 'Create generator', exact: true }).click();
