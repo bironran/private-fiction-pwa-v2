@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { expect, test, type BrowserContext, type Locator, type Page, type TestInfo } from '@playwright/test';
+import { errors, expect, test, type BrowserContext, type Locator, type Page, type TestInfo } from '@playwright/test';
 import fixtures from '../fixtures/first-use.json' with { type: 'json' };
 import drafts from '../fixtures/first-use-drafts.json' with { type: 'json' };
 
@@ -64,11 +64,24 @@ async function openRoot(page: Page, root: URL, testInfo: TestInfo) {
   }
 }
 
-const act = (phone: boolean, item: Locator) => phone ? item.tap() : item.press('Enter');
+const act = (phone: boolean, item: Locator, options?: { timeout: number }) => phone ? item.tap(options) : item.press('Enter', options);
 const dimensions = (locator: Locator) => locator.evaluate(node => {
   const { width, height } = node.getBoundingClientRect();
   return [width, height];
 });
+
+async function reopenAfterUnlock(phone: boolean, draft: Locator, libraryItem: Locator) {
+  await expect(draft.or(libraryItem)).toBeVisible();
+  if (!await draft.isVisible()) {
+    try {
+      await act(phone, libraryItem, { timeout: 3000 });
+    } catch (error) {
+      // Automatic resume can replace the Library while the manual action is pending.
+      if (!(error instanceof errors.TimeoutError) || !await draft.isVisible()) throw error;
+    }
+  }
+  await expect(draft).toBeVisible();
+}
 
 async function verifyDiscovery(page: Page, root: URL, info: TestInfo, phone: boolean) {
   await openRoot(page, root, info);
@@ -335,8 +348,7 @@ for (const [layout, viewport] of Object.entries(fixtures.layouts)) {
         await page.getByLabel('Vault passphrase', { exact: true }).fill(passphrase);
         await act(phone, button(page, 'Unlock'));
         const savedItem = button(page.locator('.shelf'), scenario.title);
-        await expect(view.draft.or(savedItem)).toBeVisible();
-        if (await savedItem.isVisible()) await act(phone, savedItem);
+        await reopenAfterUnlock(phone, view.draft, savedItem);
         await checkReply(page, scenario);
         if (view.idea) {
           await act(phone, page.getByRole('button', { name: 'Open library', exact: true }));
@@ -598,8 +610,7 @@ test.describe('first-use regressions', () => {
     await page.getByLabel('Vault passphrase', { exact: true }).fill(passphrase);
     await button(page, 'Unlock').tap();
     const savedItem = button(page.locator('.shelf'), scenario.title);
-    await expect(view.draft.or(savedItem)).toBeVisible();
-    if (await savedItem.isVisible()) await savedItem.tap();
+    await reopenAfterUnlock(true, view.draft, savedItem);
     await expect(notice(page)).toHaveCount(0);
     expect(mock.calls).toEqual([]);
     const retry = button(view.pane, 'Retry');
@@ -786,9 +797,7 @@ for (const [layout, viewport] of Object.entries(fixtures.layouts)) {
       await page.reload();
       await page.getByLabel('Vault passphrase', { exact: true }).fill(passphrase);
       await act(phone, button(page, 'Unlock'));
-      const item = button(page.locator('.shelf'), editedTitle);
-      await expect(view.draft.or(item)).toBeVisible();
-      if (await item.isVisible()) await act(phone, item);
+      await reopenAfterUnlock(phone, view.draft, button(page.locator('.shelf'), editedTitle));
       await checkOpening(page, text);
       await expect(view.pane.locator('.message')).toHaveCount(0);
       await view.draft.fill(scenario.input);
@@ -1168,8 +1177,7 @@ test.describe('R02 local safeguards', () => {
     await page.getByLabel('Vault passphrase', { exact: true }).fill(passphrase);
     await button(page, 'Unlock').tap();
     const item = button(page.locator('.shelf'), scenario.title);
-    await expect(view.draft.or(item)).toBeVisible();
-    if (await item.isVisible()) await item.tap();
+    await reopenAfterUnlock(true, view.draft, item);
     const rescue = page.locator('.recovery-toast[role="status"]');
     await expect(rescue).toContainText('The story changed since these drafts were saved.');
     await expect(rescue).not.toHaveClass(/connection-notice/);
