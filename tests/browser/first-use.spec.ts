@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test, type BrowserContext, type Locator, type Page, type TestInfo } from '@playwright/test';
 import fixtures from '../fixtures/first-use.json' with { type: 'json' };
+import drafts from '../fixtures/first-use-drafts.json' with { type: 'json' };
 
 type Scenario = typeof fixtures.cases[number];
 const passphrase = 'Synthetic first use vault';
@@ -43,6 +44,8 @@ async function intercept(context: BrowserContext, root: URL, scenario: Scenario)
 }
 
 async function openRoot(page: Page, root: URL, testInfo: TestInfo) {
+  const target = testInfo.config.metadata.expectedRoot;
+  if (target) expect(root.href).toBe(target);
   await page.goto(root.href);
   await expect(page).toHaveURL(root.href);
   const identity = await page.evaluate(async () => {
@@ -51,6 +54,10 @@ async function openRoot(page: Page, root: URL, testInfo: TestInfo) {
   });
   expect(identity.app).toBe('private-fiction-v2');
   expect(identity.channel).toBe(testInfo.config.metadata.expectedChannel ?? 'stable');
+  if (testInfo.config.metadata.expectedBuiltAt) expect(identity.builtAt).toBe(testInfo.config.metadata.expectedBuiltAt);
+  if (testInfo.config.metadata.expectedStorageContract) {
+    expect(identity.storageContract).toBe(testInfo.config.metadata.expectedStorageContract);
+  }
   if (testInfo.config.metadata.expectedRevision) {
     expect(identity.revision).toBe(testInfo.config.metadata.expectedRevision);
     expect(identity.dirty).toBe(false);
@@ -274,6 +281,21 @@ for (const [layout, viewport] of Object.entries(fixtures.layouts)) {
         await retained();
         expect(mock.calls).toEqual([]);
         await page.screenshot({ path: info.outputPath('before.png') });
+        await act(phone, button(error, 'Guide'));
+        await expect(dialog(page, 'Guide').getByRole('heading', { name: 'Connect your AI' })).toBeVisible();
+        await page.keyboard.press('Escape');
+        const diagnostics = button(error, 'Diagnostics');
+        if (await diagnostics.isVisible()) {
+          await act(phone, diagnostics);
+          await expect(dialog(page, 'Action diagnostics')).toBeVisible();
+          await page.keyboard.press('Escape');
+        }
+        await act(phone, button(error, 'Dismiss notice'));
+        await expect(error).toHaveCount(0);
+        await retained();
+        await act(phone, retry);
+        await expect(error).toBeVisible();
+        expect(mock.calls).toEqual([]);
         async function recovery() {
           await act(phone, button(error, 'Connect AI'));
           const form = dialog(page, 'Connect AI');
@@ -611,6 +633,7 @@ test('returning writers can use the shortcuts and keep the optional setup prefer
   await preferences.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Drive & data', exact: true }).press('Enter');
   await expect(preferences.getByRole('heading', { name: 'Drive & data', exact: true })).toBeInViewport();
   await button(preferences, 'Save settings').press('Enter');
+  await expect(preferences).toBeHidden();
 
   await button(page, 'New story').press('Enter');
   const blank = dialog(page, 'New story');
@@ -645,4 +668,584 @@ test('returning writers can use the shortcuts and keep the optional setup prefer
   expect(mock.calls).toEqual([]);
   // The ordinary Settings dialog preloads the sign-in script. The route aborts it.
   expect(mock.blocked.every(url => url === 'https://accounts.google.com/gsi/client')).toBe(true);
+});
+
+for (const [layout, viewport] of Object.entries(fixtures.layouts)) {
+  const phone = layout === 'phone';
+  test.describe(`R02 ${layout}`, () => {
+    test.use({ viewport: { width: viewport.width, height: viewport.height }, isMobile: phone, hasTouch: phone,
+      serviceWorkers: 'block', colorScheme: phone ? 'dark' : 'light' });
+
+    const generator = (page: Page) => dialog(page, 'New story generator');
+    const idea = (page: Page) => dialog(page, 'Develop an idea');
+    const opening = (form: Locator) => form.getByLabel('Opening prose (optional)');
+    async function fresh(page: Page, context: BrowserContext, baseURL: string, info: TestInfo, scenario = fixtures.cases[1],
+      connected = false) {
+      const root = new URL(baseURL);
+      const mock = await intercept(context, root, scenario);
+      await openRoot(page, root, info);
+      expect(await page.evaluate(() => [innerWidth, innerHeight])).toEqual([viewport.width, viewport.height]);
+      await createVault(page, phone, connected ? { connected } : { skip: true });
+      return mock;
+    }
+    async function enterGenerator(page: Page, draft: { title: string; opening: string } = drafts.generator) {
+      await act(phone, button(page, 'New story generator'));
+      const form = generator(page);
+      await form.getByLabel('Title').fill(draft.title);
+      await opening(form).fill(draft.opening);
+      return form;
+    }
+    async function goToIdea(page: Page, text: string) {
+      await act(phone, button(generator(page), 'Develop an idea'));
+      const child = idea(page);
+      await expect(child.getByText('Your opening prose will be saved with this generator.')).toHaveCount(text.trim() ? 1 : 0);
+      await expect(opening(child)).toHaveCount(0);
+      return child;
+    }
+    async function emptyLibrary(page: Page) {
+      await act(phone, button(page, 'Open library'));
+      await expect(page.getByRole('region', { name: 'Stories', exact: true }).locator('.book')).toHaveCount(0);
+      return page.getByRole('region', { name: 'Reusable story generators', exact: true }).locator('.book');
+    }
+    async function checkOpening(page: Page, text: string) {
+      await act(phone, button(page, 'Memory').filter({ visible: true }));
+      const saved = page.locator('[aria-label="Saved Opening"]');
+      await expect(saved).toBeVisible();
+      if (text.length > 280) await act(phone, button(saved.locator('..'), 'Show all'));
+      expect(await saved.textContent()).toBe(text || 'No saved opening.');
+      await expect(page.getByText('No saved foundation.', { exact: true })).toBeVisible();
+      if (phone) await act(true, button(page.getByRole('navigation', { name: 'Panes' }), 'Coauthor'));
+    }
+    async function dismiss(page: Page, form: Locator, how: 'Cancel' | 'Escape' | 'Close dialog') {
+      if (how === 'Escape') await page.keyboard.press('Escape');
+      else await act(phone, button(form, how));
+    }
+
+    test('G1 restores the typed generator after Cancel', async ({ context, page, baseURL }, info) => {
+      const mock = await fresh(page, context, baseURL!, info);
+      const { title, opening: text } = drafts.reproduction;
+      const parent = await enterGenerator(page, { title, opening: text });
+      const shortcut = button(parent, 'Develop an idea');
+      await act(phone, shortcut);
+      await act(phone, button(idea(page), 'Cancel'));
+      await expect(parent).toBeVisible();
+      await expect(parent.getByLabel('Title')).toHaveValue(title);
+      await expect(opening(parent)).toHaveValue(text);
+      await expect(shortcut).toBeFocused();
+      await page.screenshot({ path: info.outputPath('restored-generator.png') });
+      await act(phone, button(parent, 'Close dialog'));
+      await expect(page.locator('.book')).toHaveCount(0);
+      await expect(button(page, 'New story generator')).toBeFocused();
+      await act(phone, button(page, 'New story generator'));
+      await expect(parent.getByLabel('Title')).toBeEmpty();
+      await expect(opening(parent)).toBeEmpty();
+      expect(mock.calls).toEqual([]);
+      expect(mock.blocked).toEqual([]);
+    });
+
+    test('G2 restores the parent independently of child edits and focuses the invoking control', async ({ context, page, baseURL }, info) => {
+      const mock = await fresh(page, context, baseURL!, info);
+      const parent = await enterGenerator(page);
+      let text = drafts.generator.opening;
+      for (const method of ['Escape', 'Close dialog', 'Back to edit opening', 'Escape'] as const) {
+        const child = await goToIdea(page, text);
+        await expect(child.getByLabel('Title')).toHaveValue(drafts.generator.title);
+        await child.getByLabel('Title').fill(drafts.generator.editedTitle);
+        if (method === 'Back to edit opening') await act(phone, button(child, method));
+        else await dismiss(page, child, method);
+        await expect(parent.getByLabel('Title')).toHaveValue(drafts.generator.title);
+        await expect(opening(parent)).toHaveValue(text);
+        await expect(method === 'Back to edit opening' ? opening(parent) : button(parent, 'Develop an idea')).toBeFocused();
+        text += '\nΩ';
+        await opening(parent).fill(text);
+      }
+      await act(phone, button(parent, 'Close dialog'));
+      await expect(page.locator('.book')).toHaveCount(0);
+      expect(mock.calls).toEqual([]);
+      expect(mock.blocked).toEqual([]);
+    });
+
+    test('G3 saves the exact opening once and sends it as opening context after encrypted reopen', async ({ context, page, baseURL }, info) => {
+      const scenario = fixtures.cases[1];
+      const mock = await fresh(page, context, baseURL!, info, scenario, true);
+      const { editedTitle, opening: text } = drafts.generator;
+      await enterGenerator(page);
+      const child = await goToIdea(page, text);
+      await child.getByLabel('Title').fill(editedTitle);
+      await page.screenshot({ path: info.outputPath('carried-opening.png') });
+      await act(phone, button(child, 'Start brainstorming'));
+      const view = surface(page, scenario);
+      await expect(view.draft).toBeFocused();
+      await expect(view.pane.locator('.message')).toHaveCount(0);
+      await checkOpening(page, text);
+      expect(mock.calls).toEqual([]);
+      const projects = await emptyLibrary(page);
+      await expect(projects).toHaveCount(1);
+      await act(phone, button(page.locator('.shelf'), editedTitle));
+      await checkOpening(page, text);
+      await page.reload();
+      await page.getByLabel('Vault passphrase', { exact: true }).fill(passphrase);
+      await act(phone, button(page, 'Unlock'));
+      const item = button(page.locator('.shelf'), editedTitle);
+      await expect(view.draft.or(item)).toBeVisible();
+      if (await item.isVisible()) await act(phone, item);
+      await checkOpening(page, text);
+      await expect(view.pane.locator('.message')).toHaveCount(0);
+      await view.draft.fill(scenario.input);
+      await act(phone, view.attempt);
+      await checkReply(page, scenario);
+      expect(mock.calls).toHaveLength(1);
+      expect(mock.calls[0]).toMatchObject({ task: 'brainstorm', model, data: {
+        foundation: '', openingDraft: text, currentAuthor: scenario.input, recent: [],
+      } });
+      expect(mock.blocked).toEqual([]);
+    });
+
+    test('G4 clearing the parent opening prevents a stale carry and direct Library cancellation returns focus', async ({ context, page, baseURL }, info) => {
+      const mock = await fresh(page, context, baseURL!, info);
+      const direct = button(page, 'Develop an idea');
+      for (const method of ['Cancel', 'Escape', 'Close dialog'] as const) {
+        await act(phone, direct);
+        await expect(opening(idea(page))).toHaveCount(0);
+        await expect(button(idea(page), 'Back to edit opening')).toHaveCount(0);
+        await dismiss(page, idea(page), method);
+        await expect(direct).toBeFocused();
+      }
+      const parent = await enterGenerator(page);
+      const child = await goToIdea(page, drafts.generator.opening);
+      await act(phone, button(child, 'Back to edit opening'));
+      await opening(parent).clear();
+      await goToIdea(page, '');
+      await expect(button(child, 'Back to edit opening')).toHaveCount(0);
+      await act(phone, button(child, 'Start brainstorming'));
+      await checkOpening(page, '');
+      const projects = await emptyLibrary(page);
+      await expect(projects).toHaveCount(1);
+      await enterGenerator(page, { ...drafts.generator, title: 'Ordinary blank', opening: '' });
+      await act(phone, button(parent, 'Create generator'));
+      await checkOpening(page, '');
+      expect(mock.calls).toEqual([]);
+      expect(mock.blocked).toEqual([]);
+    });
+
+    for (const [index, scenario] of [fixtures.cases[0], fixtures.cases[2]].entries()) {
+      test(`S${index + 1} preserves the title through all ${scenario.start} cancellation paths`, async ({ context, page, baseURL }, info) => {
+        const mock = await fresh(page, context, baseURL!, info, scenario);
+        await act(phone, button(page, 'New story'));
+        const parent = dialog(page, 'New story');
+        const child = dialog(page, scenario.start);
+        const shortcut = button(parent, scenario.start);
+        await parent.getByLabel('Title').fill(drafts.story.title);
+        for (const method of ['Cancel', 'Escape', 'Close dialog'] as const) {
+          await act(phone, shortcut);
+          await expect(child.getByLabel('Title')).toHaveValue(drafts.story.title);
+          await child.getByLabel('Title').fill('Unsaved child title');
+          await dismiss(page, child, method);
+          await expect(parent.getByLabel('Title')).toHaveValue(drafts.story.title);
+          await expect(shortcut).toBeFocused();
+        }
+        await act(phone, shortcut);
+        await child.getByLabel('Title').fill(drafts.story.editedTitle);
+        if (index === 0) {
+          await child.getByLabel('Who do you play?').fill(scenario.player!);
+          await child.getByLabel('Who should Coauthor play?').fill(scenario.partner!);
+          await act(phone, button(child, 'Create & write as Nell'));
+          await expect(page.getByRole('combobox', { name: 'Viewpoint: Nell' })).toBeVisible();
+          await expect(page.getByLabel('Story draft')).toBeFocused();
+          await act(phone, page.getByLabel('App menu'));
+          await act(phone, button(page, 'POV & agency'));
+          const owners = dialog(page, 'POV & agency');
+          await expect(owners.getByLabel('Character name').first()).toHaveValue('Nell');
+          await expect(owners.getByLabel('Character owner').first()).toHaveValue('author');
+          await expect(owners.getByLabel('Character name').last()).toHaveValue('Jo');
+          await expect(owners.getByLabel('Character owner').last()).toHaveValue('coauthor');
+          await page.keyboard.press('Escape');
+        } else {
+          await act(phone, button(child, 'Create & add passage'));
+          const passage = dialog(page, 'Add passage');
+          await expect(passage).toBeVisible();
+          await act(phone, button(passage, 'Cancel'));
+        }
+        await expect(dialog(page, 'Make it your story')).toHaveCount(0);
+        await expect(surface(page, scenario).turns).toHaveCount(0);
+        await act(phone, button(page, 'Open library'));
+        await expect(page.locator('.book')).toHaveCount(1);
+        await expect(button(page.locator('.shelf'), drafts.story.editedTitle)).toBeVisible();
+        expect(mock.calls).toEqual([]);
+        expect(mock.blocked).toEqual([]);
+      });
+    }
+
+    test('N1 leaves all pane controls reachable and connects from the exact failed discussion', async ({ context, page, baseURL }, info) => {
+      const scenario = fixtures.cases[2];
+      const mock = await fresh(page, context, baseURL!, info, scenario);
+      const view = await start(page, scenario, phone);
+      const alert = notice(page);
+      const nav = page.getByRole('navigation', { name: 'Panes' });
+      const heading = view.pane.locator('.pane-heading');
+      const composerBefore = await view.draft.boundingBox();
+      await view.send();
+      await expect(alert).toBeVisible();
+      if (phone) {
+        const box = (await alert.boundingBox())!;
+        const prose = view.turns.first().locator('.prose');
+        const controls = await alert.getByRole('button').all();
+        expect(box.height).toBeLessThanOrEqual(96);
+        expect(box.y).toBeGreaterThanOrEqual((await heading.boundingBox())!.y + (await heading.boundingBox())!.height);
+        for (const control of [...controls, button(nav, 'Coauthor'), button(view.pane, 'Add passage'), view.draft, view.attempt]) {
+          await hit(control);
+        }
+        for (const control of controls) expect(Math.min(...await dimensions(control))).toBeGreaterThanOrEqual(44);
+        expect(new Set(await Promise.all(controls.map(async control => (await control.boundingBox())!.y))).size).toBe(1);
+        expect((await prose.boundingBox())!.y).toBeGreaterThanOrEqual(box.y + box.height);
+        await expect(prose).toBeInViewport();
+        const firstLine = await prose.evaluate(node => {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          const first = [...range.getClientRects()].find(rect => rect.width > 10 && rect.height > 0)!;
+          return { y: first.y, hit: node.contains(document.elementFromPoint(first.x + 8, first.y + first.height / 2)) };
+        });
+        expect(firstLine.hit).toBe(true);
+        await info.attach('notice-geometry', { contentType: 'application/json', body: JSON.stringify({
+          alert: box, heading: await heading.boundingBox(), prose: await prose.boundingBox(), firstLine, draft: await view.draft.boundingBox(),
+          actions: await Promise.all(controls.map(control => control.boundingBox())),
+        }) });
+      }
+      expect(await view.draft.boundingBox()).toEqual(composerBefore);
+      await page.screenshot({ path: info.outputPath('continue-notice.png') });
+      await act(phone, button(alert, 'Guide'));
+      await expect(dialog(page, 'Guide').getByRole('heading', { name: 'Connect your AI' })).toBeVisible();
+      await page.keyboard.press('Escape');
+      await act(phone, button(alert, 'Dismiss notice'));
+      await expect(alert).toHaveCount(0);
+      expect(await view.draft.boundingBox()).toEqual(composerBefore);
+
+      await act(phone, button(view.pane, 'Add passage'));
+      const add = dialog(page, 'Add passage');
+      await add.getByLabel('Passage', { exact: true }).fill('The porter turned another page.\n\n'.repeat(40));
+      await act(phone, button(add, 'Save passage'));
+      await expect(view.turns).toHaveCount(2);
+      const reading = view.pane.locator('.story-reading');
+      await reading.evaluate(node => { node.scrollTop = 180; });
+      const readingTop = () => reading.evaluate(node => node.scrollTop);
+      await expect.poll(readingTop).toBe(180);
+      await view.send();
+      await expect(alert).toBeVisible();
+      expect(await readingTop()).toBe(180);
+      await act(phone, button(alert, 'Dismiss notice'));
+      expect(await readingTop()).toBe(180);
+
+      if (phone) await act(true, button(nav, 'Coauthor'));
+      const chat = page.getByRole('region', { name: 'Writing Coauthor' });
+      const draft = chat.getByRole('textbox', { name: 'Writing Coauthor draft', exact: true });
+      const premise = fixtures.cases[1].input;
+      await draft.fill(premise);
+      await act(phone, button(chat, 'Discuss'));
+      const retry = button(chat, 'Retry reply');
+      await expect(chat.getByText(premise, { exact: true })).toHaveCount(1);
+      await act(phone, button(alert, 'Diagnostics'));
+      await expect(dialog(page, 'Action diagnostics')).toBeVisible();
+      await page.keyboard.press('Escape');
+      const connect = button(alert, 'Connect AI');
+      await act(phone, connect);
+      const form = dialog(page, 'Connect AI');
+      await act(phone, button(form, 'Cancel'));
+      await expect(connect).toBeFocused();
+      await act(phone, retry);
+      expect(mock.calls).toEqual([]);
+      await act(phone, connect);
+      await form.getByLabel('API key', { exact: true }).fill('synthetic-' + randomUUID());
+      await act(phone, button(form, 'Save connection'));
+      await expect(retry).toBeFocused();
+      await expect(alert).toHaveCount(0);
+      await expect(chat.getByText(premise, { exact: true })).toHaveCount(1);
+      expect(mock.calls).toEqual([]);
+      expect(mock.blocked).toEqual([]);
+    });
+
+    test('N2 keeps connection and retry reachable at short height', async ({ context, page, baseURL }, info) => {
+      const scenario = fixtures.cases[0];
+      const mock = await fresh(page, context, baseURL!, info, scenario);
+      const view = await start(page, scenario, phone);
+      const alert = notice(page);
+      const connect = button(alert, 'Connect AI');
+      const form = dialog(page, 'Connect AI');
+      const key = form.getByLabel('API key', { exact: true });
+      const cancel = button(form, 'Cancel');
+      const save = button(form, 'Save connection');
+      for (const size of phone ? fixtures.checks : [{ width: 1363, height: 460 }]) {
+        await page.setViewportSize(size);
+        await page.emulateMedia({ colorScheme: size.width === 312 ? 'light' : 'dark' });
+        await page.evaluate(large => { document.documentElement.style.fontSize = large ? '125%' : ''; }, size.width === 312);
+        await view.send();
+        await hit(view.attempt);
+        await hit(connect);
+        if (phone) {
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+          expect(await alert.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+        }
+        await act(phone, connect);
+        await expect(key).toBeFocused();
+        await hit(key);
+        await hit(cancel);
+        await expect(save).toBeInViewport();
+        await act(phone, cancel);
+        await expect(connect).toBeFocused();
+        await act(phone, button(view.pane, 'Retry'));
+        await expect(alert).toBeVisible();
+        await expect(view.draft).toHaveValue(scenario.input);
+      }
+      await page.setViewportSize(viewport);
+      await act(phone, connect);
+      if (phone) {
+        await page.evaluate(() => {
+          const visual = window.visualViewport!;
+          Object.defineProperties(visual, { height: { value: 460, configurable: true },
+            offsetTop: { value: 78, configurable: true } });
+          visual.dispatchEvent(new Event('resize'));
+        });
+        await expect(page.locator('html')).toHaveAttribute('data-keyboard', 'open');
+      }
+      for (const control of [key, cancel, save]) {
+        await expect(control).toBeInViewport();
+        if (phone) {
+          const bounds = (await control.boundingBox())!;
+          expect(bounds.y).toBeGreaterThanOrEqual(78);
+          expect(bounds.y + bounds.height).toBeLessThanOrEqual(538);
+        }
+      }
+      await page.screenshot({ path: info.outputPath('connection-short.png') });
+      await key.fill('synthetic-' + randomUUID());
+      await act(phone, save);
+      await expect(form).toBeHidden();
+      await expect(alert).toHaveCount(0);
+      await expect(view.draft).toBeFocused();
+      await expect(view.draft).toHaveValue(scenario.input);
+      await hit(view.attempt);
+      expect(mock.calls).toEqual([]);
+      expect(mock.blocked).toEqual([]);
+    });
+  });
+}
+
+async function hit(item: Locator) {
+  await expect(item).toBeInViewport();
+  await expect.poll(() => item.evaluate(node => {
+    const box = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  })).toBe(true);
+}
+
+test.describe('R02 local safeguards', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: 'block' });
+
+  test('a maximum-length carried opening survives quota failure, validation and repeated submit', async ({ page, context, baseURL }, info) => {
+    const root = new URL(baseURL!);
+    const mock = await intercept(context, root, fixtures.cases[1]);
+    await openRoot(page, root, info);
+    await createVault(page, true, { skip: true });
+    const generator = dialog(page, 'New story generator');
+    const idea = dialog(page, 'Develop an idea');
+    const text = 'A'.repeat(31_996) + '\n\nΩ!';
+    const create = button(idea, 'Start brainstorming');
+    await button(page, 'New story generator').tap();
+    await generator.getByLabel('Title').fill(drafts.generator.title);
+    await generator.getByLabel('Opening prose (optional)').fill(text);
+    await button(generator, 'Develop an idea').tap();
+    await idea.getByLabel('Title').fill(' ');
+    await create.tap();
+    await expect(idea.getByRole('alert')).toHaveText('Enter a title.');
+    await idea.getByLabel('Title').fill(drafts.generator.editedTitle);
+    await page.evaluate(() => {
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (value, key) {
+        if (key === '1') {
+          IDBObjectStore.prototype.put = put;
+          throw new DOMException('Synthetic storage limit', 'QuotaExceededError');
+        }
+        return put.call(this, value, key);
+      };
+    });
+    await create.tap();
+    await expect(idea.getByRole('alert')).toContainText('storage limit');
+    await expect(idea.getByLabel('Title')).toHaveValue(drafts.generator.editedTitle);
+    await expect(button(idea, 'Back to edit opening')).toBeVisible();
+    await create.evaluate((element: HTMLButtonElement) => {
+      element.form!.requestSubmit(element);
+      element.form!.requestSubmit(element);
+      (element.closest('dialog')!.querySelector('[aria-label="Close dialog"]') as HTMLButtonElement).click();
+    });
+    await expect(idea).toBeHidden();
+    await button(page, 'Memory').filter({ visible: true }).tap();
+    const saved = page.locator('[aria-label="Saved Opening"]');
+    await button(saved.locator('..'), 'Show all').tap();
+    expect(await saved.textContent()).toBe(text);
+    await button(page, 'Open library').tap();
+    await expect(page.locator('.book')).toHaveCount(1);
+
+    for (const [title, opening, shortcut] of [
+      ['Ordinary long opening', text, false], ['Ordinary spaces', '  \n\t  ', false], ['Shortcut spaces', '  \n\t  ', true],
+    ] as const) {
+      await button(page, 'New story generator').tap();
+      await generator.getByLabel('Title').fill(title);
+      await generator.getByLabel('Opening prose (optional)').fill(opening);
+      if (shortcut) {
+        await button(generator, 'Develop an idea').tap();
+        await expect(button(idea, 'Back to edit opening')).toHaveCount(0);
+        await create.tap();
+      } else {
+        await button(generator, 'Create generator').tap();
+      }
+      await button(page, 'Memory').filter({ visible: true }).tap();
+      if (opening === text) await button(saved.locator('..'), 'Show all').tap();
+      expect(await saved.textContent()).toBe(opening);
+      await button(page, 'Open library').tap();
+    }
+    await expect(page.locator('.book')).toHaveCount(4);
+    expect(mock.calls).toEqual([]);
+    expect(mock.blocked).toEqual([]);
+  });
+
+  test('read-only and idle lock do not resume an unsaved creation snapshot', async ({ page, context, baseURL }, info) => {
+    const root = new URL(baseURL!);
+    const mock = await intercept(context, root, fixtures.cases[1]);
+    await page.clock.install();
+    await openRoot(page, root, info);
+    await createVault(page, true, { skip: true });
+    const generator = dialog(page, 'New story generator');
+    await button(page, 'New story generator').tap();
+    await generator.getByLabel('Title').fill(drafts.generator.title);
+    await generator.getByLabel('Opening prose (optional)').fill(drafts.generator.opening);
+    await button(generator, 'Develop an idea').tap();
+    const reader = await context.newPage();
+    try {
+      await openRoot(reader, root, info);
+      await reader.getByLabel('Vault passphrase').fill(passphrase);
+      await button(reader, 'Unlock').tap();
+      await expect(reader.getByRole('status', { name: 'Read-only tab' })).toBeVisible();
+      await expect(button(reader, 'New story generator')).toBeDisabled();
+      await expect(button(reader, 'Develop an idea')).toBeDisabled();
+    } finally { await reader.close(); }
+    await page.clock.fastForward(31 * 60_000);
+    await expect(dialog(page, 'Develop an idea')).toHaveCount(0);
+    await page.getByLabel('Vault passphrase').fill(passphrase);
+    await button(page, 'Unlock').tap();
+    await expect(page.locator('.book')).toHaveCount(0);
+    await button(page, 'New story generator').tap();
+    await expect(generator.getByLabel('Title')).toBeEmpty();
+    await expect(generator.getByLabel('Opening prose (optional)')).toBeEmpty();
+    expect(mock.calls).toEqual([]);
+    expect(mock.blocked).toEqual([]);
+  });
+
+  test('stale forward draft review keeps its own rescue actions ahead of connection recovery', async ({ page, context, baseURL }, info) => {
+    const root = new URL(baseURL!);
+    const scenario = fixtures.cases[2];
+    const mock = await intercept(context, root, scenario);
+    await openRoot(page, root, info);
+    await createVault(page, true, { skip: true });
+    const view = await start(page, scenario, true);
+    const waiting = 'This draft was written before the extra passage.';
+    await page.evaluate(() => {
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (value, key) {
+        const result = put.call(this, value, key);
+        if (key === 'device/continuity-v1') this.transaction.addEventListener('complete', () => {
+          document.documentElement.dataset.fixtureDraftCommitted = 'true';
+          IDBObjectStore.prototype.put = put;
+        }, { once: true });
+        return result;
+      };
+    });
+    await view.draft.fill(waiting);
+    await expect(page.locator('html')).toHaveAttribute('data-fixture-draft-committed', 'true');
+    await button(view.pane, 'Add passage').tap();
+    const add = dialog(page, 'Add passage');
+    await add.getByLabel('Passage', { exact: true }).fill('The porter returned.');
+    await button(add, 'Save passage').tap();
+    await expect(view.turns).toHaveCount(2);
+    await page.reload();
+    await page.getByLabel('Vault passphrase', { exact: true }).fill(passphrase);
+    await button(page, 'Unlock').tap();
+    const item = button(page.locator('.shelf'), scenario.title);
+    await expect(view.draft.or(item)).toBeVisible();
+    if (await item.isVisible()) await item.tap();
+    const rescue = page.locator('.recovery-toast[role="status"]');
+    await expect(rescue).toContainText('The story changed since these drafts were saved.');
+    await expect(rescue).not.toHaveClass(/connection-notice/);
+    await rescue.getByText('Review recovered text').tap();
+    await expect(rescue).toContainText(waiting);
+    const tabs = page.getByRole('navigation', { name: 'Panes' });
+    await rescue.getByText('Review recovered text').tap();
+    await button(rescue, 'Use drafts').tap();
+    await expect(view.draft).toHaveValue(waiting);
+    await expect(rescue).toHaveCount(0);
+    await hit(button(tabs, 'Coauthor'));
+    await view.send();
+    await expect(notice(page)).toHaveClass(/connection-notice/);
+    expect(mock.calls).toEqual([]);
+    expect(mock.blocked).toEqual([]);
+  });
+
+  test('Custom missing-key guidance survives compact layout and a local connection save failure', async ({ page, context, baseURL }, info) => {
+    const root = new URL(baseURL!);
+    const scenario = fixtures.cases[0];
+    const mock = await intercept(context, root, scenario);
+    await openRoot(page, root, info);
+    await createVault(page, true, { skip: true });
+    await page.getByLabel('App menu').tap();
+    await button(page, 'Settings').tap();
+    const settings = dialog(page, 'Settings');
+    const endpoint = 'https://custom-fixture.invalid:8443/Story';
+    await settings.getByLabel('Provider', { exact: true }).selectOption('custom');
+    await settings.getByLabel('API base URL').fill(endpoint);
+    await settings.getByLabel('Model ID', { exact: true }).fill('fixture-model');
+    await expect(button(settings, 'Test')).toBeDisabled();
+    const consent = dialog(page, 'Authorize custom provider');
+    const authorize = async (form: Locator) => {
+      await form.getByLabel('API key', { exact: true }).fill('synthetic-' + randomUUID());
+      await button(form, 'Authorize endpoint').tap();
+      await expect(consent.getByText(endpoint + '/chat/completions', { exact: true })).toBeVisible();
+      await expect(button(consent, 'Authorize')).toBeDisabled();
+      await consent.getByRole('checkbox').check();
+      await button(consent, 'Authorize').tap();
+    };
+    await authorize(settings);
+    await button(settings, 'Save settings').tap();
+    await expect(settings).toBeHidden();
+    await page.getByLabel('App menu').tap();
+    await button(page, 'Settings').tap();
+    await button(settings, 'Remove key on save').tap();
+    await button(settings, 'Save settings').tap();
+    await expect(settings).toBeHidden();
+    const view = await start(page, scenario, true);
+    await view.send();
+    const alert = notice(page);
+    await expect(alert).toContainText('Enter an API key for the saved Custom endpoint in Settings.');
+    await expect(alert.getByText('Connect AI to get a reply.')).toHaveCount(0);
+    await hit(view.attempt);
+    const connect = button(alert, 'Connect AI');
+    await connect.tap();
+    const form = dialog(page, 'Connect AI');
+    await expect(form.getByLabel('Provider', { exact: true })).toHaveValue('custom');
+    await expect(form.getByLabel('API base URL')).toHaveValue(endpoint);
+    await authorize(form);
+    await page.evaluate(() => {
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (value, key) {
+        if (key === '1') {
+          IDBObjectStore.prototype.put = put;
+          throw new DOMException('Synthetic storage limit', 'QuotaExceededError');
+        }
+        return put.call(this, value, key);
+      };
+    });
+    await button(form, 'Save connection').tap();
+    await expect(form.getByRole('alert')).toContainText('storage limit');
+    await expect(form.getByLabel('API key', { exact: true })).not.toBeEmpty();
+    await button(form, 'Cancel').tap();
+    await expect(view.draft).toHaveValue(scenario.input);
+    expect(mock.calls).toEqual([]);
+    expect(mock.blocked.every(url => url === 'https://accounts.google.com/gsi/client')).toBe(true);
+  });
 });

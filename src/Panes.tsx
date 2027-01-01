@@ -26,7 +26,7 @@ export type CreationIntent = 'play' | 'idea' | 'passage';
 
 export type NewSourceDraft = { target: Entry['kind']; title?: string; opening?: string };
 
-export type Panel = { kind: 'settings'; driveData?: boolean; savedBackup?: boolean; aiConnection?: boolean } |
+export type Panel = { kind: 'settings'; driveData?: boolean; savedBackup?: boolean; aiConnection?: boolean; connectionChain?: string } |
   { kind: 'guide'; entry: GuideEntry } |
   { kind: 'showcase' } |
   { kind: 'partnership' | 'personality' | 'viewpoints' | 'passage' | 'rename' | 'project-text' | 'foundation' | 'extracted-foundation' } |
@@ -35,7 +35,7 @@ export type Panel = { kind: 'settings'; driveData?: boolean; savedBackup?: boole
   | { kind: 'story-document'; navigation: DocumentNavigation }
   | { kind: 'sketch-options' | 'story-sketch-menu' | 'sensory-batch' }
   | { kind: 'save-sketch'; message: Message; seed?: string } |
-  ({ kind: 'new'; returning?: boolean; intent?: CreationIntent } & NewSourceDraft) | { kind: 'import'; archive?: boolean } |
+  ({ kind: 'new'; returnFocus?: CreationIntent | 'opening' | 'character-card'; intent?: CreationIntent } & NewSourceDraft) | { kind: 'import'; archive?: boolean } |
   { kind: 'edit' | 'rollback'; turn: Turn } | { kind: 'copy'; through?: string; target: 'story' | 'project' } | { kind: 'remove-source'; entry: Entry } |
   { kind: 'remove-turn'; preview: NonNullable<ReturnType<Session['removalPreview']>> } |
   { kind: 'discussion-rollback'; preview: NonNullable<ReturnType<Session['discussionRollback']>> } |
@@ -48,7 +48,7 @@ export type Panel = { kind: 'settings'; driveData?: boolean; savedBackup?: boole
   { kind: 'character-cards'; from: 'foundation' | 'background' } |
   { kind: 'sync-diagnostics'; stream?: string; sequence?: number };
 
-type PaneProps = { session: Session; source: Source; active: boolean; open: (panel: Panel) => void };
+type PaneProps = { session: Session; source: Source; active: boolean; open: (panel: Panel) => void; connectionNotice?: React.ReactNode };
 export const inputClass = 'composer-input';
 
 type Transcript = { entry?: string; streamText?: string; error?: string; endOnNewEntry?: boolean; late?: string };
@@ -155,7 +155,7 @@ function PovMenu({ session, source, more }: { session: Session; source: Source; 
   </div>;
 }
 
-export function StoryPane({ session, source, active, open, sceneBack, sceneBackLabel }: PaneProps & { sceneBack?: () => void; sceneBackLabel?: string }) {
+export function StoryPane({ session, source, active, open, connectionNotice, sceneBack, sceneBackLabel }: PaneProps & { sceneBack?: () => void; sceneBackLabel?: string }) {
   const snapshot = session.snapshot;
   const { drafts, stream } = snapshot;
   const mode = drafts.story.trim() ? (drafts.mode === 'instruct' ? 'Instruct' : 'Write') : 'Continue';
@@ -211,6 +211,7 @@ export function StoryPane({ session, source, active, open, sceneBack, sceneBackL
   }
   return <section className={`pane story ${active ? 'mobile-active' : ''}`} aria-label="Story" data-testid="story-pane">
     <header className="pane-heading"><h2 className="eyebrow">Story</h2>{sceneBack && <button type="button" onClick={sceneBack}>{sceneBackLabel ?? 'Back to situations'}</button>}<button type="button" onClick={() => open({ kind: 'passage' })}>Add passage</button></header>
+    {active && connectionNotice}
     <Reading session={session} pane="story" active={active} className="story-reading"
       transcript={{ entry: stream?.id ?? latestTurn?.version, streamText: stream?.text, endOnNewEntry: !generated }}>
       {!source.turns.length && !stream && <div className="empty-reading"><h2>The first page</h2><p>Write a passage, give Coauthor an instruction, or add your own prose.</p></div>}
@@ -492,7 +493,7 @@ function ReplyActions({ session, source, workspace, reply, open }: Pick<PaneProp
   </>;
 }
 
-export function ConversationPane({ session, source, active, open, workspace, jump, discuss, navigation, closeDocument, sceneJump, reviewTiming }: PaneProps & {
+export function ConversationPane({ session, source, active, open, connectionNotice, workspace, jump, discuss, navigation, closeDocument, sceneJump, reviewTiming }: PaneProps & {
   workspace: Workspace; jump: (version: string) => void; discuss?: () => void; navigation?: DocumentNavigation; closeDocument?: () => void; sceneJump?: (position: ScenePosition, trigger: HTMLElement) => void;
   reviewTiming?: (idea: string) => void;
 }) {
@@ -758,7 +759,7 @@ export function ConversationPane({ session, source, active, open, workspace, jum
           return action?.kind === 'setup' && (action.scope === field || action.scope === 'both');
         }).map(field => <button key={field} type="button" className="outline" onClick={() =>
           open({ kind: 'story-document', navigation: { field, failed: message.id } })}>Review {documentLabel(field)} request</button>) :
-          <button type="button" className="outline" data-retry-discussion disabled={session.readOnly} onClick={() => void session.discuss(workspace, undefined, message)}>Retry reply</button>)}
+          <button type="button" className="outline" data-retry-discussion={message.operation} disabled={session.readOnly} onClick={() => void session.discuss(workspace, undefined, message)}>Retry reply</button>)}
     </article>;
   }
   return <section className={`pane conversation ${active ? 'mobile-active' : ''}`} aria-label={brainstorm ? 'Brainstorm Coauthor' : 'Writing Coauthor'} data-testid="coauthor-pane">
@@ -771,6 +772,7 @@ export function ConversationPane({ session, source, active, open, workspace, jum
           <button type="button" disabled={session.readOnly || !source.turns.length} onClick={() => open({ kind: 'scene' })}>Mark a change here</button>
         </div>
       </details>}{generator && <button type="button" className="story-tools-trigger" onClick={() => open({ kind: 'story-tools' })}>Story tools</button>}</header>
+    {active && connectionNotice}
     <Reading session={session} pane={workspace} active={active} className="chat-reading"
       transcript={{ entry: readingMessage?.id, error: currentFailure, endOnNewEntry: readingMessage?.kind === 'author', late: late + offerKeys }}>
       <span className="scene-announcement" role="status" aria-live="polite">{announcement}</span>
@@ -839,7 +841,7 @@ export function ConversationPane({ session, source, active, open, workspace, jum
   </section>;
 }
 
-export function DevelopmentPane({ session, source, active, open, view, choose, foundationView, selectFoundation, sceneJump, openSituationReview, storyTools }: PaneProps & {
+export function DevelopmentPane({ session, source, active, open, connectionNotice, view, choose, foundationView, selectFoundation, sceneJump, openSituationReview, storyTools }: PaneProps & {
   view: 'ideas' | 'memory' | 'tools'; choose: (view: 'ideas' | 'memory' | 'tools') => void; foundationView: FoundationView;
   storyTools?: React.ComponentProps<typeof StoryTools>;
   selectFoundation: (view: FoundationView) => void;
@@ -866,6 +868,7 @@ export function DevelopmentPane({ session, source, active, open, view, choose, f
       <div className="turn-actions"><button type="button" onClick={event => add(event)}>Add idea</button>
         <button type="button" onClick={event => add(event, 'director')}>Add director instructions</button></div></details>}
       {view === 'tools' && <button type="button" aria-label="Story settings" title="Story settings" onClick={() => open({ kind: 'story-settings' })}>Settings</button>}</header>
+    {active && connectionNotice}
     <Reading session={session} pane={view === 'tools' ? 'story-tools' : view} active={active} className="material-reading">
       {view === 'tools' && storyTools && <StoryTools {...storyTools} />}
       <span className="opportunity-announcement" role="status" aria-live="polite">{decisionNotice}</span>

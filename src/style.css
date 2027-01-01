@@ -1248,12 +1248,31 @@ dialog .custom-trust { display: flex; gap: .65rem; align-items: flex-start; }
 .new-source-dialog button, .passage-dialog button, .story-tools-summary button { min-width: 44px; min-height: 44px; }
 .new-source-dialog .primary { white-space: normal; overflow-wrap: anywhere; }
 .character-assignment { overflow-wrap: anywhere; }
+.carried-opening { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .creation-shortcuts { border-top: 1px solid var(--border); padding-top: 8px; }
 .story-tools-summary p { margin-bottom: 10px; }
+.connection-short-copy, .connection-action-icon { display: none; }
 
 @media (max-width: 760px) {
   .library-start-choices { grid-template-columns: 1fr; gap: 7px; }
   .library-start-choices button { min-height: 58px; padding: 9px 10px; }
   .recovery-toast { width: min(390px, calc(100% - 24px)); }
-  .recovery-toast span:first-child { flex-basis: 100%; }
+  .recovery-toast > span:first-child { flex-basis: 100%; }
+}
+
+@media (max-width: 760px), (pointer: coarse) and (max-height: 590px) {
+  .pane:has(> .connection-notice) { grid-template-rows: var(--heading) auto minmax(0, 1fr) var(--dock); }
+  .develop:has(> .connection-notice) { grid-template-rows: var(--heading) auto minmax(0, 1fr); }
+  :root[data-keyboard="open"] .pane:has(> .connection-notice) { grid-template-rows: auto minmax(0, 1fr) var(--dock); }
+  :root[data-keyboard="open"] .develop:has(> .connection-notice) { grid-template-rows: auto minmax(0, 1fr); }
+  .connection-notice {
+    position: static; transform: none; width: auto; max-width: none; margin-block: 4px;
+    margin-inline: max(10px, env(safe-area-inset-left)) max(10px, env(safe-area-inset-right));
+    padding: 6px 9px; gap: 4px; box-shadow: none;
+  }
+  .connection-notice > .connection-notice-copy { flex-basis: 100%; }
+  .connection-short-copy { display: inline; }
+  .connection-short-copy > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .connection-notice :is(.connection-full-copy, .connection-action-label) { display: none; }
+  .connection-action-icon { display: grid; place-items: center; }
 }

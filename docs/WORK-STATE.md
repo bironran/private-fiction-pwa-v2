@@ -55,6 +55,7 @@
 - Guided and Selective use Narrative style, including optional saved profiles and technique overrides. The prose style guidance applies to Narrative and the generator’s proposed Opening. Ordinary Story Builder, Brainstorm and standalone Writing Discuss use a short conversational cue drawn from the saved techniques. In Story Builder and Brainstorm, **What stands out?** sends one ordinary question when the draft is empty. Custom writing instructions apply to Narrative and the proposed generator Opening. Their optional AI review remains explicit. Encrypted backup format 5 preserves style, and plaintext exports omit it. The storage contract protects direct copies to older main readers.
 
 - First use offers keyless guided demos, an explicit AI connection recovery action, and three ways to begin from an empty Library. Writers can assign character control and choose a viewpoint, open a title-only Story Builder project, or save their own passage before asking for a reply. The quick viewpoint list fills unused recent slots from eligible characters.
+- Creation shortcuts preserve the live parent form on return. Starting Brainstorm from the generator form can save the typed Opening with the final title. On phones, the missing-connection alert leaves pane actions, prose and the composer reachable.
 
 ## Verification
 

@@ -21,7 +21,8 @@ import { DiscussionSummaryReview, PreparationDetail, QuickStorySetup, ReviewStor
 import { useViewport } from './ui';
 
 type Overlay = { panel?: Panel; parents: Panel[]; scope?: string };
-type PanelFocus = { kind: 'library'; target: Entry['kind'] } | { kind: 'composer' | 'connection'; scope?: string };
+type PanelFocus = { kind: 'library'; target: Entry['kind'] } | { kind: 'composer'; scope?: string } |
+  { kind: 'connection'; scope?: string; chain?: string };
 
 export function App({ session, lock, newVault }: { session: Session; lock: () => Promise<void>; newVault?: boolean }) {
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot);
@@ -77,7 +78,8 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
     const composer = current?.querySelector<HTMLElement>('.composer textarea');
     if (target.kind === 'connection') {
       const connect = document.querySelector<HTMLElement>('.recovery-toast [data-connect-ai]');
-      const retry = current?.querySelector<HTMLElement>('[data-retry-discussion]');
+      const retry = Array.from(shell.current?.querySelectorAll<HTMLElement>('[data-retry-discussion]') ?? [])
+        .find(item => item.dataset.retryDiscussion === target.chain && item.getClientRects().length > 0);
       (connect ?? retry ?? composer)?.focus({ preventScroll: true });
     } else {
       composer?.focus({ preventScroll: true });
@@ -357,21 +359,24 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
       next.kind === 'foundation' || next.kind === 'opening-editor' || next.kind === 'project-text' || next.kind === 'proposal' || next.kind === 'rewrite-directions';
     setOverlay({ panel: next, parents: [], scope: scoped ? source?.id : undefined });
   }
-  function drillPanel(next: Panel) {
+  function drillPanel(next: Panel, creationParent?: Extract<Panel, { kind: 'new' }>) {
     if (source?.kind === 'project' && next.kind === 'story-document') { openDocument(next.navigation); return; }
     if (source?.kind === 'project' && next.kind === 'organize-notes') { openPanel(next); return; }
     if (next.kind === 'references') selectFoundation('background');
-    setOverlay(value => ({ panel: next, scope: source?.id, parents: panel ? [...value.parents, panel] : [] }));
+    setOverlay(value => value.panel !== overlay.panel ? value : {
+      panel: next, scope: source?.id, parents: panel ? [...value.parents, creationParent ?? panel] : [],
+    });
   }
   function replacePanel(next: Panel) {
     setOverlay(value => ({ ...value, panel: next }));
   }
-  function closePanel(savedField?: import('./domain').MaterialField) {
+  function closePanel(savedField?: import('./domain').MaterialField, editOpening = false) {
     if (!panel) return;
     setOverlay(value => {
       if (value.panel !== panel) return value;
       const parent = value.parents.at(-1);
-      return parent ? { ...value, panel: parent, parents: value.parents.slice(0, -1) } : { parents: [] };
+      return parent ? { ...value, panel: editOpening && parent.kind === 'new' ? { ...parent, returnFocus: 'opening' } : parent,
+        parents: value.parents.slice(0, -1) } : { parents: [] };
     });
     if (panel.kind === 'review-story') setReviewDraft(undefined);
     if (savedField && documentFocus?.navigation.field === savedField) {
@@ -390,7 +395,9 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
       });
     }
     if (panel.kind === 'guide' && panel.entry === 'welcome') focusAfterPanel.current = { kind: 'library', target: 'story' };
-    if (panel.kind === 'settings' && panel.aiConnection) focusAfterPanel.current = { kind: 'connection', scope: overlay.scope };
+    if (panel.kind === 'settings' && panel.aiConnection) {
+      focusAfterPanel.current = { kind: 'connection', scope: overlay.scope, chain: panel.connectionChain };
+    }
     if (panel.kind === 'new' && !panel.intent) focusAfterPanel.current = { kind: 'library', target: panel.target };
   }
   function finishBackground() {
@@ -456,9 +463,36 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
   }
 
   const localSaveFailure = state.quotaSaveFailed || session.draftSaveFailed || session.editSaveFailed;
-  const canConnectAI = Boolean(state.error && state.needsAIConnection && !localSaveFailure && !session.readOnly);
-  const missingConnectionCopy = canConnectAI && source && globals.settings.model?.provider !== 'custom'
-    ? 'Connect your AI provider to get a reply. Your writing is still here.' : state.error;
+  const canConnectAI = Boolean(state.error && state.needsAIConnection && !localSaveFailure &&
+    !state.staleForwardDraft && storagePressure !== 'full' && !session.readOnly);
+  const compactConnection = Boolean(source && canConnectAI);
+  const ordinaryConnection = compactConnection && globals.settings.model?.provider !== 'custom';
+  const recoveryNotice = (state.error || session.draftSaveFailed || session.editSaveFailed) &&
+    !(state.staleForwardDraft && state.needsAIConnection && !localSaveFailure) &&
+    <div className={`error-toast recovery-toast${compactConnection ? ' connection-notice' : ''}`} role="alert">
+      <span className="connection-notice-copy">{ordinaryConnection ? <>
+        <span className="connection-full-copy">Connect your AI provider to get a reply. Your writing is still here.</span>
+        <span className="connection-short-copy">Connect AI to get a reply.<span> Your writing is still here.</span></span>
+      </> : (localSaveFailure && state.needsAIConnection ? '' : state.error) ||
+        (session.editSaveFailed ? 'An edit still needs a local save.' : 'Recovery information still needs a local save.')}</span>
+      {canConnectAI && <>
+        <button type="button" className="primary" data-connect-ai onClick={() => drillPanel({ kind: 'settings', aiConnection: true, connectionChain: state.errorChain })}>Connect AI</button>
+        <button type="button" onClick={() => drillPanel({ kind: 'guide', entry: 'ai' })}>Guide</button>
+      </>}
+      {session.editSaveFailed && <><button type="button" onClick={() => void session.retryEdit()}>Retry edit</button><button type="button" onClick={session.discardEdit.bind(session)}>Discard unsaved edit</button></>}
+      {session.draftSaveFailed && <button type="button" onClick={() => void session.retryDraftSave()}>Retry recovery save</button>}
+      {session.unsavedInput && <button type="button" onClick={() => openPanel({ kind: 'unsaved-input' })}>Copy unsaved input…</button>}
+      {(state.quotaSaveFailed || storagePressure === 'full') && <button type="button" onClick={() => openPanel({ kind: 'settings', driveData: true, savedBackup: true })}>Back up saved writing…</button>}
+      {state.errorChain && <button type="button" aria-label={canConnectAI ? 'Diagnostics' : 'View diagnostics'}
+        title={compactConnection ? 'Diagnostics' : undefined} onClick={() => openPanel({ kind: 'diagnostics', chain: state.errorChain })}>
+        <span className="connection-action-label">{canConnectAI ? 'Diagnostics' : 'View diagnostics'}</span>
+        {compactConnection && <span className="connection-action-icon"><Icon name="activity" /></span>}
+      </button>}
+      <button type="button" aria-label="Dismiss notice" title={compactConnection ? 'Dismiss notice' : undefined} onClick={session.dismiss}>
+        <span className="connection-action-label">{canConnectAI ? 'Dismiss' : '×'}</span>
+        {compactConnection && <span className="connection-action-icon"><Icon name="close" /></span>}
+      </button>
+    </div>;
 
   const emptyLibrary = !state.downloadingSource && !globals.entries.some(entry => !entry.deleted);
   const downloadNotice = state.downloadingSource === 'project' ? 'Downloading generator…' :
@@ -585,9 +619,9 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
         </button>)}
       </nav>
       <div className={`workspace ${work}${source.kind === 'project' ? dockTools ? ' project-docked' : ' project-narrow' : ''}`} ref={shell} key={source.id} style={{ '--left': `${width}%` } as CSSProperties}>
-        {work === 'writing' ? <StoryPane session={session} source={source} active={pane === 'story'} open={openPanel} sceneBack={sceneReturn?.scope === source.id ? returnToScenes : undefined}
+        {work === 'writing' ? <StoryPane session={session} source={source} active={pane === 'story'} open={openPanel} connectionNotice={compactConnection && recoveryNotice} sceneBack={sceneReturn?.scope === source.id ? returnToScenes : undefined}
           sceneBackLabel={sceneReturn?.pane === 'writing' ? 'Back to Coauthor' : sceneReturn?.pane === 'ideas' ? 'Back to Ideas' : undefined} /> :
-          <ConversationPane key="brainstorm" session={session} source={source} active={pane === 'coauthor'} open={openPanel} workspace="brainstorm" jump={jump}
+          <ConversationPane key="brainstorm" session={session} source={source} active={pane === 'coauthor'} open={openPanel} connectionNotice={compactConnection && recoveryNotice} workspace="brainstorm" jump={jump}
             discuss={goToDiscussion} navigation={documentFocus?.scope === source.id ? documentFocus.navigation : undefined} closeDocument={closeDocument} />}
         <div role="separator" aria-label="Resize panes" aria-orientation="vertical" aria-valuemin={35} aria-valuemax={66} aria-valuenow={Math.round(width)} tabIndex={0}
           className="divider" onPointerDown={event => event.currentTarget.setPointerCapture(event.pointerId)} onPointerMove={event => {
@@ -600,9 +634,9 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
               setSplit(value => ({ ...value, [work]: Math.max(35, Math.min(66, width + (event.key === 'ArrowLeft' ? -2 : 2))) }));
             }
           }} />
-        {work === 'writing' ? <ConversationPane key="writing" session={session} source={source} active={pane === 'coauthor'} open={openPanel} workspace="writing" jump={jump} sceneJump={jumpScene} reviewTiming={reviewSceneTiming} /> :
+        {work === 'writing' ? <ConversationPane key="writing" session={session} source={source} active={pane === 'coauthor'} open={openPanel} connectionNotice={compactConnection && recoveryNotice} workspace="writing" jump={jump} sceneJump={jumpScene} reviewTiming={reviewSceneTiming} /> :
           <DevelopmentPane key={currentView} session={session} source={source} active={pane === 'ideas' || pane === 'memory'} open={openPanel} view={currentView} choose={choose}
-            storyTools={{ source, session, open: openPanel, discuss: goToDiscussion, review: () => reviewStory(),
+            connectionNotice={compactConnection && recoveryNotice} storyTools={{ source, session, open: openPanel, discuss: goToDiscussion, review: () => reviewStory(),
               notes: tools?.scope === source.id && !!tools.notes, filter: tools?.scope === source.id ? tools.filter : undefined,
               compact: dockTools && !(tools?.scope === source.id && tools.expanded),
               expand: () => setTools({ scope: source.id, notes: false, expanded: true }),
@@ -631,18 +665,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
         <button type="button" aria-label="Dismiss storage warning" onClick={() => setDismissedPressure(storagePressure)}>×</button>
       </div>}
     {state.continuityWarning && <div className="error-toast" role="status"><span>{state.continuityWarning}</span></div>}
-    {(state.error || session.draftSaveFailed || session.editSaveFailed) && <div className="error-toast recovery-toast" role="alert">
-      <span>{(localSaveFailure && state.needsAIConnection ? '' : missingConnectionCopy) || (session.editSaveFailed ? 'An edit still needs a local save.' : 'Recovery information still needs a local save.')}</span>
-      {canConnectAI && <>
-        <button type="button" className="primary" data-connect-ai onClick={() => drillPanel({ kind: 'settings', aiConnection: true })}>Connect AI</button>
-        <button type="button" onClick={() => drillPanel({ kind: 'guide', entry: 'ai' })}>Guide</button>
-      </>}
-      {session.editSaveFailed && <><button type="button" onClick={() => void session.retryEdit()}>Retry edit</button><button type="button" onClick={session.discardEdit.bind(session)}>Discard unsaved edit</button></>}
-      {session.draftSaveFailed && <button type="button" onClick={() => void session.retryDraftSave()}>Retry recovery save</button>}
-      {session.unsavedInput && <button type="button" onClick={() => openPanel({ kind: 'unsaved-input' })}>Copy unsaved input…</button>}
-      {(state.quotaSaveFailed || storagePressure === 'full') && <button type="button" onClick={() => openPanel({ kind: 'settings', driveData: true, savedBackup: true })}>Back up saved writing…</button>}
-      {state.errorChain && <button type="button" onClick={() => openPanel({ kind: 'diagnostics', chain: state.errorChain })}>{canConnectAI ? 'Diagnostics' : 'View diagnostics'}</button>}
-      <button type="button" aria-label="Dismiss notice" onClick={session.dismiss}>{canConnectAI ? 'Dismiss' : '×'}</button></div>}
+    {!compactConnection && recoveryNotice}
     {source && state.backgroundNotice && !state.error && !state.syncNotice && !storagePressure &&
       !state.driveConflicts[`2.1/${source.id}`] && <div className="error-toast" role="status">
       <span>Reduced background coverage in a recent request.</span>
@@ -694,7 +717,7 @@ export function App({ session, lock, newVault }: { session: Session; lock: () =>
         parents: returning ? [...value.parents, { kind: 'background', panel: { view: 'add', returning, scope: source.id } }] : value.parents }))}
       createGenerator={(scope, seed) => onCreated(scope, { kind: 'background', panel: { view: 'add', seed, scope } })}
       diagnostics={chain => drillPanel({ kind: 'diagnostics', chain })} />}
-    {panel && <Panels key={panel.kind === 'new' ? panel.intent ?? panel.kind : panel.kind} panel={panel} open={overlay.parents.length ? replacePanel : openPanel} drill={drillPanel} close={() => closePanel()} materialSaved={closePanel}
+    {panel && <Panels key={panel.kind === 'new' ? panel.intent ?? panel.kind : panel.kind} panel={panel} open={overlay.parents.length ? replacePanel : openPanel} drill={drillPanel} close={() => closePanel()} backToOpening={() => closePanel(undefined, true)} materialSaved={closePanel}
       session={session} title={title} lock={lock} switchWorkspace={switchWorkspace} onCreated={onCreated}
       currentWorkspace={work} previewWorkspace={work === 'brainstorm' ? 'brainstorm' : lastComposer.current?.scope === source?.id ? lastComposer.current?.workspace : undefined} />}
   </main>;

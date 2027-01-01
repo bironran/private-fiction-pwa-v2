@@ -6,7 +6,7 @@ import { acceptedBriefSourceStatus, briefTokens, sourceTokens } from './backgrou
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { characterNameKey, conversationModes, coveredMemory, defaultParticipation, eligibleVersions, memoryParts, foundationFields, id, partnershipVoiceProblem, ideaModes, same, samples, storyVoices, uniqueTitle, viewpoints, type Entry, type Participation, type Settings, type Source, type Workspace } from './domain';
 import { formatDiagnosticRequest, type Trace } from './diagnostics';
-import type { CreationIntent, Panel } from './Panes';
+import type { CreationIntent, NewSourceDraft, Panel } from './Panes';
 import { MaterialEditorDialog } from './MaterialEditor';
 import { RememberedDetails, RewriteDirections } from './PlanningReview';
 import { actionFor, replaceDocument } from './planning';
@@ -30,7 +30,8 @@ import { NarrativeStyleDialog } from './NarrativeStyleDialog';
 import { narrativeStyleLabel } from './narrativeStyle';
 import { savedWritingInstructions } from './writingPrompts';
 
-type Props = { panel: Panel; open: (panel: Panel) => void; drill: (panel: Panel) => void; close: () => void; materialSaved: (field: MaterialField) => void; session: Session; title?: string;
+type Props = { panel: Panel; open: (panel: Panel) => void; drill: (panel: Panel, creationParent?: Extract<Panel, { kind: 'new' }>) => void;
+  close: () => void; backToOpening: () => void; materialSaved: (field: MaterialField) => void; session: Session; title?: string;
   currentWorkspace?: Workspace; previewWorkspace?: Workspace; lock: () => Promise<void>; switchWorkspace: (workspace: Workspace) => void; onCreated: (scope: string, after?: Panel, intent?: CreationIntent) => void };
 const button = (label: string, disabled = false) => <button type="submit" className="primary" disabled={disabled}>{label}</button>;
 const field = (data: FormData, name: string) => data.get(name)?.toString() ?? '';
@@ -734,7 +735,7 @@ export function Panels(props: Props) {
   if (panel.kind === 'new') return <NewStoryPanel {...props} panel={panel} />;
   if (panel.kind === 'character-cards') {
     const destination = panel.from === 'new'
-      ? { creation: panel.creation, back: () => open({ kind: 'new', ...panel.creation, returning: true }) }
+      ? { creation: panel.creation, back: () => open({ kind: 'new', ...panel.creation, returnFocus: 'character-card' }) }
       : source ? { source } : undefined;
     return destination ? <CharacterCardDialog key={panel.from} session={session} {...destination}
       close={close} created={onCreated} analyze={(scope, providerUnchanged) => {
@@ -973,8 +974,8 @@ function AddPassage({ session, close }: { session: Session; close: () => void })
   </Dialog>;
 }
 
-function NewStoryPanel({ session, open, drill, close, onCreated, panel }: Props & { panel: Extract<Panel, { kind: 'new' }> }) {
-  const { target, title, opening, returning, intent } = panel;
+function NewStoryPanel({ session, open, drill, close, backToOpening, onCreated, panel }: Props & { panel: Extract<Panel, { kind: 'new' }> }) {
+  const { target, title, opening, returnFocus, intent } = panel;
   const generator = target === 'project';
   const play = intent === 'play';
   const [player, setPlayer] = useState('');
@@ -1011,7 +1012,7 @@ function NewStoryPanel({ session, open, drill, close, onCreated, panel }: Props 
     try {
       const saved = await session.create(title, target, source => {
         scope = source.id;
-        if (!play) return { ...source, opening: field(data, 'opening') };
+        if (!play) return { ...source, opening: intent === 'idea' ? opening ?? '' : field(data, 'opening') };
         return { ...source, partnership: { ...source.partnership, selectedViewpoint: narrator ? '' : playerName,
           characters: [{ name: playerName, owner: 'author' }, { name: partnerName, owner: 'coauthor' }] } };
       });
@@ -1023,13 +1024,19 @@ function NewStoryPanel({ session, open, drill, close, onCreated, panel }: Props 
       setSaving(false);
     }
   }
-  function shortcut(next: NonNullable<typeof intent>, form: HTMLFormElement) {
-    drill({ kind: 'new', target, title: field(new FormData(form), 'title'), intent: next });
+  function capture(form: HTMLFormElement): NewSourceDraft {
+    const data = new FormData(form);
+    return { target, title: field(data, 'title'), opening: field(data, 'opening') };
+  }
+  function shortcut(next: CreationIntent, form: HTMLFormElement) {
+    if (pending.current) return;
+    const draft = capture(form);
+    drill({ kind: 'new', ...draft, intent: next }, { kind: 'new', ...draft, returnFocus: next });
   }
   return <Dialog title={heading} subtitle={subtitle} className="new-source-dialog"
     close={() => { if (!pending.current) close(); }}>
     <form onSubmit={create}>
-      <label>Title<input name="title" defaultValue={title} maxLength={180} data-dialog-focus={!returning || undefined} required /></label>
+      <label>Title<input name="title" defaultValue={title} maxLength={180} data-dialog-focus={!returnFocus || undefined} required /></label>
       {play && <>
         <label>Who do you play?<input value={player} maxLength={120} required onChange={event => setPlayer(event.target.value)} /></label>
         <label>Who should Coauthor play?<input value={partner} maxLength={120} required onChange={event => setPartner(event.target.value)} /></label>
@@ -1037,26 +1044,29 @@ function NewStoryPanel({ session, open, drill, close, onCreated, panel }: Props 
         <p className="muted">Choose a viewpoint for the next turn. You can change it in Writing.</p>
       </>}
       {generator && !intent && <>
-        <label>Opening prose (optional)<textarea name="opening" defaultValue={opening} maxLength={32_000}
+        <label>Opening prose (optional)<textarea name="opening" defaultValue={opening} maxLength={32_000} data-dialog-focus={returnFocus === 'opening' || undefined}
           aria-describedby="opening-prose-help" placeholder="Paste prose to use as the generator opening." /></label>
         <small id="opening-prose-help" className="muted">Bring your ideas and questions to the discussion after creating the generator.</small>
       </>}
+      {intent === 'idea' && opening?.trim() && <div className="carried-opening">
+        <p>Your opening prose will be saved with this generator.</p>
+        <button type="button" className="outline" disabled={saving} onClick={() => { if (!pending.current) backToOpening(); }}>Back to edit opening</button>
+      </div>}
       {error && <p className="warning" role="alert">{error}</p>}
       <div className="actions">
         {button(saving ? 'Creating…' : action, session.readOnly || saving)}
         {play && <button type="submit" value="narrator" className="outline" disabled={session.readOnly || saving}>Create as narrator</button>}
         {intent ? <button type="button" disabled={saving} onClick={close}>Cancel</button>
-          : <button type="button" className="outline" data-dialog-focus={returning || undefined} disabled={session.readOnly || saving} onClick={event => {
-            const data = new FormData(event.currentTarget.form!);
-            open({ kind: 'character-cards', from: 'new', creation: { target, title: field(data, 'title'), opening: field(data, 'opening') } });
+          : <button type="button" className="outline" data-dialog-focus={returnFocus === 'character-card' || undefined} disabled={session.readOnly || saving} onClick={event => {
+            open({ kind: 'character-cards', from: 'new', creation: capture(event.currentTarget.form!) });
           }}>From character card…</button>}
       </div>
       {!intent && <div className="actions creation-shortcuts">
         {generator
-          ? <button type="button" disabled={session.readOnly || saving} onClick={event => shortcut('idea', event.currentTarget.form!)}>Develop an idea</button>
+          ? <button type="button" data-dialog-focus={returnFocus === 'idea' || undefined} disabled={session.readOnly || saving} onClick={event => shortcut('idea', event.currentTarget.form!)}>Develop an idea</button>
           : <>
-            <button type="button" disabled={session.readOnly || saving} onClick={event => shortcut('play', event.currentTarget.form!)}>Play a character</button>
-            <button type="button" disabled={session.readOnly || saving} onClick={event => shortcut('passage', event.currentTarget.form!)}>Continue my writing</button>
+            <button type="button" data-dialog-focus={returnFocus === 'play' || undefined} disabled={session.readOnly || saving} onClick={event => shortcut('play', event.currentTarget.form!)}>Play a character</button>
+            <button type="button" data-dialog-focus={returnFocus === 'passage' || undefined} disabled={session.readOnly || saving} onClick={event => shortcut('passage', event.currentTarget.form!)}>Continue my writing</button>
           </>}
       </div>}
     </form>
