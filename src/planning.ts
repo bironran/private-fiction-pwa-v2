@@ -232,10 +232,10 @@ export function priorDraftMask(source: Source, origin?: ProposalReference) {
 type WireRow = { speaker: Message['kind']; text: string; anchor?: string; historical?: boolean; alias?: string; span?: string; context?: string };
 type Selection = {
   source: Source; task: 'brainstorm' | 'summary' | 'narrative' | 'discuss' | 'post'; current?: Message;
-  mask: (text: string, message: Message) => string; range?: ReviewRange; cite: boolean; facts: Fact[]; budget: number;
+  mask: (text: string, message: Message) => string; range?: ReviewRange; cite: boolean; facts: Fact[]; budget: number; retainFacts?: boolean;
 };
 
-export function selectPlanning({ source, task, current, mask, range, cite, facts, budget }: Selection) {
+export function selectPlanning({ source, task, current, mask, range, cite, facts, budget, retainFacts }: Selection) {
   const labels = new Map<string, DiscussionSpan>();
   const comparisons = new Map<string, string>();
   const coverage: Coverage = { direct: [], via: [], missing: 0 };
@@ -245,9 +245,9 @@ export function selectPlanning({ source, task, current, mask, range, cite, facts
   });
   const cost = (value: unknown) => requestTokens(JSON.stringify(JSON.stringify(value))) + 4;
   let remaining = budget;
-  const take = (value: unknown) => {
+  const take = (value: unknown, required = false) => {
     const needed = cost(value);
-    if (needed > remaining) return false;
+    if (!required && needed > remaining) return false;
     remaining -= needed;
     return true;
   };
@@ -309,7 +309,7 @@ export function selectPlanning({ source, task, current, mask, range, cite, facts
   const suppresses = ([, fact]: [number, Fact]) => Boolean(fact.suppresses || fact.suppressesId);
   for (const [index, fact] of [...orderedFacts.filter(suppresses), ...orderedFacts.filter(entry => !suppresses(entry))]) {
     const alias = `f${index + 1}`;
-    if (!take(cite ? { [alias]: fact.text } : fact.text)) continue;
+    if (!take(cite ? { [alias]: fact.text } : fact.text, retainFacts)) continue;
     selectedFacts.add(index);
     if (cite) {
       comparisons.set(alias, fact.id);

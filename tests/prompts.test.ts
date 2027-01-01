@@ -447,3 +447,16 @@ test('Post packs whole optional material and keeps the complete current exchange
   source.turns[0].prose = repeated.repeat(5000);
   expect(() => build()).toThrow(/required context exceeds/);
 });
+
+test('Post can omit an oversized reviewed snapshot while keeping explicit corrections during packing', () => {
+  const source = windowStory(...Array.from({ length: 14 }, (_, index) =>
+    retained('v' + index, '潮水上升。'.repeat(650), 'I waited.')));
+  source.facts = [{ id: 'firm', text: 'Only the keeper knows where the notebook is.' }];
+  source.writing = [{ id: 'review', kind: 'summary', at: 3, text: '以前的建議。'.repeat(16000) }];
+  const built = packet('post', source, emptyDerived(), undefined, undefined, undefined, {
+    model: { provider: 'venice', id: 'unlisted-model' }, backgroundBudget: 24_000, post: postGate(source, 5),
+  });
+  expect(JSON.parse(built.messages[1].content)).toMatchObject({ corrections: [source.facts[0].text],
+    planningCoverage: { missingFacts: 0, missingSummaries: 1 } });
+  expect(built.omitted).toContain('1 accepted summaries beyond the request budget');
+});
