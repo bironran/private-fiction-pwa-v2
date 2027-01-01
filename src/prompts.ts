@@ -6,10 +6,10 @@ import { creativeVocabularyGuidance } from './creativeVocabulary';
 import { situationMarkerPacket } from './situationMarker';
 import type { ClosingEvidence, SceneCheck } from './scenes';
 import { activeIdeas as selectedActiveIdeas, directorSample } from './ideaTiming';
-import { creativeBackground, currentBriefCandidate, historicalBackgroundGuide, type BackgroundCoverage } from './backgroundPrompts';
+import { creativeBackground, currentBriefCandidate, historicalBackgroundGuide, RequestContextBudgetError, type BackgroundCoverage } from './backgroundPrompts';
 import { clipReading, coverageFor, readingMaterial, requestTokens, type BriefCandidate } from './background';
 import { adaptedStory } from './sourceAdaptation';
-import { fallbackBackgroundInputBudget, wire } from './provider';
+import { fallbackBackgroundInputBudget, preferredPostBudget, wire } from './provider';
 import { anchorText, ideaScopes, latest, memoryForPrompt, same, summaryUsesBackground, type Derived, type Drafts, type Idea, type Message, type Model, type Partnership, type Source, type Task } from './domain';
 import { scopeNames, thresholdWording, type PostGate } from './participation';
 import { betaCharacterCreation, betaCharacterPortrayal, narrativeStyleVersion, selectiveCraft, resolveSystemPromptVersion, savedWritingInstructions, usesCharacterGuidance, type SystemPromptVersion } from './writingPrompts';
@@ -186,16 +186,21 @@ function recentPresentedIdeas(source: Source, active: Set<Idea>, bounded: (name:
   return recent.reverse();
 }
 
+const postExchange = (turn: Source['turns'][number], index: number, historical: boolean) => ({
+  turn: index + 1, version: turn.version, historical, mode: turn.mode, pov: turn.pov, input: turn.input, prose: turn.prose,
+});
+type PostExchange = ReturnType<typeof postExchange>;
+
 function accumulatedExchanges(source: Source, gate: PostGate) {
   const turns = source.turns;
   // Keep the familiar recent context and a little more after a long idea-free span.
   const lookback = gate.ideaFreeTurns >= 8 ? 12 : 8;
   const start = Math.max(0, Math.min(turns.length - lookback, gate.anchor?.index ?? 0));
-  const chosen = new Map<number, { turn: number; version: string; historical: boolean; mode: string; pov: string; input: string; prose: string }>();
+  const chosen = new Map<number, PostExchange>();
   const truncated: number[] = [];
   function add(index: number, remaining: number, allowTruncate: boolean) {
     const turn = turns[index];
-    const row = { turn: index + 1, version: turn.version, historical: index < turns.length - 1, mode: turn.mode, pov: turn.pov, input: turn.input, prose: turn.prose };
+    const row = postExchange(turn, index, index < turns.length - 1);
     let cost = JSON.stringify(row).length + 1;
     if (cost > remaining) {
       if (!allowTruncate || remaining < 2_000) return 0;
@@ -249,6 +254,30 @@ function accumulatedExchanges(source: Source, gate: PostGate) {
     context: { covered: earlyEnd === recentStart ? span(start, turns.length) : [...span(start, earlyEnd), ...span(recentStart, turns.length)],
       omitted: span(earlyEnd, recentStart), truncated: truncated.sort((a, b) => a - b) },
   };
+}
+
+function postCoverage(turns: Source['turns'], included: PostExchange[], previous: PostContext): PostContext {
+  const start = Math.min(previous.covered[0]?.firstTurn ?? Infinity, previous.omitted[0]?.firstTurn ?? Infinity);
+  const kept = new Set(included.map(row => row.turn));
+  const covered: Span[] = [];
+  const omitted: Span[] = [];
+  for (let turn = start; turn <= turns.length; turn++) {
+    const spans = kept.has(turn) ? covered : omitted;
+    const version = turns[turn - 1].version;
+    const last = spans.at(-1);
+    if (last?.lastTurn === turn - 1) {
+      last.lastTurn = turn;
+      last.lastVersion = version;
+    } else spans.push({ firstTurn: turn, lastTurn: turn, firstVersion: version, lastVersion: version });
+  }
+  return { covered, omitted, truncated: previous.truncated.filter(turn => turn !== turns.length && kept.has(turn)) };
+}
+
+function postOmissions(context: PostContext) {
+  return [
+    ...context.omitted.map(span => `exchanges ${span.firstTurn}–${span.lastTurn} beyond the Post context budget`),
+    ...context.truncated.map(turn => `part of exchange ${turn} beyond the Post context budget`),
+  ];
 }
 
 function participationInstructions(gate: PostGate) {
@@ -365,10 +394,8 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
   const recent = accumulated?.recent ?? source.turns.slice(-8).map(turn => ({
     input: bounded('earlier input', turn.input, 2000), prose: bounded('earlier prose', turn.prose, 4500, true), mode: turn.mode, pov: turn.pov,
   }));
-  if (accumulated) {
-    for (const span of accumulated.context.omitted) omitted.push(`exchanges ${span.firstTurn}–${span.lastTurn} beyond the Post context budget`);
-    for (const turn of accumulated.context.truncated) omitted.push(`part of exchange ${turn} beyond the Post context budget`);
-  } else if (source.turns.length > recent.length) omitted.push('older raw turns');
+  if (accumulated) omitted.push(...postOmissions(accumulated.context));
+  else if (source.turns.length > recent.length) omitted.push('older raw turns');
   const fixed = {
     foundation,
     corrections,
@@ -379,7 +406,6 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
   let system: string;
   let data: unknown;
   let narrativeIdeas: Idea[] | undefined;
-  let background: BackgroundCoverage | undefined;
   if (task === 'narrative') {
     const revision = context?.revision;
     const fixedWrite = partner.voice === 'alternating-fixed' && partner.fixedViewpoint && input?.mode === 'write' && input.input.trim();
@@ -523,23 +549,17 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
     if (guidance) system += ' ' + guidance;
     const planningRules = ' factAliases, when supplied, lists the alias of each corrections entry in order. acceptedSummaries contains previously reviewed snapshots, once each. Distinguish decisions from speculation and prefer newer author decisions. planningCoverage describes omissions. Ask for missing evidence when it affects the answer.' +
       (context?.summaryRange ? ' Later discussion outside the requested range can correct the interpretation of the reviewed material. Do not present it as part of the range reviewed.' : '');
-    const budget = context?.backgroundBudget ?? fallbackBackgroundInputBudget;
+    const effectiveBudget = context?.backgroundBudget ?? fallbackBackgroundInputBudget;
     const margin = task === 'narrative' ? 80 : 360;
     const size = (instructions: string, fields: Record<string, unknown>) => {
       const messages = prepared(instructions, fields).messages;
       return requestTokens(JSON.stringify(context?.model ? wire(context.model, task, messages) : messages));
     };
-    const requiredError = () => new Error(context?.revision?.action === 'edit' && context.revision.earlierAttempts?.length
+    const requiredError = () => new RequestContextBudgetError(context?.revision?.action === 'edit' && context.revision.earlierAttempts?.length
       ? 'This revision exceeds the available context. Try Retry for a fresh alternative or choose a model with more context.'
       : instructions ? 'The saved Custom writing instructions and this request exceed the context budget. Shorten the instructions or current input, or choose a model with more context.'
       : context?.revision?.action === 'edit' ? 'The complete previous reply and story context exceed the request budget. Shorten the reply with direct edit or use Retry for a fresh alternative.'
       : 'The required context exceeds the model’s context budget. Shorten the request or choose a model with more context.');
-    let fields = data as Record<string, unknown>;
-    if (size(system + planningRules, fields) + margin > budget) {
-      if (revisionInput) throw new Error('This complete version exceeds the model context. Use direct edit or choose a model with more context.');
-      throw requiredError();
-    }
-
     const planningFields = (selection: ReturnType<typeof selectPlanning>['priority']) => ({
       corrections: Array.isArray(selection.corrections) ? selection.corrections : Object.values(selection.corrections),
       factAliases: Array.isArray(selection.corrections) ? undefined : Object.keys(selection.corrections),
@@ -547,47 +567,124 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
       ...(task === 'summary' && { discussion: selection.rows }),
       ...(task === 'brainstorm' && { workingDiscussion: selection.rows }),
     });
-    let masked = false;
-    let planning: ReturnType<typeof selectPlanning> | undefined;
-    const select = (available: number) => {
-      planning = selectPlanning({ source, task, current, mask: text => {
-        const cleaned = draftMask(text);
-        masked ||= cleaned !== text;
-        return cleaned;
-      }, range: context?.summaryRange, facts: authorFacts, cite, budget: available });
-      return planningFields(planning.priority);
+    const baselineOmissions = omitted.length;
+    const complete = (budget: number, packing = false) => {
+      omitted.length = baselineOmissions;
+      let fields = data as Record<string, unknown>;
+      let rules = system;
+      let postContext = accumulated?.context;
+      if (!packing && (postContext?.truncated.includes(source.turns.length) || size(rules + planningRules, fields) + margin > budget)) {
+        if (revisionInput) throw new Error('This complete version exceeds the model context. Use direct edit or choose a model with more context.');
+        throw requiredError();
+      }
+
+      let masked = false;
+      let planning: ReturnType<typeof selectPlanning> | undefined;
+      const select = (available: number) => {
+        planning = selectPlanning({ source, task, current, mask: text => {
+          const cleaned = draftMask(text);
+          masked ||= cleaned !== text;
+          return cleaned;
+        }, range: context?.summaryRange, facts: authorFacts, cite, budget: available });
+        return planningFields(planning.priority);
+      };
+      const requiredPlanning = packing ? select(Infinity) : undefined;
+      const fitCore = packing && accumulated ? (system: string, core: Record<string, unknown>, limit: number) => {
+        const lastIndex = source.turns.length - 1;
+        const last = postExchange(source.turns[lastIndex], lastIndex, false);
+        const older = accumulated.recent.filter(row => row.turn !== last.turn);
+        const discussion = core.writingDiscussion as ReturnType<typeof transcript>;
+        const legacy = fixed.recoverableLegacyMaterial;
+        const noteIndices = memory.map((_, index) => index);
+        // Reverse the existing Memory selection order: recent nonlasting notes,
+        // the early baseline, and then lasting facts.
+        const notePriority = [...new Set([
+          ...noteIndices.filter(index => memory[index].lasting), ...noteIndices.slice(0, 12), ...noteIndices.toReversed(),
+        ])].reverse();
+        const removalOrder = [
+          ...legacy.map((_, index) => ['legacy', index] as const),
+          ...older.slice(0, -2).map(row => ['recent', row.turn] as const),
+          ...discussion.slice(0, -2).flatMap((row, index) => row.speaker === 'partner' ? [['discussion', index] as const] : []),
+          ...notePriority.map(index => ['memory', index] as const),
+          ...older.slice(-2).map(row => ['recent', row.turn] as const),
+        ];
+        const candidate = (drop: number) => {
+          const removed = new Set(removalOrder.slice(0, drop).map(([field, index]) => field + index));
+          return {
+            ...core,
+            foundation: source.foundation,
+            recoverableLegacyMaterial: legacy.filter((_, index) => !removed.has('legacy' + index)),
+            recent: [...older.filter(row => !removed.has('recent' + row.turn)), last],
+            writingDiscussion: discussion.filter((_, index) => !removed.has('discussion' + index)),
+            memory: fixed.memory.filter((_, index) => !removed.has('memory' + index)),
+          };
+        };
+        const fits = (fields: ReturnType<typeof candidate>) => size(system + planningRules, { ...fields, ...requiredPlanning }) <= limit;
+        let low = 0;
+        let high = removalOrder.length;
+        if (!fits(candidate(high))) throw requiredError();
+        while (low < high) {
+          const middle = Math.floor((low + high) / 2);
+          if (fits(candidate(middle))) high = middle;
+          else low = middle + 1;
+        }
+        const packed = candidate(low);
+        postContext = postCoverage(source.turns, packed.recent, accumulated.context);
+        const previousOmissions = new Set([...postOmissions(accumulated.context), 'part of foundation']);
+        const retainedOmissions = omitted.filter(item => !previousOmissions.has(item));
+        omitted.splice(0, omitted.length, ...retainedOmissions, ...postOmissions(postContext));
+        if (packed.memory.length < memory.length) omitted.push('older automatic memory beyond the context budget');
+        if (packed.writingDiscussion.length < discussion.length) omitted.push('older partner discussion beyond the Post context budget');
+        if (packed.recoverableLegacyMaterial.length < legacy.length) omitted.push('older legacy excerpts beyond the Post context budget');
+        return packed;
+      } : undefined;
+      let background: BackgroundCoverage | undefined;
+      if (creative) {
+        const material = creativeBackground(task, source, rules, fields, briefCandidate, budget - margin, true,
+          !sensory && !setup && !attachment, { size: (rules, fields) => size(rules + planningRules, fields),
+            select: requiredPlanning ? () => requiredPlanning : select, selectiveNarrative, fitCore });
+        rules = material.system;
+        fields = material.data;
+        background = material.background;
+        omitted.push(...(material.omissions ?? []));
+      } else {
+        Object.assign(fields, select(budget - size(rules + planningRules, fields) - margin));
+      }
+      rules += planningRules;
+      // Background and the accepted Brief have used the remaining reference space.
+      // Fill any spare room with older eligible discussion without displacing them.
+      const selected = planning!.finish(budget - size(rules, fields) - margin);
+      if (selected.coverage.missing) omitted.push(`${selected.coverage.missing} discussion messages left out or incomplete`);
+      if (selected.missingFacts) omitted.push(`${selected.missingFacts} author facts beyond the request budget`);
+      if (selected.missingSummaries) omitted.push(`${selected.missingSummaries} accepted summaries beyond the request budget`);
+      if (masked) omitted.push('prior draft wording in discussion or summary');
+      const { writingDiscussion, currentAuthor, workingDiscussion: _working, discussion: _discussion,
+        factAliases: _aliases, acceptedSummaries: _summaries, ...reference } = fields;
+      const { workingDiscussion, discussion, ...reviewed } = planningFields(selected);
+      const result = prepared(rules, {
+        ...reference, ...reviewed,
+        planningCoverage: selected.coverage.missing || selected.missingFacts || selected.missingSummaries
+          ? { missingMessages: selected.coverage.missing, missingFacts: selected.missingFacts, missingSummaries: selected.missingSummaries } : undefined,
+        writingDiscussion, workingDiscussion, discussion, currentAuthor,
+      }, postContext);
+      if (requestTokens(JSON.stringify(context?.model ? wire(context.model, task, result.messages) : result.messages)) + 80 > budget) {
+        throw requiredError();
+      }
+      return { ...result, background, narrativeIdeas, planning: { coverage: selected.coverage, aliases: selected.aliases, facts: selected.facts } };
     };
-    if (creative) {
-      const material = creativeBackground(task, source, system, fields, briefCandidate, budget - margin, true,
-        !sensory && !setup && !attachment, { size: (rules, fields) => size(rules + planningRules, fields), select, selectiveNarrative });
-      system = material.system;
-      fields = material.data;
-      background = material.background;
-      omitted.push(...(material.omissions ?? []));
-    } else {
-      Object.assign(fields, select(budget - size(system + planningRules, fields) - margin));
+    if (task !== 'post' || !accumulated) return complete(effectiveBudget);
+    const preferred = preferredPostBudget(context?.model, effectiveBudget);
+    try { return complete(preferred); }
+    catch (error) {
+      if (!(error instanceof RequestContextBudgetError)) throw error;
     }
-    system += planningRules;
-    // Background and the accepted Brief have used the remaining reference space.
-    // Fill any spare room with older eligible discussion without displacing them.
-    const selected = planning!.finish(budget - size(system, fields) - margin);
-    if (selected.coverage.missing) omitted.push(`${selected.coverage.missing} discussion messages left out or incomplete`);
-    if (selected.missingFacts) omitted.push(`${selected.missingFacts} author facts beyond the request budget`);
-    if (selected.missingSummaries) omitted.push(`${selected.missingSummaries} accepted summaries beyond the request budget`);
-    if (masked) omitted.push('prior draft wording in discussion or summary');
-    const { writingDiscussion, currentAuthor, workingDiscussion: _working, discussion: _discussion,
-      factAliases: _aliases, acceptedSummaries: _summaries, ...reference } = fields;
-    const { workingDiscussion, discussion, ...reviewed } = planningFields(selected);
-    const result = prepared(system, {
-      ...reference, ...reviewed,
-      planningCoverage: selected.coverage.missing || selected.missingFacts || selected.missingSummaries
-        ? { missingMessages: selected.coverage.missing, missingFacts: selected.missingFacts, missingSummaries: selected.missingSummaries } : undefined,
-      writingDiscussion, workingDiscussion, discussion, currentAuthor,
-    }, accumulated?.context);
-    if (requestTokens(JSON.stringify(context?.model ? wire(context.model, task, result.messages) : result.messages)) + 80 > budget) {
-      throw requiredError();
+    if (preferred < effectiveBudget) {
+      try { return complete(effectiveBudget); }
+      catch (error) {
+        if (!(error instanceof RequestContextBudgetError)) throw error;
+      }
     }
-    return { ...result, background, narrativeIdeas, planning: { coverage: selected.coverage, aliases: selected.aliases, facts: selected.facts } };
+    return complete(effectiveBudget, true);
   }
   return prepared(system, data, accumulated?.context);
 }

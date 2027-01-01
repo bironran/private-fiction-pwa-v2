@@ -5,14 +5,17 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 const passphrase = 'local synthetic passphrase';
 const syntheticKey = 'synthetic-never-remote-key';
 
-type Call = { task: string; user: Record<string, unknown>; model: string; authorization?: string; parameters: Record<string, unknown>; system?: string };
+type Call = { task: string; user: Record<string, unknown>; model: string; authorization?: string; parameters: Record<string, unknown>; system?: string; bytes?: number };
 const briefQuestion = 'One word only. Is the radio still on the desk?';
-async function fakeProvider(page: Page, brainstormReply = 'We could give the brass key a previous owner.', endpoint = 'https://api.venice.ai/api/v1/chat/completions') {
+async function fakeProvider(page: Page, brainstormReply = 'We could give the brass key a previous owner.',
+  endpoint = 'https://api.venice.ai/api/v1/chat/completions', silentPost = false) {
   const calls: Call[] = [];
   let failNarrative = false;
   let heldNarrative: Promise<void> | undefined;
-  await page.route(/https?:\/\/(?!127\.0\.0\.1:4197)/, async route => {
+  const appOrigin = new URL(test.info().project.use.baseURL ?? 'http://127.0.0.1:4197').origin;
+  await page.route('**/*', async route => {
     const request = route.request();
+    if (new URL(request.url()).origin === appOrigin && ['GET', 'HEAD'].includes(request.method())) return route.fallback();
     if (request.url() !== endpoint) return route.abort();
     const { messages, stream, model, ...parameters } = request.postDataJSON() as {
       messages: { content: string }[]; stream: boolean; model: string; [key: string]: unknown;
@@ -29,7 +32,7 @@ async function fakeProvider(page: Page, brainstormReply = 'We could give the bra
     const user = JSON.parse(messages[1].content);
     const task = stream ? 'narrative' : system.startsWith('Interpret the supplied') ? 'memory' : system.startsWith('Extract only') ? 'foundation' :
       system.startsWith('Summarize this') ? 'summary' : system.includes('After writing') ? 'post' : system.includes('Develop the story together') ? 'brainstorm' : 'discuss';
-    calls.push({ task, user, model, authorization, parameters, system });
+    calls.push({ task, user, model, authorization, parameters, system, bytes: Buffer.byteLength(request.postData()!) });
     if (stream) {
       const held = heldNarrative;
       heldNarrative = undefined;
@@ -46,7 +49,7 @@ async function fakeProvider(page: Page, brainstormReply = 'We could give the bra
         'data: [DONE]\n\n',
       ].join('') }).catch(error => { if (!held) throw error; });
     }
-    const content = task === 'post' ? { reply: 'I want the radio to go quiet before she answers.', ideas: [{ text: 'Wait through one silent beat.' }], changes: [] }
+    const content = task === 'post' ? (silentPost ? { reply: '', importance: 'none' } : { reply: 'I want the radio to go quiet before she answers.', ideas: [{ text: 'Wait through one silent beat.' }], changes: [] })
       : task === 'brainstorm' ? { reply: brainstormReply, ideas: [{ text: 'The brass key once belonged to a pilot.', target: null, type: 'world-background' }] }
         : task === 'summary' ? { text: 'Keep the key as an unresolved possibility.' }
           : task === 'memory' ? { notes: ['Orla folded the map.'] } : task === 'foundation' ? { characters: ['Orla'] }
@@ -64,7 +67,7 @@ async function fakeProvider(page: Page, brainstormReply = 'We could give the bra
 }
 
 async function setup(page: Page, title: string, model = true) {
-  await page.goto('/');
+  await page.goto(test.info().project.use.baseURL ?? '/');
   await page.getByLabel('Vault passphrase').fill(passphrase);
   await page.getByLabel('Confirm passphrase').fill(passphrase);
   await page.getByRole('button', { name: 'Create vault' }).click();
@@ -2523,3 +2526,43 @@ test('Next reply receipt follows the first successful save and ignores quoted di
     .toEqual([[direction], [direction], []]);
   await expect(page.getByText('I took my hand away.', { exact: true })).toBeVisible();
 });
+
+for (const route of [
+  { model: 'google-gemma-4-31b-it', width: 1280, long: false },
+  { model: 'kimi-k2-6', width: 1280, long: true },
+  { model: 'synthetic-unlisted-model', width: 412, long: true },
+]) {
+  test(`Post context keeps the saved exchange on ${route.model}`, async ({ page }) => {
+    test.setTimeout(75_000);
+    await page.setViewportSize({ width: route.width, height: 830 });
+    const mock = await fakeProvider(page, undefined, undefined, route.width < 500);
+    await setup(page, 'The station bell', !route.long);
+    if (route.long) {
+      await page.getByLabel('App menu').click();
+      await page.getByRole('button', { name: 'Settings', exact: true }).click();
+      const settings = page.getByRole('dialog', { name: 'Settings' });
+      await settings.getByLabel('Model ID', { exact: true }).fill(route.model);
+      await settings.getByLabel('API key', { exact: true }).fill(syntheticKey);
+      await settings.getByRole('button', { name: 'Save settings', exact: true }).click();
+      for (let index = 0; index < 11; index++) {
+        await addPassage(page, `Earlier crossing ${index}. ` + '“船來了。” 她望向岸邊。\n'.repeat(190));
+      }
+    }
+    const story = page.getByTestId('story-pane');
+    const input = 'Orla closed the window without speaking.';
+    await story.getByLabel('Story draft').fill(input);
+    await story.locator('.submit').click();
+    await expect(story.getByText('The signal flickered once. Orla folded the map under her elbow.')).toBeVisible();
+    await expect.poll(() => mock.calls.filter(call => call.task === 'post').length).toBe(1);
+    const post = mock.calls.find(call => call.task === 'post')!;
+    expect(post.model).toBe(route.model);
+    expect(post.parameters.max_tokens).toBe(8192);
+    expect(post.user.recent).toEqual(expect.arrayContaining([expect.objectContaining({
+      input, prose: 'The signal flickered once. Orla folded the map under her elbow.', historical: false,
+    })]));
+    const estimate = Math.ceil(post.bytes! / 3);
+    if (route.model === 'synthetic-unlisted-model') expect(estimate).toBeLessThan(24_000);
+    if (route.model === 'kimi-k2-6') expect(estimate).toBeGreaterThan(24_000);
+    if (route.width >= 500) await expect(page.getByTestId('coauthor-pane').getByText('I want the radio to go quiet before she answers.')).toBeVisible();
+  });
+}

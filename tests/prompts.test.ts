@@ -412,3 +412,38 @@ test('request previews keep their ordinary task and Memory retains its position 
   expect(limited.omitted).toContain('scene assessment beyond the Memory request budget');
   expect(wire(settings.model, 'memory', withCheck.messages).max_tokens).toBe(wire(settings.model, 'memory', normal.messages).max_tokens);
 });
+
+test('Post packs whole optional material and keeps the complete current exchange at the fallback limit', () => {
+  const repeated = '“Écoute,” 她說。\\\n';
+  const source = windowStory(...Array.from({ length: 16 }, (_, index) =>
+    retained('v' + index, repeated.repeat(165) + ` Exchange ${index}.`, `Author action ${index}.`)));
+  source.foundation = 'The clerk alone knows the code.';
+  source.facts = [{ id: 'correction', text: 'The duplicate key was never cut.' }];
+  const author: Message = { id: 'author', kind: 'author', text: 'Keep the key private. Can you suggest a pause?', at: 1 };
+  source.writing = [author, ...Array.from({ length: 20 }, (_, index): Message =>
+    ({ id: 'p' + index, kind: 'partner', text: repeated.repeat(100) + index, at: 2 + index }))];
+  const before = structuredClone(source);
+  const build = (model = { provider: 'venice' as const, id: 'unknown-manual-route' }, budget = 24_000) =>
+    packet('post', source, emptyDerived(), undefined, author, undefined, { model, backgroundBudget: budget, post: postGate(source, 30, author) });
+  const packed = build();
+  const body = JSON.parse(packed.messages[1].content);
+  const latest = source.turns.at(-1)!;
+  expect(body.recent.at(-1)).toMatchObject({ version: latest.version, mode: latest.mode, input: latest.input, prose: latest.prose, historical: false });
+  expect(body.recent.map((row: { turn: number }) => row.turn)).toEqual(
+    packed.postContext!.covered.flatMap(span => Array.from({ length: span.lastTurn - span.firstTurn + 1 }, (_, i) => span.firstTurn + i)));
+  expect(packed.postContext!.omitted.length).toBeGreaterThan(0);
+  expect(body).toMatchObject({ foundation: source.foundation, corrections: [source.facts[0].text], currentAuthor: author.text });
+  expect(requestTokens(JSON.stringify(wire({ provider: 'venice', id: 'unknown-manual-route' }, 'post', packed.messages)))).toBeLessThan(24_000);
+  expect(build().messages).toEqual(packed.messages);
+  expect(source).toEqual(before);
+  const roomy = build({ provider: 'venice', id: 'kimi-k2-6' }, 222_208);
+  expect(JSON.parse(roomy.messages[1].content).recent.length).toBeGreaterThan(body.recent.length);
+
+  source.turns = [retained('only', 'The box was shut.', 'I wait.')];
+  source.writing = [author];
+  const previous = build({ provider: 'venice', id: 'kimi-k2-6' });
+  expect(build({ provider: 'venice', id: 'kimi-k2-6' }, 222_208).messages).toEqual(previous.messages);
+
+  source.turns[0].prose = repeated.repeat(5000);
+  expect(() => build()).toThrow(/required context exceeds/);
+});

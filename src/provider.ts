@@ -23,8 +23,27 @@ const contextWindows: Partial<Record<Provider, ReadonlyMap<string, number>>> = {
   hypercove: new Map([[providers.hypercove.model, 1_000_000], ['hypercove-pro-3.5', 1_000_000], ['mistral-5-flash', 1_000_000], ['kimi-k3.2-flash', 1_000_000]]),
 };
 
+// Exact manual routes with provider-published windows. Preserve their prior
+// Post selection when it already fits in the old allowance.
+const additionalContextWindows: Partial<Record<Provider, ReadonlyMap<string, number>>> = {
+  venice: new Map([
+    ['kimi-k2-6', 256_000],
+    ['deepseek-v4-1-flash-1017-uncensored', 1_000_000],
+    ['deepseek-v4-1-flash-1214-unrestricted', 1_000_000],
+    ['glm-5-3-flash-uncensored', 1_000_000],
+  ]),
+  nanogpt: new Map([
+    ['Gemma-4-31B-SDFT-Heretic-RP', 262_144],
+    ['Gemma-4-31B-Cognitive-Unshackled', 262_144],
+  ]),
+};
+
+export function preferredPostBudget(model: Model | undefined, budget: number) {
+  return model && additionalContextWindows[model.provider]?.has(model.id) ? Math.min(budget, fallbackBackgroundInputBudget) : budget;
+}
+
 export function backgroundInputBudget(model: Model, task: Task) {
-  const window = contextWindows[model.provider]?.get(model.id);
+  const window = contextWindows[model.provider]?.get(model.id) ?? additionalContextWindows[model.provider]?.get(model.id);
   return window ? Math.floor(window * 0.9) - completionAllowance(task) : fallbackBackgroundInputBudget;
 }
 

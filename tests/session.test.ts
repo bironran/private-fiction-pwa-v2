@@ -4824,3 +4824,30 @@ test('Remove and recover preserve an unused Next reply while Director expires on
     expect(packets.map(p => p.directorInstructions)).toEqual([[director], [director], [director], undefined]);
   } finally { await session.lock(); local.db.close(); }
 });
+
+test('an irreducible Post leaves the saved narrative and independent Memory intact', async () => {
+  const calls: Task[] = [];
+  const reply = '“舟靠岸了。”\n'.repeat(4500);
+  const { local, repo, session, scope } = await story(async ({ task }) => {
+    calls.push(task);
+    if (task === 'narrative') return reply;
+    if (task === 'memory') return '{"notes":["The guard waited on the dock."]}';
+    return emptyPost;
+  }, true);
+  try {
+    const settings = session.snapshot.globals.settings;
+    await session.settings({ ...settings, model: { provider: 'venice', id: 'synthetic-unlisted-route' } });
+    await session.appendPassage('The guard waited on the dock.');
+    session.draft('story', 'I waited for the boat.');
+    await session.sendNarrative();
+    await vi.waitFor(() => expect(session.diagnostics.list()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ task: 'post', outcome: 'context budget exceeded' }),
+      expect.objectContaining({ task: 'memory', outcome: 'admitted' }),
+    ])), { timeout: 8000 });
+    const saved = (await repo.source(scope)).turns.at(-1)!;
+    expect(saved).toMatchObject({ input: 'I waited for the boat.', prose: reply.trim() });
+    expect(session.postStatus(saved)).toBe('failed');
+    expect(calls).not.toContain('post');
+    expect(session.diagnostics.list().find(trace => trace.task === 'post')?.request).toBeUndefined();
+  } finally { await session.lock(); local.db.close(); }
+});
