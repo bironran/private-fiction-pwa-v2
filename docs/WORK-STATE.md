@@ -1,5 +1,7 @@
 # Engineering status
 
+- Long stories can continue receiving Coauthor reactions when the preferred Post packet is too large. Verified exact routes use their published context windows. Other routes pack older optional material around the complete latest exchange. Action Diagnostics identifies a local budget failure if required material alone cannot fit.
+
 - Writing Coauthor recognizes explicit “for the next reply only” and “for the next turn only” directions, including combined submissions. The existing **Next reply** receipt tracks the direction until a matching Narrative save succeeds. The next forward request omits the used direction. Verified with the production build, 518 unit and integration tests, and 125 intercepted Chromium journeys.
 
 - Onboarding and Settings share a **Writing prompt** menu with Recommended for this model, Standard, Guided and Selective. The effective prompt and route advice stay visible when help is closed. Saved choices and recommendation intent travel with the active model in encrypted settings and Drive conflict resolution. Previously saved prompts continue to work. Verification covers catalog resolution, encrypted settings and synthetic request parity for Narrative, revisions and Coauthor.

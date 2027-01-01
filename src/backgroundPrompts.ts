@@ -20,6 +20,8 @@ const sourceBlock = (all: ReadingPart[], parts: ReadingPart[]) => ({
 export type BackgroundCoverage = ReturnType<typeof coverageFor> & {
   omitted: string[]; omittedBriefSections?: number; excludedBriefSections?: number; estimatedInput?: number; stage?: string;
 };
+export class RequestContextBudgetError extends Error {}
+
 export type BackgroundPacket = { messages: Prompt; omitted: string[]; background?: BackgroundCoverage };
 
 export function currentBriefCandidate(source: Source, candidate?: BriefCandidate) {
@@ -32,6 +34,7 @@ export function creativeBackground(task: Task, source: Source, system: string, d
     selectiveNarrative?: boolean;
     size: (system: string, data: Record<string, unknown>) => number;
     select: (available: number) => Record<string, unknown>;
+    fitCore?: (system: string, data: Record<string, unknown>, limit: number) => Record<string, unknown>;
   }):
   { system: string; data: Record<string, unknown>; background?: BackgroundCoverage; omissions?: string[] } {
   const inputSize = (system: string, data: object) => {
@@ -43,9 +46,10 @@ export function creativeBackground(task: Task, source: Source, system: string, d
   const adapted = adaptedStory(source);
   if (!source.background?.length) {
     const rules = adapted ? `${system} ${distilledAuthority}` : system;
+    data = planning?.fitCore?.(rules, data, budget - 80) ?? data;
     const available = budget - inputSize(rules, data) - 80;
     if (countWire && available < 0) {
-      throw new Error('This request exceeds the context budget. Shorten the current input or supplied instructions, or choose a model with more context.');
+      throw new RequestContextBudgetError('This request exceeds the context budget. Shorten the current input or supplied instructions, or choose a model with more context.');
     }
     return { system: rules, data: planning ? { ...data, ...planning.select(available) } : data };
   }
@@ -82,9 +86,10 @@ export function creativeBackground(task: Task, source: Source, system: string, d
     authorCorrections: corrections,
     sections: [] as ReturnType<typeof sectionData>[],
   } : undefined;
-  const base = { ...data, ...(brief && { backgroundBrief: brief }), ...(review && { backgroundBriefCandidate: review }) };
+  let base: Record<string, unknown> = { ...data, ...(brief && { backgroundBrief: brief }), ...(review && { backgroundBriefCandidate: review }) };
+  base = planning?.fitCore?.(system, base, budget - 768) ?? base;
   const baseCost = inputSize(system, base) + 768;
-  if (baseCost > budget) throw new Error(review ?
+  if (baseCost > budget) throw new RequestContextBudgetError(review ?
     'The brief candidate and current discussion exceed the context budget. Edit the candidate into shorter sections or discuss an excerpt.' :
     'This request exceeds the app’s background context budget before source is included. Shorten the current input or reduce other supplied material.');
   if (planning) Object.assign(base, planning.select(budget - baseCost));
@@ -105,7 +110,7 @@ export function creativeBackground(task: Task, source: Source, system: string, d
   if (cost() > budget) {
     selected = clipReading(parts, remaining - (cost() - budget) - 256)[0] ?? [];
     background = sourceBlock(parts, selected);
-    if (cost() > budget) throw new Error('This request exceeds the app’s background context budget. Reduce the number of separate background parts or shorten the current input.');
+    if (cost() > budget) throw new RequestContextBudgetError('This request exceeds the app’s background context budget. Reduce the number of separate background parts or shorten the current input.');
   }
   const omitted = readingRanges(omittedReading(parts, selected));
   const omittedBriefSections = usable.length - keptSections;

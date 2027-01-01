@@ -403,3 +403,22 @@ test.each(['length', 'disconnected', 'cancelled'] as const)('Hypercove keeps vis
   await expect(complete({ model, task: 'narrative', key: 'synthetic-key', messages: [], signal: controller.signal, onText })).rejects.toThrow();
   expect(onText.mock.calls).toEqual([['She waited']]);
 });
+
+test.each([
+  ['venice', 'kimi-k2-6', 256_000],
+  ['venice', 'deepseek-v4-1-flash-1017-uncensored', 1_000_000],
+  ['venice', 'deepseek-v4-1-flash-1214-unrestricted', 1_000_000],
+  ['venice', 'glm-5-3-flash-uncensored', 1_000_000],
+  ['nanogpt', 'Gemma-4-31B-SDFT-Heretic-RP', 262_144],
+  ['nanogpt', 'Gemma-4-31B-Cognitive-Unshackled', 262_144],
+] as const)('uses the published window only for the exact %s model %s', (provider, id, window) => {
+  const model = { provider, id };
+  const budget = Math.floor(window * 0.9);
+  expect(backgroundInputBudget(model, 'post')).toBe(budget - 8192);
+  expect(backgroundInputBudget(model, 'memory')).toBe(budget - 3072);
+  expect(backgroundInputBudget({ provider, id: id.toUpperCase() }, 'post')).toBe(24_000);
+  expect(backgroundInputBudget({ provider, id: ' ' + id }, 'post')).toBe(24_000);
+  expect(backgroundInputBudget({ provider: 'custom', id }, 'post')).toBe(24_000);
+  expect(backgroundInputBudget({ provider: provider === 'venice' ? 'nanogpt' : 'venice', id }, 'post')).toBe(24_000);
+  expect(recommendedModel(provider, id)).toBeUndefined();
+});

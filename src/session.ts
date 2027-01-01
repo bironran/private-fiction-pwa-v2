@@ -16,7 +16,7 @@ import { backgroundBasis, backgroundPassages, backgroundProposalCurrent, newBack
   reviseCorrections, type BackgroundPart, type BackgroundProposal, type BriefBasis,
   type BriefCandidate, type BriefSection } from './background';
 import { applyCharacterImport, characterImportParts, characterImportStale, importPlanProblem, type CharacterImportPlan } from './characterCardPlan';
-import { analysisBatch, currentBriefCandidate, studyBackground, type BackgroundPacket } from './backgroundPrompts';
+import { analysisBatch, currentBriefCandidate, RequestContextBudgetError, studyBackground, type BackgroundPacket } from './backgroundPrompts';
 import { DriveFiles } from './driveFiles';
 import { authorizeDrive, driveAccessToken, driveClientId, driveConfigured, driveOAuthReady, DrivePopupError, loadDriveOAuth, type DrivePrompt } from './driveOAuth';
 import type { DriveSync, DriveConflict, Refresh } from './driveSync';
@@ -3882,6 +3882,12 @@ export class Session {
     } catch (error) {
       const current = call.valid() && !(error instanceof DOMException && error.name === 'AbortError');
       if (trace) this.recordReplyFailure(trace, current, validated, error);
+      if (current && !call.traces.length && error instanceof RequestContextBudgetError) {
+        const model = resolveModel(call.settings, 'post');
+        this.diagnostics.start({ id: id(), chain: key, task: 'post', started: performance.now(),
+          model: { provider: model.provider, id: model.id }, outcome: 'context budget exceeded', omitted: [],
+          detail: error.message, post: { gate } }, []);
+      }
       if (current) this.error(error, key);
     } finally { this.finish(call); this.schedule(); }
   }
@@ -3895,7 +3901,7 @@ export class Session {
       item.version === turn.version && item.predecessor === source?.turns[index - 1]?.version)) return 'admitted';
     const outcome = this.diagnostics.list().find(trace => trace.task === 'post' && trace.chain === (turn.operation ?? turn.version))?.outcome;
     if (outcome === 'admitted') return 'admitted';
-    return outcome && ['transport failure', 'reply rejected', 'local save failed'].includes(outcome) ? 'failed' : 'unknown';
+    return outcome && ['context budget exceeded', 'transport failure', 'reply rejected', 'local save failed'].includes(outcome) ? 'failed' : 'unknown';
   }
 
   retryPost(turn: Turn) {
