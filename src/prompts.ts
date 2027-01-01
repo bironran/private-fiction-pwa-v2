@@ -585,10 +585,10 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
           const cleaned = draftMask(text);
           masked ||= cleaned !== text;
           return cleaned;
-        }, range: context?.summaryRange, facts: authorFacts, cite, budget: available });
+        }, range: context?.summaryRange, facts: authorFacts, cite, budget: available, retainFacts: packing });
         return planningFields(planning.priority);
       };
-      const requiredPlanning = packing ? select(Infinity) : undefined;
+      const requiredCorrections = { corrections: authorFacts.map(fact => fact.text) };
       const fitCore = packing && accumulated ? (system: string, core: Record<string, unknown>, limit: number) => {
         const lastIndex = source.turns.length - 1;
         const last = postExchange(source.turns[lastIndex], lastIndex, false);
@@ -619,7 +619,7 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
             memory: fixed.memory.filter((_, index) => !removed.has('memory' + index)),
           };
         };
-        const fits = (fields: ReturnType<typeof candidate>) => size(system + planningRules, { ...fields, ...requiredPlanning }) <= limit;
+        const fits = (fields: ReturnType<typeof candidate>) => size(system + planningRules, { ...fields, ...requiredCorrections }) <= limit;
         let low = 0;
         let high = removalOrder.length;
         if (!fits(candidate(high))) throw requiredError();
@@ -642,7 +642,7 @@ export function packet(task: Exclude<Task, 'instruction-analysis'>, source: Sour
       if (creative) {
         const material = creativeBackground(task, source, rules, fields, briefCandidate, budget - margin, true,
           !sensory && !setup && !attachment, { size: (rules, fields) => size(rules + planningRules, fields),
-            select: requiredPlanning ? () => requiredPlanning : select, selectiveNarrative, fitCore });
+            select, selectiveNarrative, fitCore });
         rules = material.system;
         fields = material.data;
         background = material.background;
